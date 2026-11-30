@@ -2,10 +2,11 @@
   "name": "antigravity",
   "boot_rank": 3,
   "binary": "agy",
-  "install_url": "https://antigravity.google/download",
+  "install_url": "https://antigravity.google/docs/cli/install",
   "account_kind": "google",
   "aliases": ["agy"],
   "lifecycle": {
+    "install": {"command": ["sh", "-c", "curl -fsSL https://antigravity.google/cli/install.sh | bash"], "needs": ["curl", "bash"]},
     "update": {"command": ["{binary}", "update"]}
   },
   "legacy_paths": {
