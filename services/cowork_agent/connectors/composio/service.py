@@ -940,10 +940,12 @@ class GatewaySweep:
 
     results: dict[str, dict[str, Any]] = field(default_factory=dict)
     # None when the sweep ran; otherwise which gate stopped it: "no_agents",
-    # "no_credential", "no_space" or "account_unavailable".
+    # "no_key" (no Composio API key). The reconcile loop invents
+    # "account_unavailable" when a sweep raises. Retired names: no_credential,
+    # no_space.
     skipped: Optional[str] = None
-    # Whether waiting can help. Only an unreachable swarm changes on its own: the XO
-    # credential is fixed at boot and the workspace id is injected by the pod.
+    # Whether waiting can help. account_unavailable is retryable; no_agents and
+    # no_key are not (a key save kicks a sweep; a missing mcp block needs a restart).
     retryable: bool = False
     # One sentence for the console, where the boot summary is the only thing read.
     detail: str = ""

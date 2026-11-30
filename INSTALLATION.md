@@ -228,7 +228,7 @@ Every value is overridable from the environment:
 |---|---|
 | `PORT` | `5002` |
 | `HOST` | `127.0.0.1` |
-| `XO_PROJECTS_ROOT` | the launch directory |
+| `XO_PROJECTS_ROOT` | the launch directory (installer). Running `server.py` with it unset uses `~` |
 | `QUIRQ_STATE_ROOT` | `./.quirq` |
 | `QUIRQ_APP_DIR` | `./xo-space` |
 | `QUIRQ_SOURCE_REF` | `main` |
@@ -276,3 +276,43 @@ non-fatally, no equivalent installer exists. Use WSL.
 Run the installer from your Linux home (for example `~/work`), not from
 `/mnt/c`: Windows drives do not keep Linux permissions, so other users could
 change the code there, and the installer stops rather than run it.
+
+## Installer trust
+
+The installer only runs from a checkout nobody else can change
+(`checkout_trust_problem` in `install.sh`). If the tree is untrusted (wrong
+owner, world-writable parent, ACL), it **stops** rather than clone over it or
+reset it. It never `git reset`s an untrusted tree.
+
+A **managed**, clean checkout on the tracked branch (`main`, or
+`QUIRQ_SOURCE_REF`) still fast-forwards with `git reset --hard FETCH_HEAD`. A
+dirty tree or a different branch is left alone.
+
+## Health checks
+
+`GET /api/doctor` reports the state root. In Space UI: **Setup → Server →
+Technical details**. `POST /api/doctor/runtime-leftovers/{key}/move-aside`
+is refused with `doctor_identity_lost` when that folder is the earlier
+history of a project that still exists.
+
+## OpenClaw gateway
+
+`POST /gateway/restart` times out at 30 s; restart's own stop waits 10 s so
+it fits. A busy gateway can need longer to close plugins: from the checkout,
+`config/agents/openclaw/agent.sh stop` waits 90 s (then SIGKILL). Use
+`agent.sh stop` when a gateway needs time to leave. Hermes has its own
+per-profile restart under `/api/agents/hermes/{profile}/gateway/restart`.
+
+## Remote Control
+
+Claude Code and Codex can be driven from their mobile/web apps while the
+session runs on this machine.
+
+- Status/start/stop: `GET`/`POST /api/remote-control/status|start|stop`. Per
+  runtime: `/api/chat/runtimes/{name}/remote-control/*`.
+- Claude Code needs a native login (`~/.claude/.credentials.json`); API keys
+  are stripped. Override the session directory with `XO_RC_DIR` (default `~`).
+- Codex pairs with a short-lived code (`POST /api/remote-control/pair`).
+  Treat the code as a credential; it is never logged. A start that takes
+  longer than 20 s answers `pending`.
+- Space UI has no button for this.
