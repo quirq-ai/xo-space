@@ -35,12 +35,16 @@ routers/                          broker routes only, NO agent branching
   auth/                           identity: auth.py (sign-in is services/runtime_lifecycle)
   status/                         broker status via dynamic dispatch: models.py, channels.py, providers.py
   cowork_agent/                   the /api/* frontend surface
-    chat.py sessions.py agents.py config.py channels.py usage.py files.py …
+    chat.py sessions.py agents.py config.py channels.py usage.py files.py
+    remote_control.py doctor.py runtime_config.py …
     connectors/                   gdrive github onedrive vercel composio composio_mcp_proxy route modules
     bff/                          backend-for-frontend (visualizer, secrets, xo_projects,
                                     project_sharing, inbox.py, connections.py); errors.py is the
                                     shared ServiceError -> HTTPException mapping (http_error) and
                                     the strict request-body base (ForbidExtra)
+    storm/                        chats, intent, runtimes, review, worktrees, comms
+    coworker/                     GitHub PRs, finder, versions (xo-coworker UI only)
+    runtimes/                     lifecycle under /api/chat/runtimes/{name}/
     legacy/                       frozen URL aliases (openclaw_usage)
 
 services/                         Placement rule: only what is specific to running an agent lives
@@ -70,11 +74,21 @@ services/                         Placement rule: only what is specific to runni
   swarm_api/                      THE ONE CLIENT for xo-swarm-api: _http.py (base URL, bearer,
                                     timeouts, SwarmResult) + one module per feature: auth usage
                                     project_sharing chat. Nothing else builds a swarm URL.
+  doctor/                         read-only health check of the state root (GET /api/doctor); §16
+  terminal/                       browser terminals (section 12)
+  advisory/                       space advisory facts (GET /api/advisory)
+  launchpad/                      Deploy to XO Launchpad (section 14)
+  project_files/                  a project's files as the person sees them (read, diff, save, undo)
+  coworker/                       xo-coworker add-ons (GitHub PRs, finder, versions)
+  runtime_lifecycle/              install, update, sign-in and sign-out for every runtime
+  decision_models/                chat-router providers (Sage, Jev)
   cowork_agent/                   what it takes to run an agent (see the placement rule above)
     adapters/                     ── THE AGENT EXTENSION SURFACE ──
       base.py loader.py cli_status.py usage_common.py   contract + shared helpers
       <name>/                     ALL agent code: adapter.py usage.py sessions.py chat.py
-                                    routes.py paths.py models.py *_status.py store/state_db …
+                                    routes.py paths.py models.py runtime/ *_status.py store/state_db …
+    storm/                        session engine: chats, engine, store, review, comms, jobs, worktrees
+    acp/                          ACP session/transport/guard shared by Cursor and Grok Build
     engine/                       broker runtime: dispatcher messages sessions_io chat_state usage_loader
     registry/                     agent framework: agent_registry adapter_registry settings agent_env
     connectors/                   one package per external service: gdrive/ onedrive/ github/
@@ -109,8 +123,9 @@ call (no module may freeze them at import; `tests/test_agent_seams.py` checks):
 
 - `default_runtime()`: what a thread runs on when nobody chose. The first
   runtime among the Space setting (the runtime policy's `default`), `AGENT_NAME`
-  and `DEFAULT_AGENT`; else the first installed runtime by `boot_rank`; else
-  **`claude_code`** (the deliberate safe-boot default).
+  and `DEFAULT_AGENT`; else the first runtime by `boot_rank` that is signed in
+  (as the space advisory knows it; one it has not read yet counts when
+  installed); else **`claude_code`** (the deliberate safe-boot default).
 - `space_agent()`: the agent that owns the Space's chat, default capabilities
   and own routes: the exception `AGENT_NAME` names (or `DEFAULT_AGENT`, when
   `AGENT_NAME` is unset), else `default_runtime()`. A name matching no manifest
@@ -139,26 +154,28 @@ and is raised rather than being misreported as unsupported.
 
 Capabilities in use today:
 
-| capability | what it provides | openclaw | claude_code | codex | hermes | antigravity | grokbot |
-|---|---|:--:|:--:|:--:|:--:|:--:|:--:|
-| `adapter` | the `Adapter` class (`run`/`stream`: today's chat path, for agents without a `runtime`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `runtime` | storm's runtime: plain chat and every storm session (§3.5) | no | ✓ | no | no | no | no |
-| `usage` | `/api/usage` | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `models` | `/api/models` listing | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `models_status` | `/models/status` | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `channels_status` | `/channels/status` | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `providers_status` | `/providers/status` | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `sessions` | session read/convert | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `chat` | `resolve_agent_id` / `handle_prompt` (optional) | ✓ | no | no | ✓ | no | no |
-| `streaming` | SSE shaping | ✓ | no | no | ✓ | no | no |
-| `visualizer_source` | visualizer feed | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `routes` | agent-owned `APIRouter` (active-only) | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `agents` | `/api/agents` CRUD | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `session_telemetry` | session telemetry, shown even when the agent is not active | no | ✓ | ✓ | no | no | no |
-| `session_prompts` | one session's user prompts, for the Space detail view | no | ✓ | ✓ | no | no | no |
+| capability | what it provides | openclaw | claude_code | codex | hermes | antigravity | grokbot | cursor | grok_build |
+|---|---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
+| `adapter` | the `Adapter` class (`run`/`stream`: today's chat path, for agents without a `runtime`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `runtime` | storm's runtime: plain chat and every storm session (§3.5) | no | ✓ | ✓ | no | ✓ | no | ✓ | ✓ |
+| `usage` | `/api/usage` | ✓ | ✓ | ✓ | ✓ | ✓ | no | no | ✓ |
+| `models` | `/api/models` listing | ✓ | ✓ | ✓ | ✓ | ✓ | no | no | no |
+| `models_status` | `/models/status` | ✓ | ✓ | ✓ | ✓ | ✓ | no | no | no |
+| `channels_status` | `/channels/status` | ✓ | ✓ | ✓ | ✓ | ✓ | no | no | no |
+| `providers_status` | `/providers/status` | ✓ | ✓ | ✓ | ✓ | ✓ | no | no | no |
+| `sessions` | session read/convert | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `chat` | `resolve_agent_id` / `handle_prompt` (optional) | ✓ | no | no | ✓ | no | no | no | no |
+| `streaming` | SSE shaping | ✓ | no | no | ✓ | no | no | no | no |
+| `visualizer_source` | visualizer feed | ✓ | ✓ | ✓ | ✓ | ✓ | no | ✓ | ✓ |
+| `routes` | agent-owned `APIRouter` (Space's exception agent only) | ✓ | no | no | ✓ | no | no | no | no |
+| `agents` | `/api/agents` CRUD | ✓ | ✓ | ✓ | ✓ | ✓ | no | no | no |
+| `session_telemetry` | session telemetry, shown even when the agent is not active | no | ✓ | ✓ | no | ✓ | no | ✓ | ✓ |
+| `session_prompts` | one session's user prompts, for the Space detail view | no | ✓ | ✓ | no | no | no | ✓ | ✓ |
+| `remote_control` | `/api/remote-control/*` and `/api/chat/runtimes/{name}/remote-control/*` | no | ✓ | ✓ | no | no | no | no | no |
 
-`cursor` has only `session_telemetry`: its sessions appear in telemetry, and it
-cannot run a turn.
+A runtime ships no `routes.py` (§3.4): Claude Code, Codex, Antigravity, Cursor
+and Grok Build serve through core routers. Cursor and Grok Build chat on storm
+over ACP (`services/cowork_agent/acp/`); they are not telemetry-only.
 
 `POST /api/chat/prompt` (`routers/cowork_agent/chat.py`, routed by
 `services/cowork_agent/storm/plain.py`) runs an agent that has a `runtime` on
@@ -166,9 +183,8 @@ storm: a plain session, `{session_id, turn_id}`, its events on storm's streams.
 An agent without one keeps today's path exactly: its `chat` capability's
 `handle_prompt` when it has one, else the shared `AgentDispatcher` over its
 adapter's `stream`, read back through `GET /api/chat/stream/{stream_id}`. An
-agent with neither (codex and antigravity until their runtimes, C1 and C2)
-is refused up front with `501 unsupported`, feature `chat`. "Capability
-absent ⇒ graceful default" is the whole design.
+agent with neither is refused up front with `501 unsupported`, feature `chat`.
+"Capability absent ⇒ graceful default" is the whole design.
 
 ### 3.3 The dispatch adapter (`adapter` capability)
 
@@ -271,6 +287,19 @@ a thread to its agent. When a session's input ends, `storm/chats/lifecycle.py`
 runs the reply gate, a thread's card and status hop, and recycles a
 coordinator that is due.
 
+HTTP beside those: `GET`/`PUT /api/chat/runtime-policy` (the Space's allowed
+runtimes and default; a project may override at
+`/api/chat/chats/{chat}/runtime-policy`), `GET /api/chat/runtimes` (each
+runtime's features, login and lifecycle), and
+`POST /api/chat/chats/{chat}/threads/{ts}/continue` (the thread's work goes
+on in a new linked thread). Founder Stop/pause/paid is §15. Cursor and Grok
+Build share `services/cowork_agent/acp/` (ACP JSON-RPC over stdio); Antigravity
+speaks ACP in its own `runtime/` package, not that one. Known vendor limits
+(checked live): Cursor sent no question request over ACP, a second prompt
+mid-turn cancels the running turn (no steer), prompt results carry no usage,
+and its ACP mode runs no hook so sessions open without XO's tool guard. Grok
+Build can steer via its own method; plan usage is in its own app, not here.
+
 ---
 
 ## 4. Adding a new agent: "drop two folders"
@@ -286,7 +315,12 @@ No core file changes. To add agent `foo`:
    implementing `run`/`stream`/`adapter_name`, then `Adapter = FooAdapter`.
 4. Add only the capabilities you need (`usage.py`, `models.py`, `sessions.py`,
    `routes.py`, …). Skip the rest: their endpoints degrade to empty/501.
-5. (Optional) `settings.sh`/`agent.sh`/`troubleshoot.py` for setup + lifecycle.
+5. (Optional) `adapters/<name>/runtime/` whose `runtime()` returns the `Runtime`,
+   plus a `boot_rank` in the manifest, to chat on storm. A runtime ships no
+   `routes.py`.
+6. (Optional) `setup.sh`/`agent.sh`/`troubleshoot.py` for setup + lifecycle.
+   Sign-in, install and update for a runtime go through
+   `adapters/<name>/lifecycle/` and `services/runtime_lifecycle/`.
 
 Run with `AGENT_NAME=foo python server.py` and validate (§5), then confirm you
 didn't leak the agent name into core (the modularity invariant, §6).
@@ -387,7 +421,12 @@ safety and the `.xo` rules, the repository lookup, `git_safe`) without
 copying them, so the core stays what Space needs to run. (The GitHub page's
 routes, `coworker/github.py`, are the one exception to the URL: they keep
 `/api/xo-projects/{id}/github/…` beside the core's issue list, which the page
-already read there.) The
+already read there. `GET /api/xo-projects/{id}/github/pulls` is the poll's mirror, never a call
+per request; `GET /api/xo-projects/{id}/github/pulls/{number}` is body, comments, checks,
+`mergeable` and `conflicts` (from `git merge-tree` when both commits are
+already local). Opened items are cached under `github/items/` and served
+`stale` when GitHub is unreachable. Finder (`/api/coworker/.../paths` and
+`/search`) and versions are coworker-only too.) The
 test is the consumer, not the dependency: connections polling talks to
 Composio, which the agent also uses, but a person configures and reads it
 from the Connectors and Inbox tabs, so it is Space code. By the same test
@@ -470,7 +509,12 @@ indexes, triggers and columns, a column going last in its table in
 `schema.sql` too, and may drop a column; it never rebuilds a table), and copies the new schema into the sample `xo.db.sql`. An older store is
 rehearsed in memory first, then migrated in one transaction; one that doesn't
 fit is refused untouched. `tests/fixtures/storm_store_v1.sql` stands for the
-stores already on disks and is never edited.
+stores already on disks and is never edited. This build is 9: v6 keeps every
+task report, v7 soft-deletes threads (undo, then purge), v8 stores worktree
+detail beside the branch, v9 indexes events by chat/session type. Shared
+files a thread made are copied under `.xo/made/` before its worktree goes
+(`storm/made.py`); `GET /api/xo-projects/{id}/download` serves one file
+(100 MB, including `.xo/made/`).
 The sample is `tests/fixtures/quirq-state/`; `tests/test_quirq_state_layout.py`
 fails until the code and the sample agree. Records inside follow four rules:
 project data carries `pid`, times are ISO-8601 UTC ending in `Z`, event lines
@@ -558,6 +602,12 @@ output. Deleting a definition keeps its history and logs. The UI shows the lates
 20 records, each with status, return code, duration and up to 2000 output characters.
 These saved jobs and results are user data; deleting the state root loses them.
 
+`POST /gateway/restart` (`server.py`) runs the Space agent's `agent.sh restart`
+and times out at 30 s. Restart's own stop waits 10 s so it fits. A busy
+OpenClaw gateway can need longer to close plugins: `config/agents/openclaw/agent.sh stop`
+waits 90 s by default (then SIGKILL). Use `agent.sh stop` (default 90 s) when
+a gateway needs time to leave; do not use the 10 s restart path for that.
+
 A job of `kind: "agent"` (storm's jobs, `services/cowork_agent/storm/jobs/`) runs no
 command: each fire opens a thread in the project chat it names (`chat`), with its
 `prompt` marked as the owner's (whoever made the job through the route) and optionally its own `agent`, `model` and `effort`.
@@ -587,11 +637,12 @@ jobs only.
 
 ---
 
-## 8. Recent cleanup (2026-06-08)
+## 8. Recent cleanup (2026-06-08, historical)
 
-The agent-modular refactor was finished and tidied:
+The agent-modular refactor was finished and tidied. `config/models/` no
+longer exists; this section is the record of that week, not a map of the tree.
 
-- **`config/models/` reorg**: model clients moved into per-model folders:
+- **`config/models/` reorg** (later removed): model clients moved into per-model folders:
   `claude_code/client.py` and `codex/client.py` (was flat
   `claude_code_client.py` / `codex_code_client.py`).
 - **De-branched shared code**: `skill_installer.py` now resolves install
@@ -649,6 +700,7 @@ The gates (authoritative values live in `install.sh` for local and the coder
 | Variable | Controls | Cloud (default) | Local (native) | Read at |
 | --- | --- | --- | --- | --- |
 | `AGENT_NAME` | active backend adapter, **orthogonal** to packaging | set per template (e.g. `codex`) | set by install (default `claude_code`) | `registry/` |
+| `XO_PROJECTS_ROOT` | workspace whose sub-folders are projects | unset → `~` | installer writes the launch directory; unset Python still uses `~` | `project_layout.xo_projects_root()` |
 | `STAGE` | marks a local run; drives the port fallback | unset / non-local → pass-through | `local` | `utils/local_port.py` |
 | `QUIRQ_STATE_ROOT` | persistent local-install state dir | unset → `~/.quirq` | `<launch-dir>/.quirq` | `services/storage/paths.py` |
 | `COMPOSIO_STORE_DIR` | Composio local store dir (sessions + action prefs) | unset → `~/.config/composio` | unset → `~/.config/composio` | `connectors/composio/paths.py` |
@@ -1154,7 +1206,11 @@ a Space feature (the Deploy panel), so it lives in `services/launchpad/`:
 Credentials go only to the script, and from it to Launchpad: the script's
 environment is built from scratch with the Space's `XO_API_KEY` and a GitHub token: the one saved in
 Connections, else this machine's own `gh` login (`gh auth token`), else
-`GH_TOKEN`/`GITHUB_TOKEN` in the Space's environment. It always names the
+`GH_TOKEN`/`GITHUB_TOKEN` in the Space's environment. On `app create` the
+script passes `--param-env githubToken=GITHUB_TOKEN` so Launchpad can open
+the repo; the browser never sees a GitHub token. A `deploy.json` repo that
+is not one of the project's own remotes needs confirm_repo before deploy.
+It always names the
 Launchpad too (`XO_LAUNCHPAD_URL`, from `runs.launchpad_url()`): the variable
 when it is set, else the Space's own XO API (`swarm_api.base_url()`).
 Launchpad is a part of that API and checks keys with the Clerk instance that
@@ -1179,3 +1235,91 @@ else origin, only when the user administers it; else a new private
 Tests: `tests/test_launchpad_check.py`, plus `tests/test_launchpad_deploy.py` and
 `tests/test_launchpad_routes.py`. The last two run the real script and git
 against a fake GitHub and a fake xo-launchpad (`tests/launchpad_kit.py`).
+
+## 15. Founder control, paid usage, and records
+
+The founder (the person on this machine) can stop, pause and resume work, and
+set whether a pool may go on to paid usage. Space UI has no Stop, pause or paid
+controls; `GET`/`POST /api/chat/intent*` are the surface. Coworker add-ons
+do not add a paid UI either. Any local process can call the routes
+(localhost write). No agent tool can.
+
+Routes (`routers/cowork_agent/storm/intent.py`, logic in
+`storm/control/founder.py`):
+
+- `GET /api/chat/intent` `{intents, pools}`: every intent that holds now, and
+  each pool's standing
+- `POST /api/chat/intent/stop` `{scope, scope_id}`: stop the scope until
+  resumed; drops queued wakes and withdraws open review items
+- `POST /api/chat/intent/pause`: hold it, keeping what is queued; running
+  turns are still halted
+- `POST /api/chat/intent/resume`: lift the stop or pause
+- `POST /api/chat/intent/paid` `{scope, scope_id, value, until?}`: paid usage
+  `never`, `ask` or `always` (default `never` when no intent is set)
+
+Paid gate (`storm/engine/admission.py`): `PAID_THRESHOLD` is 0.95. Under
+`never` and `ask`, an account that can go paid is held once any current
+window reaches that share used, and always while paid usage is in use.
+Unknown usage that matters is a hold, not "fine". Under `ask` each hold is
+a question for that window only (Continue / Wait); neither changes the
+mode. Under `always` nothing is held for paid usage.
+
+`GET /api/advisory` is the space advisory's snapshot: each account's
+windows, signed-in, readable. Admission reads it; it is not a UI.
+
+Runtime policy and continue-thread live on the storm runtimes router
+(`GET`/`PUT /api/chat/runtime-policy`,
+`POST /api/chat/chats/{chat}/threads/{ts}/continue`); see §3.5. Store
+schema this build is 9; see §7.
+
+## 16. xo-doctor
+
+`GET /api/doctor` (`services/doctor/`, `routers/cowork_agent/doctor.py`) is a
+read-only health check of the state root. Space UI shows it under Setup →
+Server → Technical details. Twenty checks, in report order (`CHECKS` in
+`services/doctor/run.py`):
+
+`roots`, `disk`, `read`, `content`, `history`, `perms`, `space`, `projects`,
+`runtime`, `tmp`, `layout`, `legacy`, `watcher`, `components`, `connections`,
+`github`, `scheduler`, `usage`, `relay`, `growth`.
+
+`POST /api/doctor/runtime-leftovers/{key}/move-aside` moves a leftover
+runtime folder aside. It is refused with 409 `doctor_identity_lost` when
+the folder is the earlier history of a project that still exists; also
+`doctor_not_leftover` (a project uses it now) and `doctor_too_recent`
+(written in the last 10 minutes).
+
+## 17. Remote Control
+
+Remote Control is adapter-owned (`remote_control` capability). Core routes
+(`routers/cowork_agent/remote_control.py`) resolve per call:
+
+- the Space's agent: `GET /api/remote-control/status`,
+  `POST /api/remote-control/start`, `POST /api/remote-control/stop`
+- any installed runtime: the same under
+  `/api/chat/runtimes/{name}/remote-control/*`
+
+Claude Code: native login only (`~/.claude/.credentials.json`); API keys
+are stripped. cwd is `XO_RC_DIR` (default `~`). Start/stop are file-locked.
+The connect link is filtered from the CLI dashboard into `/tmp/xo-rc.url`.
+
+Codex: pairing codes (`POST /api/remote-control/pair` and
+`POST /api/remote-control/pair/status`). Codes are credentials: they are
+not logged, and they go in the body, never the URL. `start`/`stop` may
+outlast the HTTP request (`RESPONSE_WAIT_SECONDS` 20, then `pending`).
+
+Space UI has no Remote Control button.
+
+## 18. Every runtime on every Space
+
+A runtime ships no `routes.py`. Core routers load its capability per call,
+for the Space's agent on the old URL and for any runtime under
+`/api/chat/runtimes/{name}/` (§3.4). Lifecycle (install, update, uninstall,
+sign-in, sign-out, jobs) is `services/runtime_lifecycle/` on
+`GET /api/chat/runtimes/{name}/lifecycle`, `POST .../sign-in` (SSE), and
+`POST .../{install,update,uninstall,sign-out}` (202, then
+`GET .../jobs/{id}`).
+
+Cursor (`cursor-agent acp`) and Grok Build (`grok agent stdio`) share
+`services/cowork_agent/acp/`. Vendor limits are in §3.5. Antigravity speaks
+ACP in its own `runtime/` package, not the shared one.

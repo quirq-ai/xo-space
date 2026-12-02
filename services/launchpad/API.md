@@ -105,6 +105,8 @@ Reads files only, answers in milliseconds; call it whenever the panel opens.
   machine's own `gh auth login`, reused, so nobody signs in twice), `env`
   (`GH_TOKEN`/`GITHUB_TOKEN` in the Space's environment); `null` with
   `github_connected: false` when there is none. Its scopes are checked by preflight.
+  On `app create` the script passes `--param-env githubToken=GITHUB_TOKEN` so
+  Launchpad can open the repo; the browser never sees a GitHub token.
 - `config` is deploy.json once linked: `app_id`, `name`, `slug`, `url`, `workflow`
   (the build workflow's file name), `repo {full_name, remote, branch}`, `port`,
   `health_path`, `size`, `storage {path, size_gb}`, `env [{name, sensitive}]`.

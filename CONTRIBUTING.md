@@ -1,11 +1,11 @@
 # Contributing to xo-space
 
 Thanks for helping. `xo-space` is the open-source local control plane for AI
-coding agents — Claude Code, Codex, OpenClaw, Hermes, Antigravity, and Cursor
-for telemetry — plus the Space UI that shows what those agents did to your
-projects. This guide is the short path from "I found something" to "it's
-merged". The engineering detail lives in [DEVELOPING.md](DEVELOPING.md); this
-file tells you how to work with us.
+coding agents — Claude Code, Codex, Cursor, Grok Build, OpenClaw, Hermes,
+Antigravity, and Grok Bot — plus the Space UI that shows what those agents did
+to your projects. This guide is the short path from "I found something" to
+"it's merged". The engineering detail lives in [DEVELOPING.md](DEVELOPING.md);
+this file tells you how to work with us.
 
 ## Contents
 
@@ -139,7 +139,7 @@ the clone itself your workspace and puts state in `./.quirq` — both are
 gitignored. To boot a specific backend:
 
 ```bash
-AGENT_NAME=claude_code venv/bin/python server.py   # or codex, openclaw, hermes, antigravity
+AGENT_NAME=claude_code venv/bin/python server.py   # or codex, cursor, grok_build, openclaw, hermes, antigravity
 ```
 
 The server runs its boot hooks (`config/agents/<name>/setup.sh`,
@@ -202,7 +202,9 @@ No core edits. `config/agents/<name>/manifest.json` + `capabilities.json`, and
 `services/cowork_agent/adapters/<name>/adapter.py` with a `BaseAgentAdapter`
 subclass implementing `run`, `stream`, `adapter_name`. Add only the optional
 capability modules you need (`usage.py`, `models.py`, `sessions.py`,
-`routes.py`); the rest degrade to empty/501. Boot it with
+`runtime/`, `routes.py`); the rest degrade to empty/501. A storm runtime
+adds `runtime/` plus a `boot_rank` in the manifest and ships no `routes.py`.
+Boot it with
 `AGENT_NAME=<name>` and run the validation below. Walkthrough: DEVELOPING.md §4.
 
 ### Changing the Space UI
@@ -229,7 +231,7 @@ venv/bin/python -m unittest discover -s tests -t .
 
 # 2. Import gate: the app must build under every runtime, and route counts
 #    differ by design — read them, don't assert them.
-for a in claude_code codex openclaw hermes antigravity grokbot; do
+for a in claude_code codex cursor grok_build openclaw hermes antigravity grokbot; do
   AGENT_NAME=$a venv/bin/python -c "import server; print('$a', len(server.app.openapi()['paths']))"
 done
 
