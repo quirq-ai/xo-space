@@ -2,10 +2,11 @@
   "name": "antigravity",
   "boot_rank": 3,
   "binary": "agy",
-  "install_url": "https://antigravity.google/download",
+  "install_url": "https://antigravity.google/docs/cli/install",
   "account_kind": "google",
   "aliases": ["agy"],
   "lifecycle": {
+    "install": {"command": ["sh", "-c", "curl -fsSL https://antigravity.google/cli/install.sh | bash"], "needs": ["curl", "bash"]},
     "update": {"command": ["{binary}", "update"]}
   },
   "legacy_paths": {
@@ -33,17 +34,6 @@
     "json_output": false,
     "max_context": 1000000,
     "max_output": 16384
-  },
-  "models": {
-    "default": "Gemini 3.8 Flash (Low)",
-    "catalog": [
-      "Gemini 3.8 Flash (High)",
-      "Gemini 3.8 Flash (Medium)",
-      "Gemini 3.8 Flash (Low)",
-      "Claude Sonnet 4.6 (Thinking)",
-      "Claude Opus 4.6 (Thinking)",
-      "GPT-OSS 120B (Medium)"
-    ]
   },
   "auth": {
     "token_file": "~/.gemini/antigravity-cli/antigravity-oauth-token",

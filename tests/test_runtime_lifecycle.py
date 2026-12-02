@@ -452,6 +452,25 @@ class GuardTest(unittest.TestCase):
         for path in ADAPTERS.glob("*/lifecycle"):
             self.assertTrue((path.parent / "runtime").is_dir(), path)
 
+    def test_every_runtime_declares_its_install(self) -> None:
+        """A runtime XO can sign in to can also be installed from Settings and at boot: its manifest names
+        the vendor's installer (no runtime may be left with only an ``install_url``)."""
+        config = REPO / "config/agents"
+        for path in ADAPTERS.glob("*/lifecycle"):
+            manifest = json.loads((config / path.parent.name / "manifest.json").read_text())
+            install = (manifest.get("lifecycle") or {}).get("install") or {}
+            self.assertTrue(install.get("command"), f"{path.parent.name} has no lifecycle.install")
+
+    def test_no_agent_config_hardcodes_its_models(self) -> None:
+        """A runtime's models come from its CLI, read live; a list or default written into its config is never
+        read and goes stale as the vendor ships models."""
+        for folder in (REPO / "config/agents").iterdir():
+            manifest = json.loads((folder / "manifest.json").read_text())
+            self.assertNotIn("models", manifest, f"{folder.name}/manifest.json lists models")
+            settings = folder / "settings.json"
+            if settings.is_file():
+                self.assertNotIn("default_model", json.loads(settings.read_text()), f"{folder.name}/settings.json")
+
 
 if __name__ == "__main__":
     unittest.main()
