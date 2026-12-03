@@ -231,7 +231,7 @@ def _description(relative_path: str, *, is_dir: bool) -> str:
         if relative_path == "inbox/activity":
             return "What the Space did: the command log and its archive"
         if relative_path == "inbox/activity/archive":
-            return "Earlier command logs, one file per rotation; kept until you delete them"
+            return "Earlier command logs, one file per rotation, packed after 14 days; kept until you delete them"
         if relative_path == "sharing":
             return "Shared repositories this machine has seen: bookmarks and removal markers"
         if relative_path == "usage":

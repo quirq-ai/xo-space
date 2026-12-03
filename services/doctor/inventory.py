@@ -156,6 +156,7 @@ SPECS: tuple[Spec, ...] = (
     _s("engine/xo.db*", OPAQUE),
     _s("run/**", OPAQUE),  # the engine lock and live sessions' folders
     _s("logs/**", OPAQUE),
+    _s("upkeep/**", OPAQUE),
     _s(".locks/*", OPAQUE),
     _s("quarantine/**", OPAQUE),
     Spec(WORKSPACE, "space.json", SELF_OVERWRITING, "space.schema.json",

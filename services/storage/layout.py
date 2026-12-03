@@ -15,6 +15,7 @@
     ├── secrets/       credentials (and ui-writer.key, the UI proxy's save key)
     ├── engine/        storm's store (xo.db): sessions, turns, chats, review;
     │                  turns/ holds each turn's raw CLI output
+    ├── upkeep/        what the storage upkeep did, and its working files
     ├── run/           live processes' folders and the engine lock; nothing to keep
     ├── cache/         safe to delete: rebuilt automatically
     ├── logs/          safe to delete
@@ -91,8 +92,8 @@ def engine_dir() -> Path:
 
 def turn_logs_dir() -> Path:
     """``~/.quirq/engine/turns/``: each turn's raw CLI output,
-    ``<turn id>.jsonl`` (folder 0700, files 0600). Debugging only; kept 14
-    days after its last write."""
+    ``<turn id>.jsonl`` (folder 0700, files 0600), packed to ``.jsonl.gz`` 14
+    days after its last write (``services.upkeep``); never deleted."""
     return engine_dir() / "turns"
 
 
