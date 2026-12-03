@@ -205,7 +205,7 @@ function render(){
       title:off?'xo-space is unreachable':'Could not load .xo/sessions.json',
       description:(off
         ?'<span>The request never reached the server (stopped or restarting; the footer pill tracks it). Not a telemetry-source problem.</span>'
-        :'<span>'+esc(failed)+'. The API reads local telemetry for each runtime (Claude Code: <b>ARGUS_DB</b>; Codex: <b>CODEX_HOME</b>; Cursor: <b>CURSOR_HOME</b>).</span>')
+        :'<span>'+esc(failed)+'. Check the runtime’s local usage source in Configure.</span>')
         +button(icons.refresh+'Retry',{variant:'outline',size:'sm',attrs:'id="sess-retry"'})});
     document.getElementById('sess-retry').addEventListener('click',load);return;
   }
