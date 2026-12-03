@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import fcntl
 import logging
 import os
 import hashlib
 import json
 import re
 from collections import deque
+from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
 from services.cowork_agent.adapters.loader import try_load_capability
@@ -148,7 +150,7 @@ class RawTurnLog:
         folder.mkdir(mode=FOLDER_MODE, parents=True, exist_ok=True)
         if folder.stat().st_mode & 0o777 != FOLDER_MODE:
             folder.chmod(FOLDER_MODE)
-        fd = os.open(folder / f"{turn_id}.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, FILE_MODE)
+        fd = _open_held(folder / f"{turn_id}.jsonl")
         self._file = (turn_id, fd)
         return fd
 
@@ -158,6 +160,25 @@ class RawTurnLog:
             fd, self._file = self._file[1], None
             with contextlib.suppress(OSError):     # unbuffered: a failure already showed at a write
                 os.close(fd)
+
+
+def _open_held(path: Path) -> int:
+    """``path`` open to append, under a shared lock until it is closed: the upkeep swaps no log a writer has open
+    (``services.upkeep.repair``). Waits only for a swap already under way."""
+    while True:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, FILE_MODE)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH)
+        except OSError:
+            return fd                       # a filesystem without locks: the log is still written
+        try:
+            now = os.stat(path)
+        except FileNotFoundError:
+            now = None
+        mine = os.fstat(fd)
+        if now is not None and (now.st_dev, now.st_ino) == (mine.st_dev, mine.st_ino):
+            return fd
+        os.close(fd)                        # swapped in between: open the new one
 
 
 def _by_turn(batch: list[tuple[str, bytes]]) -> list[tuple[str, list[bytes]]]:
@@ -181,6 +202,10 @@ _RAW_PREFIX = b'{"xo.raw"'
 Split = Callable[[bytes], "tuple[bytes, list[bytes], bytes] | None"]
 
 
+def splitting_enabled() -> bool:
+    return (os.getenv("QUIRQ_RAW_TURN_DIFF_BLOCKS", "") or "").strip().lower() not in ("off", "false", "0")
+
+
 def agent_split(agent: str | None) -> Split | None:
     """The agent's ``raw_log.split``, when its adapter has one."""
     if not agent:
@@ -198,8 +223,7 @@ class Blocks:
 
     def __init__(self, split: Split | None = None) -> None:
         self._seen: set[str] = set()
-        enabled = (os.getenv("QUIRQ_RAW_TURN_DIFF_BLOCKS", "") or "").strip().lower() not in ("off", "false", "0")
-        self._split = split if enabled else None
+        self._split = split if splitting_enabled() else None
 
     def new_file(self) -> None:
         self._seen = set()

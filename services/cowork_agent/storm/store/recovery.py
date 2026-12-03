@@ -62,6 +62,7 @@ from services.cowork_agent.storm.runs import records as runs
 from services.cowork_agent.storm.store.db import Store, Tx, store_path
 from services.cowork_agent.storm.store.lock import EngineLock
 from services.cowork_agent.adapters.loader import try_load_capability
+from services.storage import kept_logs
 from services.storage.layout import run_dir, turn_logs_dir
 from services.storage.paths import quirq_state_dir
 from services.timestamps import now_iso, parse_ts
@@ -172,10 +173,10 @@ def cut_turns_usage(running: Iterable[tuple[str, str]], folder: Path) -> dict[st
         path = folder / f"{turn_id}.jsonl"
         try:
             module = try_load_capability("turn_usage", agent=agent)
-            if module is None or not path.is_file():
+            if module is None or not kept_logs.parts(path):
                 continue
-            with path.open(encoding="utf-8", errors="replace") as lines:
-                usage = module.usage_of(lines)
+            with kept_logs.open_lines(path) as lines:
+                usage = module.usage_of(line.decode("utf-8", "replace") for line in lines)
         except Exception:  # noqa: BLE001 - one turn's log must never stop the boot
             log.exception("storm recovery: turn %s's usage couldn't be read from its raw log", turn_id)
             continue
