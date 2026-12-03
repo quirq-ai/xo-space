@@ -1,9 +1,7 @@
 """Claude Code visualizer source — tails ``~/.claude/projects/*.jsonl``
 and reads ``~/.claude/sessions/<pid>.json`` for live presence.
 
-Loaded by :func:`services.cowork_agent.visualizer.source_loader.load_source_module`
-when ``AGENT_NAME=claude_code``. The class name ``Source`` is the
-loader contract.
+The watcher discovers this Source through the visualizer_source capability.
 
 Responsibilities:
 
@@ -68,8 +66,7 @@ _TASK_RESULT_RE = re.compile(r"Task #(\d+) created", re.IGNORECASE)
 class Source:
     """Visualizer source for the Claude Code backend.
 
-    The class name ``Source`` is the loader contract — see
-    ``services/cowork_agent/visualizer/source_loader.py``.
+    The watcher discovers this Source through the visualizer_source capability.
     """
 
     name = "claude_code"

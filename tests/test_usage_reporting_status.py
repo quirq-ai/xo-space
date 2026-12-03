@@ -29,6 +29,52 @@ class UsageReportingStatusTests(unittest.TestCase):
         with mock.patch("routers.auth.auth.get_auth_token", return_value=token):
             return usage_sync.usage_reporting_status()
 
+    def test_partial_reports_stay_bounded_and_replay_after_recovery(self) -> None:
+        import asyncio
+        state = {"last_synced_date": "2026-11-25"}
+        usage_sync._save_sync_state(state)
+        import datetime
+        from services import telemetry
+        service = telemetry.Service(Path(self._tmp.name) / "telemetry.db")
+        today = datetime.date(2026, 11, 26)
+        class Clock(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.combine(today, cls.min.time(), tzinfo=tz)
+        first = today - datetime.timedelta(days=25)
+        def aggregate(*, since_date):
+            start = datetime.date.fromisoformat(since_date) if since_date else first
+            return {(start + datetime.timedelta(days=n)).isoformat(): {"total_tokens": 100,
+                    "total_cost": 0 if service.reader.incomplete else 2} for n in range((today - start).days + 1)}
+        service.reader.incomplete.add("runtime")
+        with mock.patch.object(usage_sync.telemetry, "service", return_value=service), \
+                mock.patch.object(service, "refresh"), mock.patch.object(telemetry, "runtimes", return_value=[]), \
+                mock.patch.object(telemetry.Usage, "sync_payload", side_effect=aggregate), \
+                mock.patch.object(usage_sync.datetime, "datetime", Clock), \
+                mock.patch("routers.auth.auth.get_auth_token", return_value="test"), \
+                mock.patch.object(usage_sync, "_key_accepted", return_value=True), \
+                mock.patch.object(usage_sync.swarm_usage, "report", return_value=mock.Mock(ok=True)) as post:
+            asyncio.run(usage_sync._run_sync(is_backfill=True))
+            self.assertEqual(len(post.await_args.args[0]), 26)
+            for _ in range(40):
+                today += datetime.timedelta(days=1)
+                asyncio.run(usage_sync._run_sync())
+                self.assertEqual(len(post.await_args.args[0]), 3)
+                self.assertEqual(post.await_args.args[0][0]["total_tokens"], 100)
+            service.reader.incomplete.clear()
+            with mock.patch("services.telemetry.pricing.error", "bad price file"):
+                asyncio.run(usage_sync._run_sync())
+                self.assertEqual(len(post.await_args.args[0]), 2)
+                self.assertIn("pricing", post.await_args.args[0][0]["note"])
+            post.return_value = mock.Mock(ok=False, offline=True)
+            asyncio.run(usage_sync._run_sync())
+            self.assertTrue(usage_sync._load_sync_state()["repair_pending"])
+            post.return_value = mock.Mock(ok=True)
+            asyncio.run(usage_sync._run_sync())
+            self.assertEqual(len(post.await_args.args[0]), 66)
+            self.assertEqual(post.await_args.args[0][0]["total_cost"], 2)
+            self.assertNotIn("repair_pending", usage_sync._load_sync_state())
+
     def test_off_without_a_key(self) -> None:
         status = self._status(None)
         self.assertEqual(status["status"], "off")

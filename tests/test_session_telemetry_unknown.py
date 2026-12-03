@@ -55,7 +55,8 @@ class ValidatorTests(unittest.TestCase):
             return types.SimpleNamespace(collect_session_telemetry=lambda: modules[agent])
         with mock.patch.object(merged, "list_capability_providers", return_value=list(modules)), \
                 mock.patch.object(merged, "try_load_capability", side_effect=load), \
-                mock.patch.object(merged, "disabled_source_ids", return_value=set()):
+                mock.patch.object(merged, "disabled_source_ids", return_value=set()), \
+                mock.patch.object(merged.telemetry, "sessions", return_value=[]):
             result = merged.build_session_telemetry()
         totals = result["totals"]
         self.assertEqual((totals["tokens"], totals["cost_usd"]), (100, 1.5))
@@ -71,7 +72,8 @@ class ValidatorTests(unittest.TestCase):
         with mock.patch.object(merged, "list_capability_providers", return_value=["known"]), \
                 mock.patch.object(merged, "try_load_capability",
                                   return_value=types.SimpleNamespace(collect_session_telemetry=lambda: payload)), \
-                mock.patch.object(merged, "disabled_source_ids", return_value=set()):
+                mock.patch.object(merged, "disabled_source_ids", return_value=set()), \
+                mock.patch.object(merged.telemetry, "sessions", return_value=[]):
             totals = merged.build_session_telemetry()["totals"]
         self.assertEqual((totals["tokens_complete"], totals["cost_complete"]), (True, False))
 

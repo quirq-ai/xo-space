@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,7 +12,6 @@ from routers import space
 from scripts import list_runtime_mounts
 from services.cowork_agent.adapters.claude_code import session_prompts
 from services.cowork_agent.adapters.loader import list_capability_providers
-from services.cowork_agent.visualizer.argus_index import build_argus_stats
 from services.cowork_agent.visualizer import session_telemetry
 
 
@@ -42,11 +40,11 @@ class SpaceSessionsUiTests(unittest.TestCase):
         self.assertIn("sessions.js?v=", app)
         self.assertRegex(index, r"sessions\.css\?v=\d{8}-[a-z0-9]+")
 
-    def test_telemetry_only_providers_are_discovered(self) -> None:
-        providers = list_capability_providers("session_telemetry")
-        self.assertIn("claude_code", providers)
-        self.assertIn("codex", providers)
-        self.assertIn("cursor", providers)
+    def test_the_usage_service_serves_the_runtimes_and_cursor_keeps_its_own(self) -> None:
+        from services import telemetry
+        served = {r.name for r in telemetry.runtimes() if r.served}
+        self.assertTrue({"claude_code", "codex", "grok_build", "antigravity"} <= served)
+        self.assertEqual(list_capability_providers("session_telemetry"), ["cursor"])
 
     def test_docker_mount_discovery_marks_telemetry_homes_optional(self) -> None:
         root = Path("/runtime-home")
@@ -78,88 +76,13 @@ class SpaceSessionsUiTests(unittest.TestCase):
         )
 
 
-class ArgusSessionsTests(unittest.TestCase):
-    def test_preserves_agent_dimension_and_filters_one_source(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "argus.db"
-            connection = sqlite3.connect(path)
-            connection.executescript(
-                """
-                create table app_meta (key text primary key, value text);
-                insert into app_meta values ('schema_version', '6');
-                create table sessions (
-                    id text primary key, agent text not null, project_path text,
-                    started_at text, ended_at text, duration_sec integer,
-                    total_fresh_input_tokens integer,
-                    total_output_tokens integer,
-                    total_cache_read_tokens integer,
-                    total_cache_write_tokens integer,
-                    total_cost_usd real, primary_model text, turn_count integer,
-                    agent_version text, pricing_table_version text
-                );
-                create table turns (
-                    id text primary key, session_id text, timestamp text, model text,
-                    fresh_input_tokens integer, output_tokens integer,
-                    cache_read_tokens integer, cache_write_tokens integer,
-                    cost_usd real
-                );
-                create table tool_calls (
-                    id text primary key, session_id text, timestamp text,
-                    tool_name text, is_error integer
-                );
-                """
-            )
-            rows = [
-                (
-                    "claude-parent", "claude_code", "/work/alpha",
-                    "2026-07-18T00:00:00Z", "2026-07-18T00:10:00Z",
-                    600, 10, 5, 20, 0, 0.5, "claude-test", 1, "2.0", "v1",
-                ),
-                (
-                    "codex-parent", "codex", "/work/beta",
-                    "2026-07-18T01:00:00Z", "2026-07-18T01:10:00Z",
-                    600, 100, 50, 200, 0, 0, "gpt-test", 1, "1.0", None,
-                ),
-            ]
-            connection.executemany(
-                "insert into sessions values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                rows,
-            )
-            connection.executemany(
-                "insert into turns values (?,?,?,?,?,?,?,?,?)",
-                [
-                    (
-                        "ct", "claude-parent", "2026-07-18T00:01:00Z",
-                        "claude-test", 10, 5, 20, 0, 0.5,
-                    ),
-                    (
-                        "xt", "codex-parent", "2026-07-18T01:01:00Z",
-                        "gpt-test", 100, 50, 200, 0, 0,
-                    ),
-                ],
-            )
-            connection.commit()
-            connection.close()
-
-            combined = build_argus_stats(path)
-            self.assertEqual(
-                combined["totals"]["sessions_by_agent"],
-                {"claude_code": 1, "codex": 1},
-            )
-            self.assertEqual(
-                {row["agent"] for row in combined["daily_models"]},
-                {"claude_code", "codex"},
-            )
-
-            filtered = build_argus_stats(path, agent="claude_code")
-            self.assertEqual(
-                [row["key"] for row in filtered["sessions"]],
-                ["claude_code:claude-parent"],
-            )
-            self.assertEqual(filtered["project_keys"], ["/work/alpha"])
-
-
 class CombinedSessionsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Only the stub providers below: none of the usage service's runtimes.
+        patcher = mock.patch.object(session_telemetry.telemetry, "sessions", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     @staticmethod
     def _good_payload() -> dict:
         return {

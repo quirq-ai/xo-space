@@ -50,12 +50,16 @@ def _provider(source_id: str, *, config: dict | None = None, label: str | None =
     )
 
 
+def _source(source_id: str, *, config: dict | None = None) -> "telemetry_sources._Source":
+    return telemetry_sources._Source(source_id, source_id, source_id.title(), "unavailable", dict(config or {}))
+
+
 class DescribeSourceTests(unittest.TestCase):
     def test_descriptor_reports_effective_path_and_defaults(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
             home.mkdir()
-            provider = _provider("alpha", config={
+            provider = _source("alpha", config={
                 "vendor": "anthropic",
                 "path_env": "ALPHA_HOME",
                 "path_default": "~/.alpha",
@@ -63,7 +67,7 @@ class DescribeSourceTests(unittest.TestCase):
                 "collects": ["sessions"],
             })
             with mock.patch.dict(os.environ, {"ALPHA_HOME": str(home)}, clear=False):
-                row = telemetry_sources.describe_source("alpha", provider)
+                row = telemetry_sources.describe_source(provider)
             self.assertEqual(row["vendor"], "anthropic")
             self.assertTrue(row["enabled"])
             self.assertEqual(row["path"]["env"], "ALPHA_HOME")
@@ -73,12 +77,12 @@ class DescribeSourceTests(unittest.TestCase):
             self.assertTrue(row["path"]["is_expected_kind"])
             with mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("ALPHA_HOME", None)
-                row = telemetry_sources.describe_source("alpha", provider)
+                row = telemetry_sources.describe_source(provider)
             self.assertEqual(row["path"]["configured"], "")
             self.assertEqual(row["path"]["effective"], "~/.alpha")
 
     def test_provider_without_config_is_listed_read_only(self) -> None:
-        row = telemetry_sources.describe_source("bare", _provider("bare"))
+        row = telemetry_sources.describe_source(_source("bare"))
         self.assertEqual(row["vendor"], "unknown")
         self.assertFalse(row["path"]["editable"])
         self.assertIsNone(row["path"]["env"])
@@ -88,11 +92,11 @@ class DescribeSourceTests(unittest.TestCase):
 class SaveSourceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.store = FakeStore()
-        self.provider = _provider("alpha", config={
+        self.provider = _source("alpha", config={
             "vendor": "openai", "path_env": "ALPHA_HOME", "path_default": "~/.alpha",
         })
         patches = [
-            mock.patch.object(telemetry_sources, "_load_providers", return_value=[("alpha", self.provider)]),
+            mock.patch.object(telemetry_sources, "_load_sources", return_value=[self.provider]),
             mock.patch.object(telemetry_sources.scopes, "resolve_scope", return_value=self.store),
             mock.patch.dict(os.environ, {}, clear=False),
         ]
@@ -144,13 +148,29 @@ class BuilderSwitchTests(unittest.TestCase):
             session_telemetry, "list_capability_providers", return_value=["off", "on"]
         ), mock.patch.object(
             session_telemetry, "try_load_capability", side_effect=lambda _c, *, agent: {"on": on, "off": off}[agent]
-        ), mock.patch.dict(os.environ, {telemetry_sources.DISABLED_ENV: "off"}, clear=False):
+        ), mock.patch.dict(os.environ, {telemetry_sources.DISABLED_ENV: "off"}, clear=False), \
+                mock.patch.object(session_telemetry.telemetry, "sessions", return_value=[]):
             data = session_telemetry.build_session_telemetry()
         by_id = {row["id"]: row for row in data["meta"]["sources"]}
         self.assertEqual(by_id["off"]["status"], "disabled")
         self.assertFalse(by_id["off"]["available"])
         self.assertEqual(by_id["on"]["status"], "available")
         off.collect_session_telemetry.assert_not_called()
+
+
+class SourcesTests(unittest.TestCase):
+    def test_the_usage_services_runtimes_are_the_sources(self) -> None:
+        runtime = SimpleNamespace(name="alpha", served=True, label="Alpha", cost="reported",
+                                  config={"vendor": "x", "path_env": "ALPHA_HOME"})
+        views_only = SimpleNamespace(name="beta", served=False, label="Beta", cost="reported", config={})
+        with mock.patch("services.telemetry.runtimes", return_value=[runtime, views_only]), \
+                mock.patch.object(telemetry_sources, "list_capability_providers", return_value=["alpha", "gamma"]), \
+                mock.patch.object(telemetry_sources, "try_load_capability",
+                                  side_effect=lambda _c, *, agent: _provider(agent)):
+            rows = telemetry_sources.list_sources()
+        self.assertEqual([(r["id"], r["label"], r["cost_status"]) for r in rows],
+                         [("alpha", "Alpha", "reported"), ("gamma", "Gamma", "unavailable")])
+        self.assertEqual(rows[0]["path"]["env"], "ALPHA_HOME")
 
 
 class RouterTests(unittest.TestCase):
@@ -162,10 +182,10 @@ class RouterTests(unittest.TestCase):
         self.client = TestClient(app)
 
     def test_list_and_update_shape(self) -> None:
-        provider = _provider("alpha", config={"vendor": "cursor", "path_env": "ALPHA_HOME", "path_default": "~/.alpha"})
+        provider = _source("alpha", config={"vendor": "openai", "path_env": "ALPHA_HOME", "path_default": "~/.alpha"})
         store = FakeStore()
         with mock.patch.object(
-            telemetry_sources, "_load_providers", return_value=[("alpha", provider)]
+            telemetry_sources, "_load_sources", return_value=[provider]
         ), mock.patch.object(
             telemetry_sources.scopes, "resolve_scope", return_value=store
         ), mock.patch("routers.telemetry_sources._rebuild_sessions_view") as rebuild, mock.patch.dict(
@@ -184,7 +204,7 @@ class RouterTests(unittest.TestCase):
         rebuild.assert_called()
         bad = self.client.put("/api/telemetry/sources/alpha", json={"path": "x", "extra": 1})
         self.assertEqual(bad.status_code, 422)
-        with mock.patch.object(telemetry_sources, "_load_providers", return_value=[]):
+        with mock.patch.object(telemetry_sources, "_load_sources", return_value=[]):
             missing = self.client.put("/api/telemetry/sources/ghost", json={"enabled": False})
         self.assertEqual(missing.status_code, 404)
         self.assertEqual(missing.json()["detail"]["code"], "unknown_source")

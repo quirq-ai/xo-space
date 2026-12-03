@@ -2,12 +2,11 @@
 usage_sync.py: Daily usage sync to xo-swarm-api.
 
 Runs as an asyncio background task started from the FastAPI lifespan. The
-parsing/aggregation work lives in each runtime's usage module, every runtime's
-days added up by ``services.cowork_agent.engine.usage_loader``. This file is
-orchestration only:
+usage itself comes from the usage service (``services.telemetry``), every
+runtime's days added up. This file is orchestration only:
 
   - watermark I/O
-  - delegate to ``all_runtimes_sync_payload(since_date=watermark)``
+  - export the latest complete telemetry collection
   - decorate records with workspace identifiers
   - POST /usage/report through services.swarm_api.usage (the one swarm door)
   - advance watermark
@@ -21,10 +20,9 @@ import json
 import os
 import shutil
 import datetime
-from collections import defaultdict
 
 from services.cowork_agent.registry.agent_registry import get_active_agent
-from services.cowork_agent.engine.usage_loader import all_runtimes_sync_payload
+from services import telemetry
 from services.storage.layout import usage_dir
 
 # ---------------------------------------------------------------------------
@@ -203,7 +201,8 @@ async def _key_accepted(state: dict) -> bool:
     return False
 
 
-async def _post_records(records: list, daily: dict | None, state: dict) -> None:
+async def _post_records(records: list, daily: dict | None, state: dict, *, incomplete: bool = False,
+                        recovered_empty: bool = False) -> None:
     from routers.auth.auth import get_auth_token
 
     if not get_auth_token():
@@ -215,8 +214,16 @@ async def _post_records(records: list, daily: dict | None, state: dict) -> None:
     if res.ok:
         result = res.data if isinstance(res.data, dict) else {}
         upserted = result.get("upserted", 0)
-        if daily is None:
-            print(f"{_timestamp_prefix()} usage_sync: posted placeholder record (note carried; watermark not advanced)")
+        if incomplete:
+            yesterday = datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(days=1)
+            state["partial_since"] = yesterday.isoformat()
+            _save_sync_state(state)
+        elif daily is None:
+            if recovered_empty:
+                state.pop("repair_pending", None)
+                state.pop("partial_since", None)
+                _save_sync_state(state)
+            print(f"{_timestamp_prefix()} usage_sync: posted records without advancing the watermark")
         else:
             print(f"{_timestamp_prefix()} usage_sync: successfully synced {upserted} day(s) to swarm")
             yesterday = (
@@ -225,6 +232,8 @@ async def _post_records(records: list, daily: dict | None, state: dict) -> None:
             latest_date = max(daily.keys())
             watermark = min(yesterday, latest_date)
             state["last_synced_date"] = watermark
+            state.pop("repair_pending", None)
+            state.pop("partial_since", None)
             state["last_sync_at"] = _now_z()
             _save_sync_state(state)
     elif res.offline:
@@ -289,10 +298,13 @@ async def _run_sync(is_backfill: bool = False) -> None:
 
     state = _load_sync_state()
     last_synced_date = None if is_backfill else state.get("last_synced_date")
+    options = {"since_date": last_synced_date}
+    if state.get("repair_pending"):
+        options = {"since_date": state.get("partial_since", last_synced_date), "repair_pending": True}
 
     try:
         # The read parses files: off the event loop, so the API keeps answering meanwhile.
-        aggregated = await asyncio.to_thread(all_runtimes_sync_payload, since_date=last_synced_date)
+        aggregated = await asyncio.to_thread(lambda: telemetry.service().sync_payload(**options))
     except Exception as e:
         note = f"aggregation failed in agent usage module: {e}"
         print(f"{_timestamp_prefix()} usage_sync: {note}; posting placeholder")
@@ -304,6 +316,15 @@ async def _run_sync(is_backfill: bool = False) -> None:
 
     session_dates_count = aggregated.pop("__session_dates__", {})
     parse_errors = aggregated.pop("__parse_errors__", None)
+    incomplete = aggregated.pop("__incomplete__", None)
+    pricing_incomplete = "model pricing" in (incomplete or ())
+    if incomplete:
+        if not state.get("repair_pending"):
+            state["repair_pending"] = True
+            _save_sync_state(state)
+        parse_errors = list(parse_errors or []) + [
+            f"{name}: collection incomplete" for name in incomplete if name != "model pricing"
+        ]
     daily = aggregated
 
     if not daily:
@@ -318,7 +339,8 @@ async def _run_sync(is_backfill: bool = False) -> None:
         print(f"{_timestamp_prefix()} usage_sync: {note}; posting placeholder")
         await _post_records(
             [_empty_record(workspace_id, workspace_name, project_id, note)],
-            daily=None, state=state,
+            daily=None, state=state, incomplete=bool(incomplete),
+            recovered_empty=bool(state.get("repair_pending") and not incomplete and not parse_errors),
         )
         return
 
@@ -328,6 +350,10 @@ async def _run_sync(is_backfill: bool = False) -> None:
         extra = f" (+{len(parse_errors) - 3} more)" if len(parse_errors) > 3 else ""
         partial_note = f"partial: skipped {len(parse_errors)} unparseable input(s): {joined}{extra}"
 
+    if pricing_incomplete:
+        pricing_note = "estimated costs incomplete; will resend after pricing is repaired"
+        partial_note = f"{partial_note}; {pricing_note}" if partial_note else pricing_note
+
     for date_str, day in daily.items():
         day["total_sessions"] = session_dates_count.get(date_str, 0)
         day["workspace_id"] = workspace_id
@@ -335,7 +361,7 @@ async def _run_sync(is_backfill: bool = False) -> None:
         day["project_id"] = project_id
         day["note"] = partial_note
 
-    await _post_records(list(daily.values()), daily=daily, state=state)
+    await _post_records(list(daily.values()), daily=daily, state=state, incomplete=bool(incomplete))
 
 
 # ---------------------------------------------------------------------------

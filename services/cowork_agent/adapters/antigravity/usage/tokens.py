@@ -48,10 +48,8 @@ import sqlite3
 import struct
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Lock
 from typing import Optional
 
-from services.cowork_agent.adapters.antigravity.paths import conversation_db
 
 # ── Minimal protobuf wire decoder ─────────────────────────────────────────────
 
@@ -291,25 +289,5 @@ def read_conversation(db_path: str | Path) -> Conversation:
     return conversation
 
 
-_kept: dict[str, tuple[tuple, Conversation]] = {}
-_kept_lock = Lock()
-
-
-def conversation_usage(conversation_id: str) -> Conversation:
-    """:func:`read_conversation` for one conversation id, kept until agy
-    changes its store. A store that can't be read is never kept."""
-    path = conversation_db(conversation_id)
-    stamp = store_stamp(path)
-    with _kept_lock:
-        kept = _kept.get(conversation_id)
-    if kept is not None and kept[0] == stamp:
-        return kept[1]
-    conversation = read_conversation(path)
-    if conversation is not UNREAD and store_stamp(path) == stamp:   # a store written while read: read again
-        with _kept_lock:
-            _kept[conversation_id] = stamp, conversation
-    return conversation
-
-
-__all__ = ["Call", "Conversation", "UNREAD", "read_conversation", "conversation_usage", "store_stamp",
+__all__ = ["Call", "Conversation", "UNREAD", "read_conversation", "store_stamp",
            "USER_INPUT", "PLANNER_RESPONSE"]

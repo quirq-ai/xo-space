@@ -1,8 +1,8 @@
-"""``/api/usage`` (the dashboard) and the daily usage sync cover every runtime with a usage module, not only the Space's agent.
+"""``/api/usage`` (the dashboard) and the daily usage sync cover every runtime, not only the Space's agent.
 
-Hermetic: the runtimes are fake modules handed to the one discovery seam
-(``usage_loader.usage_providers``, or the loader functions under it), the
-watermark lives in a temp folder, and the swarm door is a recorder.
+Hermetic: the runtimes are fake usage modules that answer their own views, handed to
+the service's ``Usage`` (patched in where the route and the sync ask for it); the
+watermark lives in a temp folder and the swarm door is a recorder.
 """
 
 from __future__ import annotations
@@ -20,8 +20,29 @@ from fastapi.testclient import TestClient
 
 import services.usage_sync as usage_sync
 from routers.cowork_agent import usage as usage_routes
-from services.cowork_agent.engine import usage_loader
 from services.swarm_api._http import SwarmResult
+from services.telemetry import combine, runtime as find_runtime
+from services.telemetry.combine import Usage
+from services.telemetry.runtimes import Runtime
+from services.telemetry.store import Store
+
+
+def setUpModule():
+    global _store
+    scratch = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(scratch.cleanup)
+    _store = Store(Path(scratch.name) / "telemetry.db")
+    unittest.addModuleCleanup(_store.db.close)
+
+
+def _runtime(name: str, module) -> Runtime:
+    """A runtime that answers its own views (as OpenClaw and Hermes do)."""
+    return Runtime(name=name, module=module, read=None, label=name, provider=name, cost="unavailable")
+
+
+def _usage(**modules) -> Usage:
+    with mock.patch.object(combine, "_space_agent_name", return_value=None):
+        return Usage(_store, [_runtime(name, m) for name, m in modules.items()])
 
 
 def _module(**views) -> SimpleNamespace:
@@ -46,10 +67,15 @@ def _dashboard(tokens: int, sessions: list[dict], messages: int, rt: dict | None
 
 
 class MergedViewTests(unittest.TestCase):
-    """AllRuntimesUsage answers one runtime module's dashboard for every runtime at once."""
+    """Usage answers the runtimes' own dashboards as one."""
 
-    def merged(self, **modules) -> usage_loader.AllRuntimesUsage:
-        return usage_loader.AllRuntimesUsage(list(modules.items()))
+    def test_daily_model_usage_keeps_different_models_on_the_same_day(self) -> None:
+        common = {"date": "2026-11-01", "provider": "vendor", "count": 1}
+        a = {"dailyModelUsage": [{**common, "model": "one", "tokens": 2}]}
+        b = {"dailyModelUsage": [{**common, "model": "two", "tokens": 3},
+                                 {**common, "model": "one", "tokens": 5}]}
+        rows = combine.add_summary(a, b)["dailyModelUsage"]
+        self.assertEqual([(r["model"], r["tokens"]) for r in rows], [("one", 7), ("two", 3)])
 
     def test_dashboard_sums_totals_and_merges_days_models_and_sessions(self) -> None:
         alpha = _module(dashboard=lambda window: _dashboard(10, [{"session_id": "a1", "total_tokens": 5}], 2,
@@ -58,7 +84,7 @@ class MergedViewTests(unittest.TestCase):
         beta = _module(dashboard=lambda window: _dashboard(30, [{"session_id": "b1", "total_tokens": 9}], 4,
                                                            {"avg": 4, "median": 4, "p95": 4, "min": 2, "max": 6,
                                                             "count": 3}, estimated_tokens=True))
-        out = self.merged(alpha=alpha, beta=beta).dashboard(window={"days": 2})
+        out = _usage(alpha=alpha, beta=beta).dashboard(window={"days": 2})
         self.assertEqual(out["total_cost"], 1.0)
         self.assertEqual(out["total_tokens"]["input"], 40)
         self.assertEqual((out["total_sessions"], out["total_messages"]), (2, 6))
@@ -78,60 +104,37 @@ class MergedViewTests(unittest.TestCase):
         empty = _module(dashboard=lambda window: {**_dashboard(0, [], 0), "total_cost": 0.0,
                                                   "total_tokens": {"input": 0, "output": 0}})
         alone = alpha.dashboard(window={})
-        out = self.merged(empty=empty, alpha=alpha).dashboard(window={})
+        out = _usage(empty=empty, alpha=alpha).dashboard(window={})
         self.assertEqual(out, {**alone, "by_session": [{"session_id": "a1", "total_tokens": 5, "runtime": "alpha"}]})
 
     def test_no_data_anywhere_answers_the_first_runtimes_empty_shape(self) -> None:
         empty = {**_dashboard(0, [], 0), "total_cost": 0.0, "total_tokens": {"input": 0, "output": 0}}
         first = _module(dashboard=lambda window: {**empty, "source": "first"})
         other = _module(dashboard=lambda window: {**empty, "source": "other"})
-        self.assertEqual(self.merged(first=first, other=other).dashboard(window={})["source"], "first")
+        self.assertEqual(_usage(first=first, other=other).dashboard(window={})["source"], "first")
 
     def test_a_runtime_that_raises_is_left_out(self) -> None:
         def boom(**_kwargs):
             raise RuntimeError("corrupt db")
         alpha = _module(dashboard=lambda window: _dashboard(10, [{"session_id": "a1", "total_tokens": 5}], 2))
-        with self.assertLogs(usage_loader.logger, "WARNING"):
-            out = self.merged(broken=_module(dashboard=boom), alpha=alpha).dashboard(window={})
+        with self.assertLogs(combine.logger, "WARNING"):
+            out = _usage(broken=_module(dashboard=boom), alpha=alpha).dashboard(window={})
         self.assertEqual(out["by_session"], [{"session_id": "a1", "total_tokens": 5, "runtime": "alpha"}])
-        with self.assertRaises(RuntimeError), self.assertLogs(usage_loader.logger, "WARNING"):
-            self.merged(broken=_module(dashboard=boom)).dashboard(window={})
+        with self.assertRaises(RuntimeError), self.assertLogs(combine.logger, "WARNING"):
+            _usage(broken=_module(dashboard=boom)).dashboard(window={})
 
     def test_a_providers_own_answer_is_never_mutated(self) -> None:
         answer = _dashboard(10, [{"session_id": "a1", "total_tokens": 5}], 2)
         before = json.loads(json.dumps(answer))
         only = _module(dashboard=lambda window: answer)
         other = _module(dashboard=lambda window: _dashboard(3, [{"session_id": "b1", "total_tokens": 1}], 1))
-        usage_loader.AllRuntimesUsage([("only", only)]).dashboard(window={})
-        usage_loader.AllRuntimesUsage([("only", only), ("other", other)]).dashboard(window={})
+        _usage(only=only).dashboard(window={})
+        _usage(only=only, other=other).dashboard(window={})
         self.assertEqual(answer, before)
-
-
-class DiscoveryTests(unittest.TestCase):
-    def test_every_provider_loads_the_space_agent_first_and_a_broken_one_is_skipped(self) -> None:
-        modules = {"alpha": _module(), "gamma": _module()}
-
-        def load(capability, *, agent):
-            if agent == "beta":
-                raise ImportError("missing dependency")
-            return modules.get(agent)
-        with mock.patch.object(usage_loader, "list_capability_providers", return_value=["alpha", "beta", "gamma"]), \
-                mock.patch.object(usage_loader, "try_load_capability", side_effect=load), \
-                mock.patch.object(usage_loader, "_space_agent_name", return_value="gamma"), \
-                self.assertLogs(usage_loader.logger, "WARNING") as logs:
-            providers = usage_loader.usage_providers()
-        self.assertEqual([name for name, _module in providers], ["gamma", "alpha"])
-        self.assertIn("beta", logs.output[0])
-
-    def test_the_real_adapters_all_load(self) -> None:
-        names = [name for name, _module in usage_loader.usage_providers()]
-        for expected in ("antigravity", "claude_code", "codex", "hermes", "openclaw"):
-            self.assertIn(expected, names)
 
     def test_a_priced_openclaw_transcript_keeps_its_cost_in_the_views_and_the_sync(self) -> None:
         from datetime import datetime, timezone
-        from services.cowork_agent.adapters.openclaw import usage as openclaw_usage
-
+        openclaw = find_runtime("openclaw")
         with tempfile.TemporaryDirectory() as home:
             sessions = Path(home) / "main" / "sessions"
             sessions.mkdir(parents=True)
@@ -140,7 +143,7 @@ class DiscoveryTests(unittest.TestCase):
                        "usage": {"input": 10, "output": 5, "cost": {"total": 0.0123}}}
             (sessions / "s1.jsonl").write_text(json.dumps({"type": "message", "timestamp": now, "message": message}))
             with mock.patch.dict("os.environ", {"OPENCLAW_AGENTS_DIR": home}):
-                merged = usage_loader.AllRuntimesUsage([("openclaw", openclaw_usage)])
+                merged = Usage(_store, [openclaw])
                 self.assertEqual(merged.dashboard(window={"days": 7, "tz": "utc"})["total_cost"], 0.0123)
                 synced = merged.sync_payload()
         [day] = [d for d in synced if not d.startswith("__")]
@@ -153,32 +156,21 @@ class RouteTests(unittest.TestCase):
         app.include_router(usage_routes.router)
         self.client = TestClient(app)
 
-    def providers(self, *items):
-        return mock.patch.object(usage_loader, "usage_providers", return_value=list(items))
+    def serving(self, usage: Usage):
+        return mock.patch.object(usage_routes.telemetry, "usage", return_value=usage)
 
     def test_api_usage_answers_for_every_runtime(self) -> None:
         alpha = _module(dashboard=lambda window: _dashboard(10, [{"session_id": "a1", "total_tokens": 5}], 2))
         beta = _module(dashboard=lambda window: _dashboard(30, [{"session_id": "b1", "total_tokens": 9}], 4))
-        with self.providers(("alpha", alpha), ("beta", beta)):
+        with self.serving(_usage(alpha=alpha, beta=beta)):
             body = self.client.get("/api/usage").json()
         self.assertEqual(body["total_tokens"]["input"], 40)
         self.assertEqual([(s["session_id"], s["runtime"]) for s in body["by_session"]],
                          [("b1", "beta"), ("a1", "alpha")])
 
-    def test_the_other_views_answer_the_space_agent(self) -> None:
-        alpha = _module(list_sessions=lambda: {"count": 1, "sessions": [{"sessionId": "a1"}]})
-        with mock.patch.object(usage_routes, "load_usage_module", return_value=alpha):
-            body = self.client.get("/api/usage/sessions").json()
-        self.assertEqual(body, {"count": 1, "sessions": [{"sessionId": "a1"}]})
-
     def test_no_usage_module_anywhere_is_501(self) -> None:
-        with self.providers():
+        with self.serving(_usage()):
             self.assertEqual(self.client.get("/api/usage").status_code, 501)
-
-    def test_an_unknown_session_is_404(self) -> None:
-        none = _module(get_session=lambda sid, window=None: None)
-        with mock.patch.object(usage_routes, "load_usage_module", return_value=none):
-            self.assertEqual(self.client.get("/api/usage/sessions/zzz").status_code, 404)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -234,7 +226,7 @@ class SyncTests(unittest.TestCase):
             mock.patch.object(usage_sync, "_sync_state_file", return_value=str(self.state_file)),
             mock.patch.object(usage_sync.swarm_usage, "report", side_effect=report),
             mock.patch.object(usage_sync.swarm_usage, "probe_key", side_effect=probe_key, create=True),
-            mock.patch.dict(usage_loader._broken, clear=True),
+            mock.patch.dict(combine._broken, clear=True),
             mock.patch("routers.auth.auth.get_auth_token", return_value="key"),
             mock.patch("builtins.print"),
         ):
@@ -243,7 +235,7 @@ class SyncTests(unittest.TestCase):
 
     def run_sync(self, **runtimes) -> list:
         before = len(self.sent)
-        with mock.patch.object(usage_loader, "usage_providers", return_value=list(runtimes.items())):
+        with mock.patch.object(usage_sync.telemetry, "service", return_value=_usage(**runtimes)):
             asyncio.run(usage_sync._run_sync())
         return self.sent[-1] if len(self.sent) > before else []
 
@@ -298,17 +290,8 @@ class SyncTests(unittest.TestCase):
 
     def test_a_module_that_doesnt_load_posts_the_placeholder(self) -> None:
         alpha = _SyncRuntime({"2025-01-01": _day("2025-01-01", 7, 0.0, "m", "t")})
-
-        def load(capability, *, agent):
-            if agent == "broken":
-                raise ImportError("missing dependency")
-            return alpha
-        with mock.patch.object(usage_loader, "list_capability_providers", return_value=["alpha", "broken"]), \
-                mock.patch.object(usage_loader, "try_load_capability", side_effect=load), \
-                mock.patch.object(usage_loader, "_space_agent_name", return_value="alpha"), \
-                self.assertLogs(usage_loader.logger, "WARNING"):
-            asyncio.run(usage_sync._run_sync())
-        [[record]] = self.sent
+        with mock.patch.dict(combine._broken, {"broken": "ImportError: missing dependency"}):
+            [record] = self.run_sync(alpha=alpha)
         self.assertEqual(record["total_tokens"], 0)
         self.assertIn("broken's usage module doesn't load", record["note"])
 

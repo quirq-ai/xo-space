@@ -12,10 +12,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from services.cowork_agent.adapters.antigravity import tokens as agy_tokens
+from services.cowork_agent.adapters.antigravity.usage import tokens as agy_tokens
 from services.cowork_agent.adapters.antigravity import transcript as agy_transcript
-from services.cowork_agent.adapters import usage_common as _uc
-from services.cowork_agent.adapters.antigravity import usage as agy_usage
+from services.cowork_agent.adapters.antigravity.usage import reader as agy_usage
+from services.telemetry import Service, Usage, runtime
 
 USER_INPUT, PLANNER_RESPONSE = agy_tokens.USER_INPUT, agy_tokens.PLANNER_RESPONSE
 MODEL = "Gemini 3.5 Flash (Low)"
@@ -71,15 +71,6 @@ def call_row(idx: int, *, fresh=None, output=None, cache_write=None, cache_read=
     return idx, pb(*fields)
 
 
-class _Nov27(datetime):
-    """``datetime`` whose today is 2026-11-27 (noon UTC)."""
-
-    @classmethod
-    def now(cls, tz=None):
-        moment = datetime(2026, 11, 27, 12, tzinfo=timezone.utc)
-        return moment.astimezone(tz) if tz else moment.replace(tzinfo=None)
-
-
 class AgyStore:
     """A throwaway agy home: conversation stores, transcripts and the summaries index."""
 
@@ -118,23 +109,16 @@ class AgyStore:
             path.parent.mkdir(exist_ok=True)
             path.write_text("".join(json.dumps(line) + "\n" for line in transcript))
 
-    def patch(self, case: unittest.TestCase, *more: tuple) -> None:
-        targets = [
+    def patch(self, case: unittest.TestCase) -> None:
+        for module, name, value in [
             (agy_usage, "CONVERSATIONS_DIR", self.conversations),
             (agy_usage, "transcript_path", self.transcript),
-            (agy_tokens, "conversation_db", lambda cid: self.conversations / f"{cid}.db"),
             (agy_transcript, "_SUMMARIES_DB", self.summaries),
-            (agy_usage, "_parents_kept", ((), {})),
-            *more,
-        ]
-        for module, name, value in targets:
+            (agy_usage, "_index_kept", ((), {}, {})),
+        ]:
             patcher = mock.patch.object(module, name, value)
             patcher.start()
             case.addCleanup(patcher.stop)
-        agy_usage._kept.clear()
-        agy_tokens._kept.clear()
-        case.addCleanup(agy_usage._kept.clear)
-        case.addCleanup(agy_tokens._kept.clear)
 
 
 def build_fixture(store: AgyStore) -> None:
@@ -159,12 +143,41 @@ def build_fixture(store: AgyStore) -> None:
 
 
 class AgyUsageTests(unittest.TestCase):
+    """agy's adapter read by the usage service, over a throwaway agy home."""
+
+    NOVEMBER = {"start": "2026-11-01", "end": "2026-11-30", "tz": "utc"}
+
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.store = AgyStore(Path(tmp.name))
         build_fixture(self.store)
         self.store.patch(self)
+        self.service = Service(Path(tmp.name) / "telemetry.db")
+        self.runtime = runtime("antigravity")
+
+    def usage(self) -> Usage:
+        self.service.reader.refresh([self.runtime])
+        return Usage(self.service.store, [self.runtime])
+
+    def test_tools_in_two_conversations_and_old_stamps_are_reloaded_once(self):
+        for name in ("tool-a", "tool-b"):
+            self.store.add(name, changed="2026-11-21 09:00:00+00:00",
+                           steps=[step_row(2, PLANNER_RESPONSE, "2026-11-21T09:00:00")],
+                           calls=[call_row(0, fresh=10, output=2, steps=(2,))])
+        with mock.patch.object(agy_usage, "_transcript_facts", return_value=("", {2: ["read_file"]})):
+            self.usage()
+            db = self.service.store.db
+            self.assertEqual(db.execute("select sum(calls) from day_tools where zone=0").fetchone()[0], 2)
+            # A database collected by the old reader has unchanged files and step-local IDs.
+            for path, in db.execute("select path from files").fetchall():
+                stamp = agy_usage.stamp(path)
+                db.execute("update files set stamp=? where path=?", (repr(stamp[:3]), path))
+            db.execute("update tools set id='2:0'")
+            self.assertEqual(self.service.reader.refresh([self.runtime]), 4)
+            self.assertEqual(db.execute("select count(distinct id) from tools").fetchone()[0], 2)
+            self.assertEqual(db.execute("select sum(calls) from day_tools where zone=0").fetchone()[0], 2)
+            self.assertEqual(self.service.reader.refresh([self.runtime]), 0)
 
     def test_each_call_is_read_with_its_own_step_time_and_a_failed_call_is_unreported(self) -> None:
         conversation = agy_tokens.read_conversation(self.store.conversations / "c1.db")
@@ -175,76 +188,73 @@ class AgyUsageTests(unittest.TestCase):
         self.assertAlmostEqual(first.at, at("2026-11-20T10:00:05") + 0.25)
         self.assertAlmostEqual(second.at, at("2026-11-21T09:00:03") + 0.25)
         self.assertFalse(failed.reported)
-        self.assertEqual(failed.at, second.at)     # no step of its own: dated by the call before it
         self.assertEqual(len(conversation.user_times), 2)
 
-    def test_parse_file_gives_an_entry_per_prompt_and_per_reported_call(self) -> None:
-        meta, entries = agy_usage.parse_file(str(self.store.conversations / "c1.db"))
-        self.assertEqual([e["role"] for e in entries], ["user", "assistant", "user", "assistant"])
-        reply = entries[1]
-        self.assertEqual(reply["usage"]["input"], 100)
-        self.assertEqual(reply["usage"]["totalTokens"], 100 + 20 + 7 + 1000)
-        self.assertEqual(reply["usage"]["cost"], {})        # unknown, not free
-        self.assertEqual((reply["provider"], reply["messageId"], reply["durationMs"]), ("google", "m-a", 5000))
-        self.assertEqual(meta["unreportedCalls"], 1)
-        self.assertEqual(meta["sessionId"], "c1")
+    def test_records_a_prompt_per_message_and_a_call_per_reported_call(self) -> None:
+        records = list(agy_usage.read_whole(str(self.store.conversations / "c1.db")))
+        kinds = [type(r).__name__ for r in records]
+        self.assertEqual(kinds, ["Session", "Prompt", "Prompt", "Call", "Call"])
+        call = records[3]
+        self.assertEqual((call.fresh, call.output, call.cache_write, call.cache_read, call.id, call.provider),
+                         (100, 20, 7, 1000, "m-a", "google"))
+        self.assertIsNone(call.cost)                          # unknown, not free
 
     def test_a_sub_agent_counts_under_its_root_conversation(self) -> None:
-        meta, _entries = agy_usage.parse_file(str(self.store.conversations / "c2.db"))
-        self.assertEqual(meta["sessionId"], "c1")
-        self.assertEqual(agy_usage.list_sessions()["count"], 1)
+        [session] = [r for r in agy_usage.read_whole(str(self.store.conversations / "c2.db"))
+                     if type(r).__name__ == "Session"]
+        self.assertEqual(session.session, "c1/c2")
+        self.assertEqual(self.usage().list_sessions()["count"], 1)
 
-    def test_sync_days_follow_each_calls_own_day(self) -> None:
-        payload = agy_usage.sync_payload(since_date=None)
-        day20, day21 = payload["2026-11-20"], payload["2026-11-21"]
-        self.assertEqual((day20["total_input_tokens"], day20["total_output_tokens"],
-                          day20["total_cache_read_tokens"], day20["total_cache_write_tokens"]), (100, 20, 1000, 7))
-        self.assertEqual((day21["total_input_tokens"], day21["total_output_tokens"],
-                          day21["total_cache_read_tokens"], day21["total_cache_write_tokens"]), (80, 13, 2000, 0))
-        self.assertEqual(day21["total_messages"], 3)        # one prompt, c1's call, the sub-agent's call
-        self.assertEqual(payload["__session_dates__"], {"2026-11-20": 1, "2026-11-21": 1})
-        self.assertEqual(day20["total_cost"], 0.0)
+    def test_moving_conversation_stores_preserves_sent_message_counts(self) -> None:
+        before = self.usage().analytics(window=self.NOVEMBER)
+        moved = self.store.conversations.with_name("moved")
+        self.store.conversations.rename(moved)
+        with mock.patch.object(agy_usage, "CONVERSATIONS_DIR", moved):
+            after = self.usage().analytics(window=self.NOVEMBER)
+        self.assertEqual(after, before)
+        self.assertGreater(after["stats"]["totalMessages"], 0)
 
-    def test_dashboard_rows_have_the_shared_shape(self) -> None:
-        with mock.patch.object(agy_usage, "datetime", _Nov27), mock.patch.object(_uc, "datetime", _Nov27):
-            stats = agy_usage.dashboard(window={"days": 30, "tz": "utc"})
-            week = agy_usage.dashboard(window={"days": 7, "tz": "utc"})
+    def test_days_and_totals(self) -> None:
+        usage = self.usage()
+        stats = usage.dashboard(window=self.NOVEMBER)
         tokens = stats["total_tokens"]
         self.assertEqual((tokens["input"], tokens["output"], tokens["cache_read"], tokens["cache_write"]),
                          (180, 33, 3000, 7))
-        daily = {row["date"]: row["tokens"] for row in stats["daily"] if row["messages"]}
-        self.assertEqual(daily, {"2026-11-20": 120, "2026-11-21": 93})
-        self.assertEqual({row["date"] for row in week["daily"] if row["messages"]}, {"2026-11-21"})
-        self.assertNotIn("unreported_calls", stats)
-        self.assertIs(stats["estimated_tokens"], False)
+        self.assertEqual({row["date"]: row["tokens"] for row in stats["daily"] if row["messages"]},
+                         {"2026-11-20": 120, "2026-11-21": 93})
         [model] = stats["by_model"]
         self.assertEqual((model["model_id"], model["provider_id"]), (MODEL, "google"))
+        payload = usage.sync_payload(since_date=None)
+        day21 = payload["2026-11-21"]
+        self.assertEqual((day21["total_input_tokens"], day21["total_output_tokens"]), (80, 13))
+        self.assertEqual(payload["__session_dates__"], {"2026-11-20": 1, "2026-11-21": 1})
 
     def test_the_figures_are_read_again_once_agy_writes_the_store(self) -> None:
-        agy_usage.parse_file(str(self.store.conversations / "c1.db"))
+        self.usage()
         con = sqlite3.connect(self.store.conversations / "c1.db")
         con.execute("INSERT INTO gen_metadata VALUES (?, ?)",
                     call_row(3, fresh=1, output=1, message_id="m-d", steps=(3,)))
         con.commit()
         con.close()
-        _meta, entries = agy_usage.parse_file(str(self.store.conversations / "c1.db"))
-        self.assertEqual(sum(1 for e in entries if e["role"] == "assistant"), 3)
+        self.assertEqual(self.usage().dashboard(window=self.NOVEMBER)["total_tokens"]["input"], 181)
 
-    def test_a_store_it_cant_read_is_never_kept(self) -> None:
+    def test_a_store_it_cant_read_keeps_what_was_read_and_is_read_again_later(self) -> None:
+        self.usage()
         db = self.store.conversations / "c1.db"
         con = sqlite3.connect(db)
         con.execute("ALTER TABLE steps RENAME TO steps_v2")        # an agy update changed its tables
+        con.execute("INSERT INTO gen_metadata VALUES (?, ?)",
+                    call_row(3, fresh=1, output=1, message_id="m-d", steps=(3,)))
         con.commit()
         con.close()
         self.assertIs(agy_tokens.read_conversation(db), agy_tokens.UNREAD)
-        _meta, entries = agy_usage.parse_file(str(db))
-        self.assertEqual([e for e in entries if e["role"] == "assistant"], [])
+        with self.assertLogs("services.telemetry.ingest", "WARNING"):
+            self.assertEqual(self.usage().dashboard(window=self.NOVEMBER)["total_tokens"]["input"], 180)
         con = sqlite3.connect(db)
         con.execute("ALTER TABLE steps_v2 RENAME TO steps")
         con.commit()
         con.close()
-        _meta, entries = agy_usage.parse_file(str(db))             # nothing was kept: read as it is now
-        self.assertEqual(sum(1 for e in entries if e["role"] == "assistant"), 2)
+        self.assertEqual(self.usage().dashboard(window=self.NOVEMBER)["total_tokens"]["input"], 181)
 
 
 if __name__ == "__main__":

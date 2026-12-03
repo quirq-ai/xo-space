@@ -1,13 +1,13 @@
 """Telemetry source configuration behind the Agents tab's Configure page.
 
-Space aggregates session telemetry from every adapter that ships a
-``session_telemetry`` capability. A provider may describe how it is
-configured through an optional ``SOURCE_CONFIG`` dict on that module: the
-environment variable that points at its data, the default location, what it
-collects. This service reads those descriptors generically (core never
-names an agent), reports the effective path, and writes changes to the env
-store the providers already read through ``os.getenv`` at collection time,
-so a saved path takes effect on the next telemetry rebuild, no restart.
+The sources are the runtimes the usage service reads (``services.telemetry``),
+each described by its adapter's ``usage.RUNTIME`` (``config``: the environment
+variable that points at its data, the default location, what it collects), and
+any other adapter that still ships a ``session_telemetry`` capability (its
+optional ``SOURCE_CONFIG``). This service reads those descriptors generically
+(core never names an agent), reports the effective path, and writes changes to
+the env store the readers already read through ``os.getenv`` at read time, so
+a saved path takes effect on the next read, no restart.
 
 Collection can be switched off per source with ``QUIRQ_TELEMETRY_DISABLED``,
 a comma-separated list of source ids that the telemetry builder honors.
@@ -20,6 +20,7 @@ under ``services/cowork_agent``.
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -57,12 +58,34 @@ def disabled_source_ids(environ: dict[str, str] | None = None) -> set[str]:
     return {part.strip() for part in raw.split(",") if part.strip()}
 
 
-def _load_providers() -> list[tuple[str, Any]]:
-    out: list[tuple[str, Any]] = []
+@dataclass(frozen=True)
+class _Source:
+    id: str
+    provider: str
+    label: str
+    cost_status: str
+    config: dict
+
+
+def _load_sources() -> list[_Source]:
+    from services import telemetry
+
+    out: list[_Source] = []
+    served: set[str] = set()
+    for rt in telemetry.runtimes():
+        if rt.served:
+            served.add(rt.name)
+            out.append(_Source(rt.name, rt.name, rt.label, rt.cost, dict(rt.config or {})))
     for provider in list_capability_providers(CAPABILITY):
+        if provider in served:
+            continue
         module = try_load_capability(CAPABILITY, agent=provider)
         if module is not None:
-            out.append((provider, module))
+            out.append(_Source(
+                str(getattr(module, "SOURCE_ID", provider)), provider,
+                str(getattr(module, "SOURCE_LABEL", provider.replace("_", " ").title())),
+                str(getattr(module, "COST_STATUS", "unknown")),
+                dict(getattr(module, "SOURCE_CONFIG", None) or {})))
     return out
 
 
@@ -80,22 +103,20 @@ def _path_status(raw: str, kind: str) -> dict[str, Any]:
     }
 
 
-def describe_source(provider: str, module: Any) -> dict[str, Any]:
-    config = getattr(module, "SOURCE_CONFIG", None) or {}
-    source_id = str(getattr(module, "SOURCE_ID", provider))
-    label = str(getattr(module, "SOURCE_LABEL", provider.replace("_", " ").title()))
+def describe_source(source: _Source) -> dict[str, Any]:
+    config = source.config
     env_key = str(config.get("path_env") or "").strip() or None
     default = str(config.get("path_default") or "").strip()
     kind = "dir" if str(config.get("path_kind") or "dir") == "dir" else "file"
     configured = (os.getenv(env_key, "") if env_key else "") or ""
     effective = configured.strip() or default
     return {
-        "id": source_id,
-        "provider": provider,
-        "label": label,
+        "id": source.id,
+        "provider": source.provider,
+        "label": source.label,
         "vendor": str(config.get("vendor") or "unknown"),
-        "cost_status": str(getattr(module, "COST_STATUS", "unknown")),
-        "enabled": source_id not in disabled_source_ids(),
+        "cost_status": source.cost_status,
+        "enabled": source.id not in disabled_source_ids(),
         "collects": [str(row) for row in config.get("collects") or []],
         "never": str(config.get("never") or ""),
         "path": {
@@ -111,13 +132,13 @@ def describe_source(provider: str, module: Any) -> dict[str, Any]:
 
 
 def list_sources() -> list[dict[str, Any]]:
-    return [describe_source(provider, module) for provider, module in _load_providers()]
+    return [describe_source(source) for source in _load_sources()]
 
 
-def _find(source_id: str) -> tuple[str, Any]:
-    for provider, module in _load_providers():
-        if str(getattr(module, "SOURCE_ID", provider)) == source_id:
-            return provider, module
+def _find(source_id: str) -> _Source:
+    for source in _load_sources():
+        if source.id == source_id:
+            return source
     raise UnknownTelemetrySource(source_id)
 
 
@@ -144,10 +165,10 @@ def save_source(
 
     An empty path clears the override so the provider's default applies again.
     """
-    provider, module = _find(source_id)
+    source = _find(source_id)
     handle = scopes.resolve_scope("secrets")
     if path is not None:
-        env_key = ((getattr(module, "SOURCE_CONFIG", None) or {}).get("path_env") or "").strip()
+        env_key = str(source.config.get("path_env") or "").strip()
         if not env_key:
             raise InvalidTelemetryPath(f"{source_id} has no configurable data location.")
         cleaned = _clean_path(path)
@@ -170,4 +191,4 @@ def save_source(
         else:
             handle.delete(DISABLED_ENV)
             os.environ.pop(DISABLED_ENV, None)
-    return describe_source(provider, module)
+    return describe_source(source)
