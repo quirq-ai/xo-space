@@ -49,14 +49,13 @@ AMBIGUOUS = {
     "cursor": "the DB-API's cursor and pagination cursors (2026-11-11: each of the 33 core files that say "
               "cursor means one of those, none the agent)",
 }
-#: DEVELOPING.md §6's three frozen exceptions, as (file, word, why); the
+#: DEVELOPING.md §6's frozen exceptions, as (file, word, why); the
 #: OAuth keys are one exception naming two agents.
 ALLOWED = (
     ("services/cowork_agent/registry/agent_registry.py", "claude_code",
      "the safe-boot default: the server starts with no agent configured"),
     ("services/cowork_agent/providers_status_lib.py", "claude_code", "the /providers/status OAuth keys"),
     ("services/cowork_agent/providers_status_lib.py", "codex", "the /providers/status OAuth keys"),
-    ("routers/cowork_agent/legacy/openclaw_usage.py", "openclaw", "the legacy /openclaw/usage URL alias"),
 )
 #: Namings that predate this guard (2026-11-11), outside ``ALLOWED``: mostly
 #: each agent's connect and setup flow, whose URLs and answers are frozen
@@ -68,7 +67,6 @@ PREDATING: dict[tuple[str, str], int] = {
     ("server.py", "claude"): 18,
     ("server.py", "claude_code"): 4,
     ("server.py", "codex"): 9,
-    ("server.py", "openclaw"): 3,                           # mounting the §6 legacy alias
     # /providers/status: the Claude CLI's auth probe, beyond the OAuth keys §6 names.
     ("services/cowork_agent/providers_status_lib.py", "claude"): 16,
     # Reading Claude Code's native JSONL in core.
@@ -77,8 +75,6 @@ PREDATING: dict[tuple[str, str], int] = {
     # The legacy ~/claude-cowork folder (CLAUDE_COWORK_ROOT): the product's old name, not the agent.
     ("services/cowork_agent/registry/settings.py", "claude"): 3,
     ("routers/cowork_agent/chat.py", "claude"): 2,
-    # A model family: model.startswith("claude").
-    ("routers/cowork_agent/bff/_visualizer_presenter.py", "claude"): 1,
     # Plugin packaging: each CLI's plugin folder and instructions file.
     ("plugins/quirq/scripts/package_plugin.py", "claude"): 1,
     ("plugins/quirq/scripts/package_plugin.py", "codex"): 1,

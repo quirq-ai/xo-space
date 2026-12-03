@@ -614,7 +614,6 @@ class OneExecutorTests(unittest.TestCase):
         "services/cowork_agent/adapters/antigravity/adapter.py",
         "services/cowork_agent/adapters/claude_code/adapter.py",
         "services/cowork_agent/adapters/claude_code/remote_control.py",
-        "services/cowork_agent/adapters/claude_code/session_telemetry.py",
         "services/cowork_agent/adapters/cli_status.py",
         "services/cowork_agent/adapters/codex/adapter.py",
         "services/cowork_agent/adapters/hermes/agents.py",

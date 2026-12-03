@@ -41,7 +41,6 @@ routers/                          broker routes only, NO agent branching
                                     project_sharing, inbox.py, connections.py); errors.py is the
                                     shared ServiceError -> HTTPException mapping (http_error) and
                                     the strict request-body base (ForbidExtra)
-    legacy/                       frozen URL aliases (openclaw_usage)
 
 services/                         Placement rule: only what is specific to running an agent lives
                                     under cowork_agent/; anything a person uses as much as the agent
@@ -75,7 +74,7 @@ services/                         Placement rule: only what is specific to runni
       base.py loader.py cli_status.py usage_common.py   contract + shared helpers
       <name>/                     ALL agent code: adapter.py usage.py sessions.py chat.py
                                     routes.py paths.py models.py *_status.py store/state_db …
-    engine/                       broker runtime: dispatcher messages sessions_io chat_state usage_loader
+    engine/                       broker runtime: dispatcher messages sessions_io chat_state
     registry/                     agent framework: agent_registry adapter_registry settings agent_env
     connectors/                   one package per external service: gdrive/ onedrive/ github/
                                     vercel/ composio/ + shared rclone/ engine and token_store.py
@@ -340,12 +339,11 @@ names may appear in those trees only; everywhere
 else, resolve by `AGENT_NAME` through the capability loader.
 
 The rule is checked by `tests/test_modularity.py`, run before every commit
-(§5). A small documented allowlist covers three frozen exceptions, the guard's
+(§5). A small documented allowlist covers two frozen exceptions, the guard's
 `ALLOWED`, kept identical to this list:
 
 - the `claude_code` safe-boot default in `agent_registry.py`,
-- the `/providers/status` OAuth keys (`claude_code`/`codex`) in `providers_status_lib.py`,
-- the legacy `/openclaw/usage` URL alias in `routers/cowork_agent/legacy/openclaw_usage.py`.
+- the `/providers/status` OAuth keys (`claude_code`/`codex`) in `providers_status_lib.py`.
 
 The guard reads every core Python file's syntax tree, so docstrings and
 comments, which are prose, never count. It discovers the agents (each

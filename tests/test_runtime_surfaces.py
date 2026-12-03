@@ -15,7 +15,7 @@ from routers.status import providers
 from services import xo_manifest
 from services.advisory import RuntimeFacts
 from services.cowork_agent.adapters.claude_code import remote_control as claude_rc
-from services.cowork_agent.adapters.codex import remote_control as codex_rc, usage as codex_usage
+from services.cowork_agent.adapters.codex import remote_control as codex_rc
 from services.cowork_agent.registry import agent_registry as reg
 
 SPACE_RC = "/api/remote-control"
@@ -95,14 +95,23 @@ class UsageTests(unittest.TestCase):
     def setUp(self) -> None:
         self.client = _client()
 
-    def test_a_named_runtime_answers_with_its_own_usage_module(self) -> None:
-        with _installed("codex"), mock.patch.object(codex_usage, "list_sessions", return_value=[{"id": "c"}]):
+    def test_a_named_runtime_answers_with_its_own_usage(self) -> None:
+        views = mock.Mock(**{"list_sessions.return_value": [{"id": "c"}]})
+        with _installed("codex"), mock.patch.object(usage.telemetry, "runtime_views", return_value=views) as chosen:
             self.assertEqual(self.client.get("/api/chat/runtimes/codex/usage/sessions").json(), [{"id": "c"}])
+        chosen.assert_called_once_with("codex", session_id=None)
 
-    def test_the_old_route_answers_for_the_space_agent(self) -> None:
-        with mock.patch.object(usage, "load_usage_module", return_value=codex_usage), \
-                mock.patch.object(codex_usage, "list_sessions", return_value=[{"id": "space"}]):
+    def test_native_usage_views_keep_the_adapter_response(self) -> None:
+        for name in ("hermes", "openclaw"):
+            provider = usage.telemetry.runtime(name)
+            with self.subTest(name=name):
+                self.assertIs(usage.telemetry.runtime_views(name), provider.module)
+
+    def test_the_space_route_answers_every_runtime(self) -> None:
+        views = mock.Mock(**{"list_sessions.return_value": [{"id": "space"}]})
+        with mock.patch.object(usage.telemetry, "usage", return_value=views) as chosen:
             self.assertEqual(self.client.get("/api/usage/sessions").json(), [{"id": "space"}])
+        chosen.assert_called_once_with()
 
     def test_a_runtime_without_usage_is_501_and_an_unknown_name_404(self) -> None:
         with _installed("cursor"):
