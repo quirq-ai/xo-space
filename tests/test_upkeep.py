@@ -443,6 +443,34 @@ class NeededTests(Base):
         self.put(self.archive / "commands.20261102T000000Z.log", b"x" * 9000, 20)
         self.assertTrue(shape.needed(self.state, self.now))
 
+    def test_new_command_runs_expire_an_archive_exemption_at_the_threshold(self) -> None:
+        mib = 1024 ** 2
+        old = self.put(self.archive / "commands.20261101T000000Z.log", b"x" * (4 * mib), 20)
+        self.assertEqual(self.run_once()["packed"], 0)
+        pending = self.put(self.turns / "pending.jsonl", b"", 20)
+        with pending.open("r+b") as log:
+            log.truncate(510 * mib)
+        os.utime(pending, (self.now - 20 * DAY,) * 2)
+        runs = b"".join(b"=== 2026 run%d ===\n$ c\ncwd: /\n[0; 1s]\n" % n for n in range(500))
+        live = self.archive.parent / "commands.log"
+        with mock.patch.object(shape, "NEEDED_BYTES", 512 * mib), \
+                mock.patch.object(shape, "room", return_value=1024 * mib):
+            self.assertFalse(shape.needed(self.state, self.now))
+            for path in (live, self.archive / "commands.20261102T000000Z.log"):
+                with self.subTest(path=path):
+                    self.put(path, runs, 1)
+                    self.assertIn(old, [item for item, _ in shape.find(self.state, self.now).pack])
+                    with mock.patch.object(shape, "_newest_runs", side_effect=AssertionError):
+                        self.assertEqual(shape.out_of_shape(self.state, self.now), 514 * mib)
+                        self.assertTrue(shape.needed(self.state, self.now))
+                    path.unlink()
+        pending.unlink()
+        self.put(live, runs, 0)
+        self.assertEqual(self.run_once()["packed"], 1)
+        self.assertFalse(old.exists())
+        self.assertEqual(gzip.decompress(kept_logs.packed_path(old).read_bytes()), b"x" * (4 * mib))
+        self.assertEqual(live.read_bytes(), runs)
+
     def test_a_log_in_use_or_failed_once_is_still_work(self) -> None:
         for name, days, how in (("open", 20, None), ("off", 2, mock.patch.object(repair, "splitters", return_value=[])),
                                 ("failed", 2, mock.patch.object(repair.Repair, "_dedupe", side_effect=OSError(5, "io")))):

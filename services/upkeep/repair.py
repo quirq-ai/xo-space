@@ -165,6 +165,7 @@ class Repair:
             # What was just deduplicated is packed from its new form.
             drift = shape.find(self.state, self.now)
             self.seen["newest"] = {path.name: shape.stamp(st) for path, st in drift.newest}
+            self.seen["command_sources"] = drift.command_sources
             for path, st in drift.pack:
                 self._one(path, st, self._pack)
             return "no space left" if self.no_room else "done"

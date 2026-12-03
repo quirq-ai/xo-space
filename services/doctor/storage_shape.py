@@ -60,6 +60,7 @@ class Drift:
     pack: list[tuple[Path, os.stat_result]] = field(default_factory=list)
     #: Old command logs that stay plain: they hold the newest runs.
     newest: list[tuple[Path, os.stat_result]] = field(default_factory=list)
+    command_sources: dict[str, list[int]] = field(default_factory=dict)
     #: Logs whose packed and plain copies are both there (a stopped run).
     twice: list[Path] = field(default_factory=list)
 
@@ -75,7 +76,8 @@ def read_state(state: Path) -> dict[str, Any]:
         value = None
     value = value if isinstance(value, dict) else {}
     # Only a name -> stamp map is trusted; anything else is looked at afresh.
-    return {key: value[key] if isinstance(value.get(key), dict) else {} for key in ("dedupe", "pack", "newest")}
+    return {key: value[key] if isinstance(value.get(key), dict) else {}
+            for key in ("dedupe", "pack", "newest", "command_sources")}
 
 
 def room(folder: Path) -> int:
@@ -109,10 +111,27 @@ def find(state: Path, now: float, open_logs: bool = True) -> Drift:
     logs, packed = _files(commands_dir(state), ".log")
     old = [(p, st) for p, st in logs if now - st.st_mtime >= PACK_AFTER_S]
     if old:
-        # Without opening logs: the newest as the last run found them.
-        newest = _newest_runs(state) if open_logs else {p.name for p, st in old if seen["newest"].get(p.name) == stamp(st)}
+        live = commands_dir(state).parent / "commands.log"
+        sources = {path.name: stamp(st) for path, st in logs}
+        try:
+            sources[live.name] = stamp(live.stat())
+        except FileNotFoundError:
+            pass
+        except OSError:
+            # Force a fresh look if source metadata can't be read reliably.
+            sources[live.name] = []
+        newest = (_newest_runs(live, logs) if open_logs
+                  else {p.name for p, st in old if seen["newest"].get(p.name) == stamp(st)})
+        exempt = newest.intersection(path.name for path, _ in old)
+        if exempt:
+            oldest = min(exempt)
+            drift.command_sources = {name: source for name, source in sources.items()
+                                     if name == live.name or name >= oldest}
+            # An append or rotation can displace an exemption without touching that archive.
+            if not open_logs and (sources.get(live.name) == [] or drift.command_sources != seen["command_sources"]):
+                exempt.clear()
         for path, st in old:
-            if path.name in newest:
+            if path.name in exempt:
                 drift.newest.append((path, st))
             else:
                 _packable(drift, seen, path, st, packed)
@@ -148,12 +167,11 @@ def _files(folder: Path, suffix: str) -> tuple[list[tuple[Path, os.stat_result]]
     return sorted(found, key=lambda one: one[0].name), packed
 
 
-def _newest_runs(state: Path) -> set[str]:
+def _newest_runs(live: Path, logs: list[tuple[Path, os.stat_result]]) -> set[str]:
     """The archived logs that hold any of the newest ``COMMAND_RUNS_PLAIN`` runs."""
     runs: set[bytes] = set()        # distinct: a command that printed the log isn't counted as its runs again
     kept: set[str] = set()
-    for path in [commands_dir(state).parent / "commands.log",
-                 *(p for p, _ in reversed(_files(commands_dir(state), ".log")[0]))]:
+    for path in [live, *(p for p, _ in reversed(logs))]:
         if len(runs) >= COMMAND_RUNS_PLAIN:
             break
         kept.add(path.name)
