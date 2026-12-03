@@ -337,7 +337,7 @@ class Engine:
                                       "LIKE ? AND state IN ('open', 'decided')", (f"{admission.PAID_SUBJECT}%",))))
         pools, survivors, paused, self._intents, self._answers = await self.store.read(load)
         self._pools = {pid: Pool(pid, state, resets_at) for pid, state, resets_at in pools}
-        self._unwatch = self.advisory.on_change(self._usage_changed)
+        self._unwatch = self.advisory.live_usage.on_change(self._usage_changed)
         self._paused = dict(paused)
         self._survivors = {r[0] for r in survivors}
         await self._move_stranded()
@@ -496,7 +496,7 @@ class Engine:
     def _credits(self, pid: str) -> float | None:
         """The account's credit balance as the advisory knows it now, for the
         person's paid question (None: not reported, or stale)."""
-        facts = self.advisory.snapshot().account(pool_agent(pid), pool_account(pid))
+        facts = self.advisory.live_usage.account(pool_agent(pid), pool_account(pid))
         return facts.paid.credits.at(self.advisory.now()).value if facts is not None else None
 
     def paid_pools(self) -> list[dict[str, Any]]:
@@ -1927,7 +1927,7 @@ class Engine:
         ages out, until that window's reset."""
         agent, account = pool_agent(pid), pool_account(pid)
         now_s = self.advisory.now()
-        facts = self.advisory.snapshot().account(agent, account)
+        facts = self.advisory.live_usage.account(agent, account)
         windows = admission.windows_now(facts, self._last.get(pid, {}), now_s)
         self._last[pid] = {name: w for name, w in windows.items() if w.ends is not None}
         mode = intents.paid_mode(pid, self._intents, now_s)
@@ -1987,7 +1987,7 @@ class Engine:
             self._unknown.pop(pid, None)
         elif pid not in self._unknown:
             self._unknown[pid] = self.advisory.now()
-            self.advisory.request_read(pool_agent(pid))
+            self.advisory.live_usage.request_account_read(pool_agent(pid))
 
     def _look_again(self, pid: str, pool: Pool) -> None:
         """Recompute a pool that isn't open when its hold may end by itself:

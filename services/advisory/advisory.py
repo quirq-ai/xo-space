@@ -100,6 +100,8 @@ class Advisory:
         self._sample = sample
         self._measure = measure_sessions
         self._book = UsageBook()
+        from .live import LiveUsage
+        self.live_usage = LiveUsage(self)
         self._sessions: dict[str, SessionState] = {}
         self._machine: tuple[Sample | None, Sample | None] = (None, None)   # (latest, the one before)
         self._snapshot = Snapshot(version=0, as_of=iso_at(clock()))
