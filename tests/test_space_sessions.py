@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -19,6 +22,28 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SpaceSessionsUiTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node is required for the date helper")
+    def test_ranges_include_exactly_n_utc_dates(self) -> None:
+        source = (ROOT / "space_ui/js/views/sessions.js").read_text()
+        declarations = "\n".join(line for line in source.splitlines()
+                                 if line.startswith(("const WDAYS=", "const cutoff=")))
+        script = declarations + """
+let win;
+WDAYS['90d']=90;
+const rows=[];
+for(const now of ['2026-03-01','2026-12-03','2027-01-01']){
+  Date.now=()=>Date.parse(now+'T00:00:00Z');
+  for(win of ['today','7d','30d','90d','all'])rows.push([now,win,cutoff()]);
+}
+console.log(JSON.stringify(rows));
+"""
+        result = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+        days = {"today": 1, "7d": 7, "30d": 30, "90d": 90}
+        for today, window, first in json.loads(result.stdout):
+            with self.subTest(today=today, window=window):
+                expected = (date.fromisoformat(today) - timedelta(days=days[window] - 1)).isoformat() if window in days else ""
+                self.assertEqual(first, expected)
+
     def test_ui_exposes_current_session_features(self) -> None:
         view = (
             ROOT / "space_ui" / "js" / "views" / "sessions.js"

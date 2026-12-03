@@ -87,7 +87,7 @@ const stok=s=>{
   if(s?.tokens!==undefined&&s?.tokens!==null&&Number.isFinite(explicit))return explicit;
   return num(s?.fresh)+num(s?.output)+num(s?.cache_read)+num(s?.cache_write);
 };
-const cutoff=()=>{const d=WDAYS[win];return d==null?'':new Date(Date.now()-d*864e5).toISOString().slice(0,10);};
+const cutoff=()=>{const d=WDAYS[win];return d==null?'':new Date(Date.now()-(d-1)*864e5).toISOString().slice(0,10);};
 const winLabel=()=>WINS.find(([k])=>k===win)?.[1]||'';
 const winText=()=>win==='all'?'all time':win==='today'?'today':'last '+winLabel().toLowerCase();
 const agentOf=row=>row?.agent||row?.source||'claude_code';
