@@ -27,12 +27,12 @@ class BaselineTests(DoctorSandbox):
         self.assertEqual(report["roots"], {"state": str(self.state), "projects": str(self.projects)})
 
     def test_docker_host_paths_are_shown_instead_of_container_paths(self) -> None:
-        (self.state / "cache" / "stats.json").write_text("", encoding="utf-8")
+        (self.state / "inbox" / "inbox.json").write_text("", encoding="utf-8")
         with patch.dict("os.environ", {"QUIRQ_HOST_STATE_ROOT": "/host/.quirq"}):
             report = self.report()
         self.assertEqual(report["roots"]["state"], "/host/.quirq")
         [finding] = self.problems(report)
-        self.assertEqual(finding["path"], "/host/.quirq/cache/stats.json")
+        self.assertEqual(finding["path"], "/host/.quirq/inbox/inbox.json")
 
     def test_a_missing_state_root_is_one_fail_and_is_not_created(self) -> None:
         shutil.rmtree(self.state)
@@ -91,11 +91,11 @@ class ReadCheckTests(DoctorSandbox):
         os.utime(path, (ahead, ahead))
         self.assertIn("read.invalid_json", self.ids())
 
-    def test_an_empty_rebuildable_file_warns(self) -> None:
-        (self.state / "cache" / "stats.json").write_text("", encoding="utf-8")
-        finding = self.finding("read.empty")
-        self.assertEqual(finding["level"], "WARN")
-        self.assertIn("Delete it", finding["next_step"])
+    def test_an_empty_legacy_stats_file_needs_no_repair(self) -> None:
+        for content in ("", '{"schema": 2, "tokens": 123}'):
+            with self.subTest(content=content):
+                (self.state / "cache" / "stats.json").write_text(content, encoding="utf-8")
+                self.assertEqual(self.problems(), [])
 
     def test_wrong_type(self) -> None:
         # accounts.json is a cache the provider re-resolves (investigation Appendix A): WARN, not FAIL.

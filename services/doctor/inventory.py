@@ -125,10 +125,11 @@ SPECS: tuple[Spec, ...] = (
     _s("settings/*.env", PRIVATE),
     _s("secrets/**", PRIVATE),
     _s("usage/*.json", SELF_OVERWRITING, versions=V1, **_IGN),
+    _s("projects/*/stats.json", OPAQUE),  # retired artifact on upgraded installations
+    _s("cache/stats.json", OPAQUE),     # retained only for upgrade cleanup, never validated
     _s("projects/offsets.json", READ_POSITION, versions=V1, **_IGN),
     _s("projects/*-offsets.json", READ_POSITION),  # an adapter's own shape; exempt
     _s("projects/timeline*.jsonl", HISTORY),
-    _s("projects/*/stats.json", OVERWRITTEN_NEXT, schema_file="stats.schema.json", **_IGN),
     _s("projects/*/workitems/claims.json", LIVE_STATE, versions=V1, optional=True),
     _s("projects/*/sessions/sessions-augment.json", OVERWRITTEN_NEXT,
        schema_file="sessions-augment.schema.json", **_IGN),
@@ -143,7 +144,6 @@ SPECS: tuple[Spec, ...] = (
     _s("projects/*/github/items/*.json", CHANGE_CACHE),
     _s("projects/*/timeline*.jsonl", HISTORY),
     _s("cache/heartbeat.json", REBUILT_VIEW, versions=V1, **_IGN),
-    _s("cache/stats.json", CHANGE_CACHE, schema_file="stats.schema.json", **_IGN),
     _s("cache/graph.json", REBUILT_VIEW),
     _s("cache/dashboard.json", REBUILT_VIEW),
     _s("cache/sessions.json", REBUILT_VIEW),

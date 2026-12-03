@@ -59,7 +59,7 @@ class TheUsersBrokenSpaceTests(DoctorSandbox):
         (brain / "project.json").write_text(json.dumps({**identity, "pid": OTHER, "name": "brain"}), encoding="utf-8")
         (brain / "todos.json").write_text("", encoding="utf-8")
         (self.state / "projects" / "offsets.json").write_text("", encoding="utf-8")
-        stats = self.state / "projects" / PID / "stats.json"
+        stats = self.state / "projects" / PID / "sessions" / "sessions-augment.json"
         stats.write_text(stats.read_text(encoding="utf-8").replace(",", "", 1), encoding="utf-8")
         (self.state / "projects" / "timeline.jsonl").write_text("", encoding="utf-8")
         shutil.rmtree(self.projects / "sample-project")
@@ -76,5 +76,5 @@ class TheUsersBrokenSpaceTests(DoctorSandbox):
         self.assertEqual(len(consequences), len(set(consequences)), consequences)
         [leftover] = [f for f in problems if f["id"] == "runtime.leftover"]
         self.assertEqual(leftover["details"]["project_name"], "sample-project")
-        self.assertIn("stats.json", " ".join(e["value"] for e in leftover["evidence"]))
-        self.assertNotIn(f"projects/{PID}/stats.json", [f["subject"] for f in problems])
+        self.assertIn("sessions-augment.json", " ".join(e["value"] for e in leftover["evidence"]))
+        self.assertNotIn(f"projects/{PID}/sessions/sessions-augment.json", [f["subject"] for f in problems])

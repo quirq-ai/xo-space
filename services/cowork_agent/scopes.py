@@ -69,7 +69,6 @@ class _XoReader:
     # Closed set of files the BFF endpoints read, each named against the root
     # that owns it.
     _TODOS:           str = "todos.json"          # synced
-    _STATS:           str = "stats.json"          # runtime
     _TIMELINE:        str = "timeline.jsonl"      # runtime
     _SESSIONS_AUG:    str = "sessions/sessions-augment.json"   # runtime
 
@@ -96,9 +95,6 @@ class _XoReader:
         return session_index.read_session_index_at(self._runtime_root)
 
     # ── The reads the BFF routes make ────────────────────────────────
-
-    def read_stats(self) -> Optional[dict]:
-        return self._read_runtime_json(self._STATS)
 
     def read_todos(self) -> Optional[dict]:
         return visualizer_reader.read_json(self._xo_root / self._TODOS)
@@ -131,36 +127,11 @@ class _XoReader:
         written a row for this scope.
         """
         base = self._read_session_index()
-        aug = self._read_runtime_json(self._SESSIONS_AUG)
-        return visualizer_reader.merge_sessionslist(base, aug)
+        return visualizer_reader.merge_sessionslist(base, self.saved_session_counts())
 
-    def read_one_session(self, identifier: str) -> Optional[tuple[str, dict]]:
-        """Resolve a session by composite key, ``nativeSessionId``, or
-        inner ``sessionId`` UUID.
-
-        Mirrors the multi-id lookup pattern in
-        ``services/cowork_agent/sessions_io.py:107``. The composite
-        key is the row's true identity (the outer dict key in
-        ``sessionslist.json``); ``nativeSessionId`` and inner
-        ``sessionId`` are alternate handles the existing usage code
-        uses.
-
-        Returns ``(composite_key, merged_row)`` so callers don't lose
-        track of which outer key matched. ``None`` if no match.
-        """
-        merged = self.read_sessionslist()
-        if not merged:
-            return None
-        # 1. Exact composite-key match.
-        if identifier in merged:
-            return identifier, merged[identifier]
-        # 2. Inner sessionId or nativeSessionId match.
-        for key, row in merged.items():
-            if row.get("nativeSessionId") == identifier:
-                return key, row
-            if row.get("sessionId") == identifier:
-                return key, row
-        return None
+    def saved_session_counts(self) -> Optional[dict]:
+        """The watcher's own counts per session (``sessions-augment.json``)."""
+        return self._read_runtime_json(self._SESSIONS_AUG)
 
 
 class VisualizerScope(_XoReader):

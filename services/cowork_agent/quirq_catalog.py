@@ -99,13 +99,6 @@ _PROJECT_OUTPUT_CONTRACT = (
         "used_by": "Projects",
     },
     {
-        "path": "stats.json",
-        "tier": _TIER_RUNTIME,
-        "producer": "Watcher statistics sink",
-        "purpose": "Rolling usage, runtime, model, tool, and daily aggregates",
-        "used_by": "Project analytics APIs",
-    },
-    {
         "path": "timeline.jsonl",
         "tier": _TIER_RUNTIME,
         "producer": "Watcher timeline sink",
@@ -197,13 +190,6 @@ _WORKSPACE_OUTPUT_CONTRACT = (
         "producer": "Watcher workspace rollup",
         "purpose": "Union of watcher-derived session summaries",
         "used_by": "Workspace APIs, Graph",
-    },
-    {
-        "path": "stats.json",
-        "tier": _TIER_RUNTIME,
-        "producer": "Watcher workspace rollup",
-        "purpose": "Aggregated statistics across every project",
-        "used_by": "Workspace analytics APIs",
     },
     {
         "path": "timeline.jsonl",

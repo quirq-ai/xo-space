@@ -17,15 +17,15 @@ class LeftoverFoldTests(DoctorSandbox):
         (self.projects / "keeper-1").mkdir()
         (self.projects / "keeper-2").mkdir()
         shutil.rmtree(self.projects / "sample-project")
-        stats = self.state / "projects" / PID / "stats.json"
+        stats = self.state / "projects" / PID / "sessions" / "sessions-augment.json"
         stats.write_text(stats.read_text(encoding="utf-8").replace(",", "", 1), encoding="utf-8")
         report = self.report()
         problems = self.problems(report)
-        self.assertNotIn(f"projects/{PID}/stats.json", [f["subject"] for f in problems])
+        self.assertNotIn(f"projects/{PID}/sessions/sessions-augment.json", [f["subject"] for f in problems])
         [leftover] = [f for f in problems if f["id"] == "runtime.leftover"]
         self.assertEqual(leftover["level"], "WARN")
         self.assertEqual([r["id"] for r in leftover["related"]], ["read.invalid_json"])
-        self.assertIn("stats.json", " ".join(e["value"] for e in leftover["evidence"]))
+        self.assertIn("sessions-augment.json", " ".join(e["value"] for e in leftover["evidence"]))
         by_id = {c["id"]: c for c in report["checks"]}
         self.assertEqual(by_id["read"]["level"], "OK")
 

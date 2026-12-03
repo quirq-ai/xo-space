@@ -36,7 +36,6 @@ from services.cowork_agent.visualizer.sinks import (
     activity,
     project_json,
     sessions_augment,
-    stats,
     timeline,
 )
 from services.cowork_agent.visualizer.state import (
@@ -51,9 +50,6 @@ from services.cowork_agent.visualizer.workspace import (
 )
 from services.cowork_agent.visualizer.workspace import (
     sessionslist as ws_sessionslist,
-)
-from services.cowork_agent.visualizer.workspace import (
-    stats as ws_stats,
 )
 from services.cowork_agent.visualizer.workspace import (
     projects_json,
@@ -195,7 +191,6 @@ class Watcher:
                 if rt is None:
                     continue
                 sessions_augment.apply(rt, sink_events, legacy_root=x)
-                stats.apply(rt, sink_events, legacy_root=x)
                 # The Space timeline gets the same rendered lines, tagged.
                 timeline.apply(rt, sink_events, project_id=project_id)
             except Exception as exc:
@@ -263,7 +258,6 @@ class Watcher:
             projects_json.apply(project_ids)
             space_json.apply()  # self-throttled; the Space record barely moves
             ws_views.apply()   # self-throttled; the only expensive sink here
-            ws_stats.apply(project_ids)
             ws_activity.apply(project_ids)
             ws_sessionslist.apply(project_ids)
             ws_sessions_augment.apply(project_ids)
@@ -350,6 +344,12 @@ class Watcher:
 
 
 _watcher: Optional[Watcher] = None
+
+
+def failed_usage_files() -> tuple[tuple[str, str], ...]:
+    if _watcher is None:
+        return ()
+    return tuple((src.name, path) for src in _watcher.sources for path in getattr(src, "failed_files", ()))
 
 
 async def start_watcher() -> None:

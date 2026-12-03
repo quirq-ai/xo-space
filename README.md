@@ -285,7 +285,7 @@ Antigravity chat again when their storm runtimes land.
 
 The router never knows which agent it is talking to. Each agent lives in `services/cowork_agent/adapters/<name>/` behind one interface ([`BaseAgentAdapter`](services/cowork_agent/adapters/base.py)), and a background watcher tails each agent's on-disk session files to build the workspace views. Architecture in depth: [DEVELOPING.md](DEVELOPING.md). Full API reference: `/docs` on a running server.
 
-**Projects.** Every direct sub-folder of your workspace root is a project. The watcher writes a `.xo/` folder inside each one with `project.json`, `todos.json`, `stats.json`, a timeline and session *metadata* — ids, counts, timings, cost. Chat content stays in the agent's own store and is never copied there, so a project folder is always safe to push or share.
+**Projects.** Every direct sub-folder of your workspace root is a project. Its `.xo/` folder holds project configuration and todos. The watcher keeps the timeline and session metadata under `~/.quirq/projects/`; the telemetry service keeps usage in `~/.quirq/usage/telemetry.db`. Chat content stays in the agent's own store and is never copied into the project folder.
 
 ---
 

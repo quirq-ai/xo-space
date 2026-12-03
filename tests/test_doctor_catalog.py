@@ -46,7 +46,7 @@ class LevelPolicyTests(unittest.TestCase):
 
     def test_levels_follow_the_behaviour(self) -> None:
         self.assertEqual(catalog.level_for(self.spec("scheduler/jobs.json"), "invalid_json", watcher_alive=True), FAIL)
-        self.assertEqual(catalog.level_for(self.spec("cache/stats.json"), "empty", watcher_alive=True), WARN)
+        self.assertEqual(catalog.level_for(self.spec("cache/graph.json"), "empty", watcher_alive=True), WARN)
         self.assertEqual(catalog.level_for(self.spec("connections/gmail/state.json"), "empty", watcher_alive=True), WARN)
 
     def test_a_read_position_depends_on_the_watcher(self) -> None:
@@ -72,9 +72,9 @@ class LevelPolicyTests(unittest.TestCase):
 
 class LabelTests(unittest.TestCase):
     def test_labels_fill_project_and_toolkit(self) -> None:
-        stats = inventory.spec_for(inventory.STATE, "projects/p/stats.json")
-        labels = catalog.labels(stats, "projects/abc/stats.json", lambda key: {"abc": "chromium"}[key])
-        self.assertEqual(catalog.fill(catalog.about(stats).name, labels), "Project chromium's usage record")
+        stats = inventory.spec_for(inventory.STATE, "projects/p/workitems/claims.json")
+        labels = catalog.labels(stats, "projects/abc/workitems/claims.json", lambda key: {"abc": "chromium"}[key])
+        self.assertEqual(catalog.fill(catalog.about(stats).name, labels), "Project chromium's claim list")
         conn = inventory.spec_for(inventory.STATE, "connections/gmail/config.json")
         labels = catalog.labels(conn, "connections/gmail/config.json", lambda key: key)
         self.assertEqual(catalog.fill(catalog.about(conn).name, labels), "Gmail's connection settings file")

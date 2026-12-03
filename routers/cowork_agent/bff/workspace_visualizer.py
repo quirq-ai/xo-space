@@ -10,55 +10,28 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Query
 
 from routers.cowork_agent.bff._visualizer_models import (
     ActivityResponse,
-    AnalyticsStats,
-    CostAndTokensEntry,
-    DailyCostEntry,
-    MessageCounts,
-    MessagesEntry,
-    ModelUsageEntry,
-    ModelUsageWithTotals,
     OpenSession,
-    PerformanceEntry,
     SessionCostSummary,
-    SessionListItem,
     SessionListResponse,
     TimelineEvent,
     TimelineResponse,
-    TokenTotals,
-    ToolUsage,
-    ToolUsageEntry,
     UsageAnalyticsResponse,
     UsageSummaryCardResponse,
     Workitem,
     _ForbidExtra,
 )
+from routers.cowork_agent.bff import _usage_views
 from routers.cowork_agent.bff._visualizer_presenter import (
-    TIMELINE_TYPES as _TIMELINE_TYPES,
-    avg_latency_ms_from_by_day as _avg_latency_ms_from_by_day,
     bad_query as _bad_query,
-    by_day_from_stats as _by_day_from_stats,
-    cost_and_tokens_for_dates as _cost_and_tokens_for_dates,
-    date_from_ms as _date_from_ms,
-    messages_for_dates as _messages_for_dates,
-    model_call_counts_from_by_day as _model_call_counts_from_by_day,
-    model_usage_entries as _model_usage_entries,
-    model_usage_with_totals as _model_usage_with_totals,
+    check_dates as _check_dates,
     parse_types_param as _parse_types_param,
-    performance_entry_for_day as _performance_entry_for_day,
-    performance_for_dates as _performance_for_dates,
-    provider_for_model as _provider_for_model,
-    rolling_key_for as _rolling_key_for,
-    row_total_tokens as _row_total_tokens,
-    tokens_from_stats as _tokens_from_stats,
-    tool_usage_from_stats as _tool_usage_from_stats,
-    zero_filled_dates as _zero_filled_dates,
 )
 # The workspace rollup borrows five names from the project-tier router rather
 # than restating them (workitems-plan §7.3, W9).
@@ -73,7 +46,7 @@ from services.cowork_agent import scopes
 from services.cowork_agent.visualizer.workitems_store import (
     VALID_STATUSES as _WORKITEM_STATUSES,
 )
-from services.cowork_agent.visualizer.workspace_index import list_project_ids
+from services.cowork_agent.visualizer.workspace.sessionslist import usage_rows
 
 logger = logging.getLogger(__name__)
 
@@ -83,235 +56,24 @@ router = APIRouter()
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 
-def _all_projects() -> list[str]:
-    """Names of every project the watcher tracks (scaffolded + bare).
-
-    Workspace endpoints fan out over this list. We mirror the
-    watcher's ``workspace_index.list_project_ids`` to keep BFF
-    visibility aligned with what the watcher writes — otherwise a
-    bare project with adapter-written ``sessionslist.json`` (the
-    chat router can create one before scaffolding completes) would
-    be invisible to the workspace endpoints."""
-    return list_project_ids()
 
 
-def _union_sessionslist() -> dict[str, dict]:
-    """Union of every project's merged ``sessionslist`` map.
-
-    Keys remain composite (e.g. ``claude:blackhole:web:67a1ac06``);
-    duplicate keys across projects are impossible because the
-    composite key embeds the agent id, and adapters allocate unique
-    8-hex suffixes.
-    """
-    merged: dict[str, dict] = {}
-    for pid in _all_projects():
-        scope = scopes.resolve_scope("xo-projects-visualizer", pid)
-        rows = scope.read_sessionslist()
-        for key, row in rows.items():
-            # Tag the row with its project for the workspace endpoints.
-            r = dict(row)
-            r["_project_id"] = pid
-            merged[key] = r
-    return merged
-
-
-def _response_time_stats_from_by_day(by_day: dict[str, dict]) -> dict:
-    """Aggregate every day's latency samples into the ``ResponseTimeStats``
-    shape the FE expects (seconds, not ms).
-
-    Concatenates each day's bounded reservoir into one pool, then
-    derives min/median/avg/p95/max from the pool. Gives the dashboard
-    the same shape the canonical ``/api/usage`` returns, so the
-    "Response Time" card on the xo-coworker FE finds the fields it's
-    looking for instead of N/A.
-    """
-    pool: list[int] = []
-    sum_ms = 0
-    count = 0
-    min_ms_overall: Optional[int] = None
-    max_ms_overall = 0
-    for day in by_day.values():
-        if not isinstance(day, dict):
-            continue
-        lat = day.get("latency") or {}
-        if not isinstance(lat, dict):
-            continue
-        c = int(lat.get("count", 0) or 0)
-        if c <= 0:
-            continue
-        count += c
-        sum_ms += int(lat.get("sum_ms", 0) or 0)
-        dmin = int(lat.get("min_ms", 0) or 0)
-        dmax = int(lat.get("max_ms", 0) or 0)
-        if dmin > 0 and (min_ms_overall is None or dmin < min_ms_overall):
-            min_ms_overall = dmin
-        if dmax > max_ms_overall:
-            max_ms_overall = dmax
-        sample = lat.get("p95_sample") or []
-        if isinstance(sample, list):
-            pool.extend(int(x) for x in sample if isinstance(x, (int, float)))
-    if count == 0:
-        return {"avg": 0.0, "median": 0.0, "p95": 0.0,
-                "min": 0.0, "max": 0.0, "count": 0}
-    avg_s = (sum_ms / count) / 1000.0
-    pool.sort()
-    if pool:
-        median_s = pool[len(pool) // 2] / 1000.0
-        p95_s = pool[max(0, int(0.95 * (len(pool) - 1)))] / 1000.0
-    else:
-        median_s = 0.0
-        p95_s = 0.0
-    return {
-        "avg":    round(avg_s, 3),
-        "median": round(median_s, 3),
-        "p95":    round(p95_s, 3),
-        "min":    round((min_ms_overall or 0) / 1000.0, 3),
-        "max":    round(max_ms_overall / 1000.0, 3),
-        "count":  count,
-    }
+def _usage_scope() -> _usage_views.Scope:
+    """Every project's sessions (from the usage service; see ``_usage_views``)."""
+    return _usage_views.Scope(None, usage_rows())
 
 
 # ── /api/xo-projects/usage — UsageStats-shaped aggregate ─────────────────────
 #
-# Mirrors the canonical ``/api/usage`` response shape so the xo-coworker
-# dashboard's ``useUsage`` hook can consume the workspace-aggregated
-# picture (across every xo-project) instead of the global active-agent
-# picture.
+# The canonical ``/api/usage`` response shape, over every xo-project's sessions,
+# so the xo-coworker dashboard's ``useUsage`` hook can show the workspace picture.
 
 @router.get("/api/xo-projects/usage")
 def workspace_usage_dashboard(
     days: int = Query(30, ge=1, le=365),
 ) -> dict:
     """Workspace-aggregated ``UsageStats`` (UI-facing shape)."""
-    workspace = scopes.resolve_scope("xo-workspace-visualizer")
-    stats = workspace.read_stats() or {}
-    sessionslist = _union_sessionslist()
-
-    # ── Total tokens — mixed-source by design ──
-    # input / output come from the watcher's view (stats.rolling.<window>.tokens)
-    # so they line up byte-for-byte with the Model Usage card below.
-    # The cowork-api adapter's sessionslist.usage sum is more partial
-    # (misses CLI-direct chats and streaming-chunk dedup), which caused
-    # the Token Breakdown "Output 238.5K" vs Model Usage "282.7K" mismatch.
-    # cache_read / cache_write stay from the sessionslist sum because the
-    # watcher's all-time view doesn't currently track cache classes in
-    # _session_totals — separate follow-up.
-    rolling = (stats.get("rolling") or {}).get(_rolling_key_for(days)) or {}
-    roll_tokens = rolling.get("tokens") or {}
-    tot_in = int(roll_tokens.get("input", 0) or 0)
-    tot_out = int(roll_tokens.get("output", 0) or 0)
-    tot_cr = tot_cw = 0
-    tot_msg = 0
-    for row in sessionslist.values():
-        usage = row.get("usage") or {}
-        tot_cr += int(usage.get("cache_read_input_tokens", 0) or 0)
-        tot_cw += int(usage.get("cache_creation_input_tokens", 0) or 0)
-        tot_msg += int(row.get("messageCount", 0) or 0)
-
-    total_sessions = len(sessionslist)
-    total_tokens_sum = tot_in + tot_out + tot_cr + tot_cw
-    avg_tokens_per_session = (
-        round(total_tokens_sum / total_sessions, 2) if total_sessions else 0.0
-    )
-
-    # ── by_model (from the same workspace stats.json rolling.<window> block) ──
-    # Tokens come from rolling.<window>.by_model (windowed, watcher-accurate).
-    # message_count comes from per-day by_model summed across the same window
-    # — rolling doesn't carry call counts, per-day does.
-    by_model_raw = rolling.get("by_model") or {}
-    by_day = _by_day_from_stats(stats)
-    model_dates = _zero_filled_dates(days)
-    model_call_counts = _model_call_counts_from_by_day(by_day, model_dates)
-    by_model: list[dict] = []
-    for model, t in by_model_raw.items():
-        if not isinstance(t, dict):
-            continue
-        m_in = int(t.get("input", 0) or 0)
-        m_out = int(t.get("output", 0) or 0)
-        if m_in + m_out <= 0:
-            continue  # skip <synthetic> and other zero-token rows
-        by_model.append({
-            "model_id": str(model),
-            "provider_id": _provider_for_model(str(model)),
-            "total_cost": 0.0,  # no pricing table
-            "total_tokens": {
-                "input": m_in,
-                "output": m_out,
-                "reasoning": 0,
-                "cache_read": 0,
-                "cache_write": 0,
-            },
-            "message_count": int(model_call_counts.get(str(model), 0)),
-        })
-    by_model.sort(key=lambda m: m["total_tokens"]["input"] + m["total_tokens"]["output"], reverse=True)
-
-    # ── by_session (top 10 by tokens) ──
-    session_rows: list[dict] = []
-    for composite_key, row in sessionslist.items():
-        usage = row.get("usage") or {}
-        total = (
-            int(usage.get("input_tokens", 0) or 0)
-            + int(usage.get("output_tokens", 0) or 0)
-            + int(usage.get("cache_read_input_tokens", 0) or 0)
-            + int(usage.get("cache_creation_input_tokens", 0) or 0)
-        )
-        first = row.get("firstActivity") or row.get("updatedAt")
-        time_created = (
-            datetime.fromtimestamp(first / 1000, tz=timezone.utc).isoformat()
-            if isinstance(first, int) and first > 0 else ""
-        )
-        session_rows.append({
-            "session_id": composite_key,
-            "title": row.get("_project_id") or composite_key,
-            "total_cost": 0.0,
-            "total_tokens": total,
-            "message_count": int(row.get("messageCount", 0) or 0),
-            "time_created": time_created,
-        })
-    session_rows.sort(key=lambda s: s["total_tokens"], reverse=True)
-    by_session = session_rows[:10]
-
-    # ── daily (per-event-date accurate) ──
-    # Reads the watcher-aggregated workspace by_day block. Falls back
-    # to all-zero entries when no by_day data is present (schema 1
-    # files or a fresh deployment that hasn't ticked yet).
-    by_day = _by_day_from_stats(stats)
-    daily: list[dict] = []
-    for d in _zero_filled_dates(days):
-        day = by_day.get(d) or {}
-        tk = (day.get("tokens") or {}) if isinstance(day, dict) else {}
-        msgs = (day.get("messages") or {}) if isinstance(day, dict) else {}
-        daily.append({
-            "date": d,
-            "cost": 0.0,
-            "tokens": int(tk.get("input", 0) or 0) + int(tk.get("output", 0) or 0),
-            "messages": int(msgs.get("total", 0) or 0),
-        })
-
-    # Latency from the workspace by_day.latency blocks the watcher
-    # writes. Aggregated across every project's samples (already
-    # merged at the workspace tier). Reported in seconds to match the
-    # canonical /api/usage UsageStats shape this endpoint mirrors.
-    rt_stats = _response_time_stats_from_by_day(by_day)
-
-    return {
-        "total_cost": 0.0,
-        "total_tokens": {
-            "input": tot_in,
-            "output": tot_out,
-            "reasoning": 0,
-            "cache_read": tot_cr,
-            "cache_write": tot_cw,
-        },
-        "total_sessions": total_sessions,
-        "total_messages": tot_msg,
-        "avg_tokens_per_session": avg_tokens_per_session,
-        "avg_response_time": rt_stats["avg"],
-        "by_model": by_model,
-        "by_session": by_session,
-        "daily": daily,
-        "response_time": rt_stats,
-    }
+    return _usage_views.dashboard(_usage_scope(), days)
 
 
 # ── /api/xo-projects/usage/summary/card ──────────────────────────────────────
@@ -324,48 +86,8 @@ def workspace_usage_dashboard(
 def workspace_usage_summary_card(
     days: int = Query(5, ge=1, le=365),
 ) -> UsageSummaryCardResponse:
-    """Workspace-wide usage card (all projects combined).
-
-    Token totals come from the watcher's workspace ``stats.json``
-    (input + output, no cache_read / cache_creation) — same number
-    users see in the UI. Message totals come from each session's
-    augment counter summed. Daily breakdown is single-bucket by
-    session ``updatedAt`` (coarser than the per-event by_day rollup).
-    """
-    workspace = scopes.resolve_scope("xo-workspace-visualizer")
-    stats = workspace.read_stats() or {}
-    total_tokens = _tokens_from_stats(stats, days)
-
-    sessionslist = _union_sessionslist()
-    total_messages = 0
-    buckets: dict[str, dict[str, int | float]] = {}
-    for row in sessionslist.values():
-        msgs = int(row.get("messageCount", 0) or 0)
-        total_messages += msgs
-        d = _date_from_ms(row.get("updatedAt"))
-        if d is not None:
-            usage = row.get("usage") or {}
-            tk_row = int(usage.get("input_tokens", 0) or 0) + int(usage.get("output_tokens", 0) or 0)
-            b = buckets.setdefault(d, {"cost": 0.0, "tokens": 0, "messages": 0})
-            b["tokens"] += tk_row
-            b["messages"] += msgs
-
-    daily = [
-        DailyCostEntry(
-            date=d,
-            cost=round(float((buckets.get(d) or {"cost": 0.0})["cost"]), 6),
-            tokens=int((buckets.get(d) or {"tokens": 0})["tokens"]),
-            messages=int((buckets.get(d) or {"messages": 0})["messages"]),
-        )
-        for d in _zero_filled_dates(days)
-    ]
-    return UsageSummaryCardResponse(
-        days=days,
-        totalCost=0.0,  # no pricing table
-        totalMessages=total_messages,
-        totalTokens=total_tokens,
-        dailyCost=daily,
-    )
+    """Workspace-wide usage card (all projects combined)."""
+    return _usage_views.summary_card(_usage_scope(), days)
 
 
 # ── /api/xo-projects/usage/analytics ─────────────────────────────────────────
@@ -380,42 +102,9 @@ def workspace_usage_analytics(
     start: Optional[str] = Query(None),
     end: Optional[str] = Query(None),
 ) -> UsageAnalyticsResponse:
-    """Workspace-wide analytics dashboard. Mirrors
-    ``/openclaw/usage/analytics`` shape verbatim."""
-    # Date-range parse — keep error codes consistent with
-    # routers/openclaw_usage.py.
-    try:
-        if start:
-            datetime.strptime(start, "%Y-%m-%d")
-        if end:
-            datetime.strptime(end, "%Y-%m-%d")
-    except ValueError as exc:
-        raise _bad_query("start / end must be YYYY-MM-DD") from exc
-
-    window_days = days or 5
-    workspace = scopes.resolve_scope("xo-workspace-visualizer")
-    stats = workspace.read_stats() or {}
-    total_tokens = _tokens_from_stats(stats, window_days)
-
-    sessionslist = _union_sessionslist()
-    total_messages = sum(int(r.get("messageCount", 0) or 0) for r in sessionslist.values())
-
-    dates = _zero_filled_dates(window_days)
-    by_day = _by_day_from_stats(stats)
-
-    return UsageAnalyticsResponse(
-        stats=AnalyticsStats(
-            totalCost=0.0,
-            totalTokens=total_tokens,
-            totalMessages=total_messages,
-            avgLatencyMs=_avg_latency_ms_from_by_day(by_day),
-        ),
-        costAndTokens=_cost_and_tokens_for_dates(by_day, dates),
-        messages=_messages_for_dates(by_day, dates),
-        performance=_performance_for_dates(by_day, dates),
-        toolUsage=_tool_usage_from_stats(stats, window_days),
-        modelUsage=_model_usage_entries(stats, window_days),
-    )
+    """Workspace-wide analytics dashboard. Mirrors ``/api/usage/analytics``."""
+    _check_dates(start, end)
+    return _usage_views.analytics(_usage_scope(), days, start, end)
 
 
 # ── /api/xo-projects/usage/sessions ──────────────────────────────────────────
@@ -426,104 +115,12 @@ def workspace_usage_analytics(
     response_model=SessionListResponse,
 )
 def workspace_usage_sessions() -> SessionListResponse:
-    """Workspace-wide session list.
-
-    One row per session across all projects; each row tagged with
-    ``projectId``. Mirrors ``/openclaw/usage/sessions`` shape with the
-    extra ``projectId`` discriminator.
-    """
-    sessionslist = _union_sessionslist()
-
-    items: list[SessionListItem] = []
-    for composite_key, row in sessionslist.items():
-        usage = row.get("usage") or {}
-        total_tokens = (
-            int(usage.get("input_tokens", 0) or 0)
-            + int(usage.get("output_tokens", 0) or 0)
-            + int(usage.get("cache_read_input_tokens", 0) or 0)
-            + int(usage.get("cache_creation_input_tokens", 0) or 0)
-        )
-        # ``nativeSessionId`` → ``sessionFile`` (basename, no path — P1).
-        native = row.get("nativeSessionId") or ""
-        session_file = f"{native}.jsonl" if native else ""
-        items.append(
-            SessionListItem(
-                sessionId=composite_key,
-                sessionFile=session_file,
-                messageCount=int(row.get("messageCount", 0) or 0),
-                totalTokens=total_tokens,
-                totalCost=0.0,
-                firstActivity=row.get("firstActivity"),
-                lastActivity=row.get("lastActivity") or row.get("updatedAt"),
-                projectId=row.get("_project_id"),
-            )
-        )
-
-    items.sort(key=lambda s: s.lastActivity or 0, reverse=True)
-    return SessionListResponse(agentId=None, count=len(items), sessions=items)
+    """Workspace-wide session list: one row per session across all projects, each
+    tagged with ``projectId``."""
+    return _usage_views.sessions(_usage_scope(), with_project=True)
 
 
 # ── /api/xo-projects/usage/summary ───────────────────────────────────────────
-
-
-def _row_to_summary(
-    composite_key: str, row: dict, *, stats: Optional[dict] = None,
-) -> SessionCostSummary:
-    usage = row.get("usage") or {}
-    inp = int(usage.get("input_tokens", 0) or 0)
-    out = int(usage.get("output_tokens", 0) or 0)
-    cr = int(usage.get("cache_read_input_tokens", 0) or 0)
-    cw = int(usage.get("cache_creation_input_tokens", 0) or 0)
-    native = row.get("nativeSessionId") or ""
-
-    # Per-session tool tally + model breakdown from workspace stats —
-    # workspace `by_session` passes per-project rows through verbatim,
-    # so the same lookup we use per-project applies here.
-    tool_usage = ToolUsage(totalCalls=0, uniqueTools=0, tools=[])
-    model_usage: list = []
-    if stats is not None and native:
-        by_session = stats.get("by_session") or {}
-        sess = by_session.get(native) if isinstance(by_session, dict) else None
-        if isinstance(sess, dict):
-            tools_raw = sess.get("tools")
-            if isinstance(tools_raw, dict):
-                entries = [
-                    ToolUsageEntry(name=str(n), count=int(c or 0))
-                    for n, c in tools_raw.items() if int(c or 0) > 0
-                ]
-                entries.sort(key=lambda t: t.count, reverse=True)
-                tool_usage = ToolUsage(
-                    totalCalls=sum(t.count for t in entries),
-                    uniqueTools=len(entries),
-                    tools=entries,
-                )
-            # by_model is intentionally not wired into modelUsage here —
-            # the workspace summary's per-session shape doesn't currently
-            # carry it; would need the same ModelUsageWithTotals wiring
-            # the per-project BFF has.
-
-    # Read role split from augment row's messageCountByRole;
-    # legacy schema 1 rows degrade to zeros.
-    by_role_raw = row.get("messageCountByRole")
-    by_role = by_role_raw if isinstance(by_role_raw, dict) else {}
-    return SessionCostSummary(
-        sessionId=composite_key,
-        sessionFile=f"{native}.jsonl" if native else "",
-        firstActivity=row.get("firstActivity") or row.get("updatedAt"),
-        lastActivity=row.get("lastActivity") or row.get("updatedAt"),
-        input=inp, output=out, cacheRead=cr, cacheWrite=cw,
-        totalTokens=inp + out + cr + cw,
-        messageCounts=MessageCounts(
-            total=int(row.get("messageCount", 0) or 0),
-            user=int(by_role.get("user", 0) or 0),
-            assistant=int(by_role.get("assistant", 0) or 0),
-            toolCalls=int(row.get("toolCallCount", 0) or 0),
-            toolResults=int(by_role.get("toolResults", 0) or 0),
-            errors=int(by_role.get("errors", 0) or 0),
-        ),
-        toolUsage=tool_usage,
-        modelUsage=model_usage,
-    )
 
 
 @router.get(
@@ -535,53 +132,10 @@ def workspace_usage_summary(
     start: Optional[str] = Query(None),
     end: Optional[str] = Query(None),
 ) -> SessionCostSummary:
-    """Workspace-wide aggregate ``SessionCostSummary``.
-
-    Mirrors ``/openclaw/usage/summary`` shape. ``sessionId`` is the
-    sentinel ``"all-projects"``; ``sessions[]`` lists every session
-    across every project.
-    """
-    try:
-        if start:
-            datetime.strptime(start, "%Y-%m-%d")
-        if end:
-            datetime.strptime(end, "%Y-%m-%d")
-    except ValueError as exc:
-        raise _bad_query("start / end must be YYYY-MM-DD") from exc
-
-    workspace = scopes.resolve_scope("xo-workspace-visualizer")
-    stats = workspace.read_stats() or {}
-    summary_window_days = days or 30
-
-    sessionslist = _union_sessionslist()
-    per_session = [_row_to_summary(k, r, stats=stats) for k, r in sessionslist.items()]
-    inp = sum(s.input for s in per_session)
-    out = sum(s.output for s in per_session)
-    cr = sum(s.cacheRead for s in per_session)
-    cw = sum(s.cacheWrite for s in per_session)
-    # Sum the per-session role-split into the aggregate.
-    agg_msg = MessageCounts(
-        total=sum(s.messageCounts.total for s in per_session),
-        user=sum(s.messageCounts.user for s in per_session),
-        assistant=sum(s.messageCounts.assistant for s in per_session),
-        toolCalls=sum(s.messageCounts.toolCalls for s in per_session),
-        toolResults=sum(s.messageCounts.toolResults for s in per_session),
-        errors=sum(s.messageCounts.errors for s in per_session),
-    )
-
-    return SessionCostSummary(
-        sessionId="all-projects",
-        sessionFile=f"{len(per_session)} files",
-        firstActivity=min((s.firstActivity for s in per_session if s.firstActivity), default=None),
-        lastActivity=max((s.lastActivity for s in per_session if s.lastActivity), default=None),
-        input=inp, output=out, cacheRead=cr, cacheWrite=cw,
-        totalTokens=inp + out + cr + cw,
-        messageCounts=agg_msg,
-        toolUsage=_tool_usage_from_stats(stats, summary_window_days),
-        modelUsage=_model_usage_with_totals(stats, summary_window_days),
-        sessionCount=len(per_session),
-        sessions=per_session,
-    )
+    """Workspace-wide aggregate ``SessionCostSummary``. ``sessionId`` is the sentinel
+    ``"all-projects"``; ``sessions[]`` lists every session across every project."""
+    _check_dates(start, end)
+    return _usage_views.summary(_usage_scope(), days, start, end)
 
 
 # ── /api/xo-projects/usage/sessions/{session_id} ─────────────────────────────
@@ -592,25 +146,12 @@ def workspace_usage_summary(
     response_model=SessionCostSummary,
 )
 def workspace_usage_one_session(session_id: str) -> SessionCostSummary:
-    """Single-session detail across the whole workspace.
-
-    Scans every project's sessionslist until a match is found by
-    composite key or ``nativeSessionId``.
-    """
-    for pid in _all_projects():
-        scope = scopes.resolve_scope("xo-projects-visualizer", pid)
-        found = scope.read_one_session(session_id)
-        if found is not None:
-            composite_key, row = found
-            # Use the owning project's stats so tools/by_model lookups
-            # find the right by_session entry (workspace stats also
-            # contain it, but per-project is cheaper and equivalent).
-            stats = scope.read_stats() or {}
-            return _row_to_summary(composite_key, row, stats=stats)
-    raise HTTPException(
-        status_code=404,
-        detail={"code": "session_not_found", "message": "Session not found."},
-    )
+    """Single-session detail across the whole workspace, by composite key or the
+    runtime's own session id."""
+    rows = usage_rows()
+    row = rows.get(session_id) or next((r for r in rows.values() if r.get("nativeSessionId") == session_id), None)
+    native = (row.get("nativeSessionId") or session_id) if row else session_id
+    return _usage_views.one_session(_usage_views.Scope(None, rows), native)
 
 
 # ── /api/xo-projects/activity ────────────────────────────────────────────────
