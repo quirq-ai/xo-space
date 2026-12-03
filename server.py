@@ -663,6 +663,14 @@ async def lifespan(app: FastAPI):
     else:
         print("   Watcher: disabled by runtime configuration")
 
+    # Keeps XO's own logs in shape, silently (services/upkeep): not registered, so never a Doctor card. Non-fatal.
+    _upkeep_task = None
+    try:
+        from services.upkeep import job as upkeep_job
+        _upkeep_task = asyncio.create_task(upkeep_job.run())
+    except Exception as e:
+        print(f"⚠️ Storage upkeep failed to start (non-fatal): {e}")
+
     # Cross-workspace commit relay: one always-on loop (poll + fetch + publish
     # in a single tick, see services/cowork_agent/project_sharing/poller.py).
     # PROJECT_SHARING_ENABLED=false is an emergency brake; with no XO_SPACE_ID or no
@@ -834,6 +842,13 @@ async def lifespan(app: FastAPI):
                 await _task
             except asyncio.CancelledError:
                 pass
+
+    if _upkeep_task:
+        _upkeep_task.cancel()
+        try:
+            await _upkeep_task
+        except asyncio.CancelledError:
+            pass
 
     if _watcher_task:
         _watcher_task.cancel()

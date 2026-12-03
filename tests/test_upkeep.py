@@ -22,7 +22,7 @@ from services.cowork_agent.adapters.loader import try_load_capability
 from services.cowork_agent.storm.engine import raw_turns
 from services.storage import kept_logs
 from services.doctor import storage_shape as shape
-from services.upkeep import repair
+from services.upkeep import job, repair
 
 DAY = 24 * 3600
 QUIET = lambda: False  # noqa: E731
@@ -472,6 +472,40 @@ class NeededTests(Base):
         self.put(self.turns / "a.jsonl", old_codex(), 2)
         self.run_once(busy=lambda: True, sleep=lambda s: None)
         self.assertTrue(shape.needed(self.state, self.now))
+
+
+class JobTests(Base, unittest.IsolatedAsyncioTestCase):
+    async def test_nothing_out_of_shape_starts_no_process(self) -> None:
+        with mock.patch.object(job, "quirq_state_dir", return_value=self.state), \
+                mock.patch.object(job.commands, "run") as run:
+            await job.tick()
+        run.assert_not_called()
+
+    async def test_a_lasting_failure_is_tried_once_a_day(self) -> None:
+        self.put(self.turns / "a.jsonl", old_codex(), 2)
+
+        async def run(*_a, **_k):
+            with mock.patch.object(repair.Repair, "_dedupe", side_effect=OSError(5, "io")):
+                return mock.Mock(ok=True, output=json.dumps(self.run_once()))
+        with mock.patch.object(job, "quirq_state_dir", return_value=self.state), \
+                mock.patch.object(job.commands, "run", side_effect=run) as started:
+            for day in (1, 2, 3):
+                await job.tick()
+                self.assertEqual((started.call_count, job._next_s), (day, job.EVERY_S))
+
+    async def test_it_finds_repairs_and_records_by_itself(self) -> None:
+        data = old_codex(180)       # the process has the real limit on size
+        self.assertGreater(len(data), 4 * 1024 ** 2)
+        self.put(self.turns / "a.jsonl", data, 20)
+        with mock.patch.dict(os.environ, {"QUIRQ_STATE_ROOT": str(self.state), "QUIRQ_COMMAND_LOG": "off"}), \
+                mock.patch.object(repair, "WAIT_S", 0):
+            await job.tick()
+        last = json.loads((self.state / "upkeep" / "history.jsonl").read_text().splitlines()[-1])
+        if last["ended"] == "the machine is busy":
+            self.skipTest("the machine is busy")
+        self.assertEqual((last["ended"], last["deduped"], last["packed"]), ("done", 1, 1))
+        self.assertEqual(self.content("a.jsonl"), data)
+        self.assertTrue(gzip.decompress((self.turns / "a.jsonl.gz").read_bytes()))
 
 
 if __name__ == "__main__":
