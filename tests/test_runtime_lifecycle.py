@@ -382,7 +382,7 @@ class JobTest(Fake):
 
     async def test_openclaw_and_hermes_spaces_install_codex_and_others_install_nothing(self) -> None:
         for agent, runtimes in (("openclaw", ["codex"]), ("hermes", ["codex"]), ("claude_code", []),
-                                ("codex", []), ("cursor", [])):
+                                ("codex", [])):
             with self.subTest(agent=agent), \
                     mock.patch.object(jobs, "boot_install", mock.AsyncMock(return_value=None)) as install:
                 self.assertEqual(await jobs.boot_install_required(agent, by="xo"), [])

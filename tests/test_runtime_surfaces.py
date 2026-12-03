@@ -113,9 +113,7 @@ class UsageTests(unittest.TestCase):
             self.assertEqual(self.client.get("/api/usage/sessions").json(), [{"id": "space"}])
         chosen.assert_called_once_with()
 
-    def test_a_runtime_without_usage_is_501_and_an_unknown_name_404(self) -> None:
-        with _installed("cursor"):
-            self.assertEqual(self.client.get("/api/chat/runtimes/cursor/usage/sessions").status_code, 501)
+    def test_a_runtime_not_installed_is_409_and_an_unknown_name_404(self) -> None:
         with _installed():
             self.assertEqual(self.client.get("/api/chat/runtimes/codex/usage/sessions").status_code, 409)
         response = self.client.get("/api/chat/runtimes/nope/usage")

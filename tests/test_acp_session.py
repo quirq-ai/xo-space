@@ -1,7 +1,7 @@
 """The shared ACP session with each CLI's additions, against the wire shapes
-grok and cursor-agent sent on 11-27 (sealed probe sessions on their own
-logins): permission requests filled from their tool call, titles made from a
-machine name, Stop answering what is open, questions, steering and usage."""
+grok sent on 11-27 (a sealed probe session on its own login): permission
+requests filled from their tool call, titles made from a machine name, Stop
+answering what is open, questions, steering and usage."""
 
 from __future__ import annotations
 
@@ -112,7 +112,7 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
         dialect = load_runtime(agent) if agent else None
         session = AcpSession("cse_1", c.SessionSpec(cwd="/work"), host or FakeHost(), None, cli, dialect=dialect)
         self.addAsyncCleanup(session.close, 1)
-        await session.start(None, None, "1.0", {}, identity="login")
+        await session.start("1.0", {}, identity="login")
         return cli, session
 
     async def events(self, session, until):
@@ -127,21 +127,6 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
     async def settle(self):
         for _ in range(20):
             await asyncio.sleep(0)
-
-    async def test_a_permission_request_without_its_input_is_filled_from_its_tool_call(self):
-        host = FakeHost(decision=c.PermissionDecision(allow=False, message="no"))
-        cli, session = await self.open("cursor", host=host)
-        await session.send(c.UserInput(text="go"))
-        call = "call-1\nfc_1"
-        cli.update({"sessionUpdate": "tool_call", "toolCallId": call, "title": "`rm -rf .claude`",
-                    "kind": "execute", "status": "pending", "rawInput": {"command": "rm -rf .claude"}})
-        answer = cli.request("session/request_permission", {
-            "sessionId": SID, "toolCall": {"toolCallId": call, "title": "`rm -rf .claude`", "kind": "execute",
-                                           "status": "pending", "content": []},
-            "options": [{"optionId": "a", "kind": "allow_once"}, {"optionId": "r", "kind": "reject_once"}]})
-        reply = await asyncio.wait_for(answer, 5)
-        self.assertEqual(reply["result"], {"outcome": {"outcome": "selected", "optionId": "r"}})
-        self.assertEqual((host.requests[0].kind, host.requests[0].command), ("command", "rm -rf .claude"))
 
     async def test_a_tool_titled_by_its_machine_name_gets_a_plain_title_and_target(self):
         cli, session = await self.open("grok_build")
@@ -168,21 +153,6 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await session.tool_hook({"tool_name": "ask_user_question", "tool_input": {"questions": []}}))
         self.assertEqual([(r.kind, r.paths) for r in host.requests], [("edit_file", ("/work/a.py",))])
 
-    async def test_stop_answers_an_open_permission_request_cancelled(self):
-        cli, session = await self.open("cursor")
-        await session.send(c.UserInput(text="go"))
-        answer = cli.request("session/request_permission", {
-            "sessionId": SID, "toolCall": {"toolCallId": "t1", "kind": "execute", "rawInput": {"command": "ls"}},
-            "options": [{"optionId": "a", "kind": "allow_once"}]})
-        await self.settle()
-        self.assertEqual(session.state, "waiting_host")
-        stopping = asyncio.create_task(session.interrupt(grace_s=5))
-        reply = await asyncio.wait_for(answer, 5)          # answered before the CLI ends its turn
-        self.assertEqual(reply["result"], {"outcome": {"outcome": "cancelled"}})
-        cli.reply(cli.prompt_id, {"stopReason": "cancelled"})
-        await stopping
-        self.assertEqual(session.state, "idle")
-
     async def test_grok_s_question_is_put_to_the_person_and_answered_with_its_own_labels(self):
         host = FakeHost(answer={"0": "Blue"})
         cli, session = await self.open("grok_build", host=host)
@@ -204,25 +174,12 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
             "sessionId": SID, "questions": [{"question": "Which?", "options": [{"label": "A"}]}]}), 5)
         self.assertEqual(reply["result"], {"outcome": "cancelled"})
 
-    async def test_a_method_no_runtime_declares_is_still_refused(self):
-        cli, session = await self.open("cursor")
-        await session.send(c.UserInput(text="go"))
-        reply = await asyncio.wait_for(cli.request("_x.ai/ask_user_question", {"questions": []}), 5)
-        self.assertEqual(reply["error"]["code"], -32601)
-        reply = await asyncio.wait_for(cli.request("cursor/ask_question", {"questions": []}), 5)
-        self.assertEqual(reply["error"]["code"], -32601)
-
     async def test_a_message_sent_mid_turn_joins_it_where_the_cli_takes_one(self):
         cli, session = await self.open("grok_build")
         turn = await session.send(c.UserInput(text="go"))
         self.assertEqual(await session.send(c.UserInput(text="also this", context="[wake]")), turn)
         self.assertEqual(cli.calls[0]["params"], {"sessionId": SID, "text": "[wake]\n\nalso this"})
-        cursor_cli, cursor = await self.open("cursor")
-        await cursor.send(c.UserInput(text="go"))
-        with self.assertRaises(c.RuntimeFailure):
-            await cursor.send(c.UserInput(text="also this"))
         self.assertEqual(load_runtime("grok_build").features().features["send_while_running"].behaviour, "steered")
-        self.assertEqual(load_runtime("cursor").features().features["send_while_running"].behaviour, "queued")
 
     async def test_a_message_the_cli_doesnt_take_mid_turn_fails_as_retryable_and_leaves_the_turn_running(self):
         """Round 6: a refused steer raised a non-retryable failure the engine held for the person's next

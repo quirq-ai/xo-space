@@ -43,12 +43,6 @@ from tests.required_tools import clean_env, require_tools
 REPO = Path(__file__).resolve().parent.parent
 ADAPTERS = "services/cowork_agent/adapters"
 CONFIGS = "config/agents"
-#: Agent names that are also ordinary words in this code, which a whole-word
-#: match can't tell from the agent: checked by hand instead, with the date.
-AMBIGUOUS = {
-    "cursor": "the DB-API's cursor and pagination cursors (2026-11-11: each of the 33 core files that say "
-              "cursor means one of those, none the agent)",
-}
 #: DEVELOPING.md §6's frozen exceptions, as (file, word, why); the
 #: OAuth keys are one exception naming two agents.
 ALLOWED = (
@@ -159,7 +153,7 @@ def namings(source: str, pattern: re.Pattern, words: list[str]) -> list[tuple[in
 def scan(git: str) -> dict[tuple[str, str], list[tuple[int, str]]]:
     """Every naming in core: (file, word) -> [(line, where)]."""
     names, clis = agents()
-    pattern, words = word_pattern((names | clis) - set(AMBIGUOUS))
+    pattern, words = word_pattern(names | clis)
     out: dict[tuple[str, str], list[tuple[int, str]]] = {}
     for name in core_files(git, names):
         for line, word, where in namings((REPO / name).read_text(encoding="utf-8"), pattern, words):

@@ -153,11 +153,7 @@ Capabilities in use today:
 | `visualizer_source` | visualizer feed | ✓ | ✓ | ✓ | ✓ | ✓ | no |
 | `routes` | agent-owned `APIRouter` (active-only) | ✓ | ✓ | ✓ | ✓ | ✓ | no |
 | `agents` | `/api/agents` CRUD | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `session_telemetry` | session telemetry, shown even when the agent is not active | no | ✓ | ✓ | no | no | no |
 | `session_prompts` | one session's user prompts, for the Space detail view | no | ✓ | ✓ | no | no | no |
-
-`cursor` has only `session_telemetry`: its sessions appear in telemetry, and it
-cannot run a turn.
 
 `POST /api/chat/prompt` (`routers/cowork_agent/chat.py`, routed by
 `services/cowork_agent/storm/plain.py`) runs an agent that has a `runtime` on
@@ -352,14 +348,12 @@ comments, which are prose, never count. It discovers the agents (each
 them as a whole word in a string, an identifier, an attribute, a definition,
 an argument or an import. Core means every file git tracks or would track,
 except the two agent-owned trees and `tests/` (tests drive each adapter
-against its own fake by design); `scripts/` and `plugins/` are core. A name
-that is also an ordinary word in the code (`cursor`) can't be told from the
-agent by its spelling, so it is listed in the guard's `AMBIGUOUS` and checked
-by hand. The namings that predate the guard (mostly each agent's connect and
-setup flow, whose URLs are frozen) are listed in its `PREDATING` with how
-many times; a count may only fall, and no other file may name an agent. A new naming fails the test with its file and line:
-reach the agent through the capability loader or the runtime contract's
-features instead.
+against its own fake by design); `scripts/` and `plugins/` are core. The
+namings that predate the guard (mostly each agent's connect and setup flow,
+whose URLs are frozen) are listed in its `PREDATING` with how many times; a
+count may only fall, and no other file may name an agent. A new naming fails
+the test with its file and line: reach the agent through the capability loader
+or the runtime contract's features instead.
 
 ---
 

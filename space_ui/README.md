@@ -117,7 +117,7 @@ directly. Descended from the single-file xo-atlas `v3.html`.
 | `js/core/server-widget.js` | Footer server pill (status poll + terminal start hint). |
 | `js/core/preview.js` | File previewer drawer. Any view opens it with a `space:preview-file` event; markdown renders through `markdown.js`, HTML renders in an empty-`sandbox` iframe, everything else as escaped source. |
 | `js/views/atlas.js` | Projects Overview, Graph and Timeline. Changing projections rebuilds only the atlas engine, disposes its listeners and frames, and ignores superseded reads; the document and other mounted pages remain intact. |
-| `js/views/sessions.js` | Five Agents routes under `#/agents/`, sharing one mounted telemetry view: session telemetry from `/xo/sessions.json`, contributed by whichever backends implement the `session_telemetry` capability. The module file keeps its `sessions.js` name; the data file `sessions.json` and the internal Sessions sub-view are session telemetry, not the tab. |
+| `js/views/sessions.js` | Five Agents routes under `#/agents/`, sharing one mounted telemetry view: session telemetry from `/xo/sessions.json`, contributed by the runtimes the usage service reads. The module file keeps its `sessions.js` name; the data file `sessions.json` and the internal Sessions sub-view are session telemetry, not the tab. |
 | `js/views/inbox.js` | Three Inbox routes (`items`, `connections`, `jobs`) share a mounted controller. Items shows what arrived in the workspace (new sessions, blocked todos, shares, anything POSTed to `/api/inbox`) as new / seen / done rows, plus the unread badge on the primary link (`initInboxBadge`). Styled by `css/inbox.css`, its own `.inb-*` classes. |
 | `js/views/inbox-activity.js` | Independent workspace Activity and Sharing activity pages. Workspace events, live sessions and project names come from their existing read APIs; Sharing activity reads the relay’s recent-event buffer. |
 | `js/views/sharing.js` | Inbox Sharing management: shared repositories, incoming clones, commits, Apply, members, grants and revocations. Existing Sharing links normalize to `#/inbox/sharing`. |
@@ -336,8 +336,8 @@ The second topbar tab (`Projects | Agents | Inbox | Setup`)
 is a session-telemetry dashboard: per-session stats rendered as shadcn/ui
 components ported to Space (cards, tables, badges, pagination in
 `js/core/shadcn.js` + `css/shadcn.css`) with SVG charts drawn by
-`js/core/chart.js` in shadcn's Chart markup (no dependencies). The payload is assembled from every backend that implements the
-`session_telemetry` capability, so a runtime that reports nothing shows as
+`js/core/chart.js` in shadcn's Chart markup (no dependencies). The payload is assembled from every runtime the usage service
+reads, so a runtime that reports nothing shows as
 "not available" rather than as a zero. It lives in its own module
 (`js/views/sessions.js`), independent of the atlas's `boot()`; either can
 fail without taking the other down, and the registry keeps the tabs

@@ -160,7 +160,7 @@ def observe(client, agent: str) -> dict[str, Any]:
         out["own"] = SCENARIOS[agent](client, {})
     for name in NAMED:
         out[f"named {name}"] = SCENARIOS[name](client, {"agent_name": name})
-    for name in ("cursor", "nope"):
+    for name in ("nope",):
         out[f"named {name}"] = _turn(client, {"text": "ping", "agent_name": name})
     from services.cowork_agent.adapters.grokbot import oneshot
 

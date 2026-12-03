@@ -37,15 +37,15 @@ NO_AUTO = dataclasses.replace(CLAUDE, features={k: v for k, v in CLAUDE.features
 #: runtime added without one fails the skip-flag test below (ch 15 §8: "the
 #: three runtimes"). codex's line is its app-server's argv and the thread's
 #: parameters (every session setting travels in ``thread/start``); an ACP
-#: runtime's is its argv and the session's mode and meta (``session/new``).
-ACP_SKIP_FLAGS = ("--force", "--yolo")
+#: runtime's is its argv and the session's meta (``session/new``).
+ACP_SKIP_FLAGS = ("--yolo",)
 
 
 def acp_line_for(agent: str):
     runtime = load_capability("runtime", agent=agent).runtime()
 
     def line(spec: c.SessionSpec) -> list[str]:
-        session = {"mode": runtime.session_mode(spec), "meta": runtime.session_meta(spec)}
+        session = {"meta": runtime.session_meta(spec)}
         return [*runtime.arguments(spec), json.dumps(session)]
     return line
 
@@ -60,7 +60,6 @@ ARGV = {"claude_code": (argv_for, lambda argv: argv[argv.index("--permission-mod
         "codex": (app_server_for, lambda argv: '"approvalPolicy": "never"' in argv[-1]),
         # agy's line never says bypass: XO's hook answers every call (its mode lives there)
         "antigravity": (agy_argv_for, lambda argv: any(flag in argv for flag in AGY_SKIP_FLAGS)),
-        "cursor": (acp_line_for("cursor"), acp_bypassed),
         "grok_build": (acp_line_for("grok_build"), acp_bypassed)}
 COMMS = c.McpServer(name="xo_comms", transport="http", url="http://127.0.0.1:5302/mcp/space-comms",
                     bearer_env="XO_COMMS_TOKEN", auto_approve=True, terminal_tools=("reply", "update_status"))
@@ -282,7 +281,7 @@ class _Persona:
 #: Each runtime's real feature list and check (the try shape and a
 #: narrowing agent, checked on every runtime without a model call).
 RUNTIMES = {name: load_capability("runtime", agent=name).runtime()
-            for name in ("claude_code", "codex", "antigravity", "cursor", "grok_build")}
+            for name in ("claude_code", "codex", "antigravity", "grok_build")}
 
 
 class TryAndPersonaTests(unittest.TestCase):
@@ -328,7 +327,7 @@ class TryAndPersonaTests(unittest.TestCase):
         for name, runtime in RUNTIMES.items():
             with self.subTest(name):
                 result = presets.build(ctx("thread", agent=name, persona=reader), runtime.features())
-                if name in ("cursor", "grok_build"):    # no deny they can enforce: refused, never run wider
+                if name == "grok_build":    # no deny it can enforce: refused, never run wider
                     with self.assertRaises(c.SpecRefused):
                         runtime.check(result.spec)
                 else:

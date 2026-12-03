@@ -19,7 +19,6 @@ class GrokRuntime(AcpRuntime):
     identity = "grok.com"
     history = history
     lifecycle = lifecycle
-    models_args = None              # ``grok models`` is its login check: the list is read from that run
     login_command = "grok login --device-auth"
     path_env = PATH_ENV
     binaries = BINARIES

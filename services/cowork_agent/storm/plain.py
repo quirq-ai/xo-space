@@ -12,6 +12,9 @@ validates it, so a caller of an agent without a runtime keeps today's body:
 3. else the body's ``agent`` (storm's field) or ``agent_name`` (today's),
    else the Space's agent.
 
+A prompt for an agent this Space doesn't have is refused (``404
+unknown_runtime``) before any chat starts.
+
 A body bound for storm that carries ``agent_name`` is refused (``400
 use_agent``, naming ``agent``): today's field chose the route, but storm's
 body is strict and names its agent one way.
@@ -78,7 +81,7 @@ from services.cowork_agent.storm.engine.specs import spec_from_json
 from services.cowork_agent.storm.presets import Intelligence, PresetContext
 from services.cowork_agent.storm.redact import redact
 from services.errors import ServiceError
-from services.cowork_agent.registry.agent_registry import space_agent
+from services.cowork_agent.registry.agent_registry import all_agents, space_agent
 
 PRESET = "plain_chat"
 ROLE = presets.ROLES[PRESET]
@@ -188,6 +191,9 @@ async def _route(body: Any) -> Route:
         if session_id and known is None else None
     agent = named or owner or space_agent()
     if not _has_runtime(engine, agent):
+        if agent not in {m.name for m in all_agents()}:
+            raise PlainRefused("unknown_runtime", f"No agent is named {agent!r}; GET /api/chat/runtimes lists the "
+                                                  "runtimes.", status=404)
         if _offers_no_chat(agent):
             raise Unsupported("chat", f"{agent} has no storm runtime and no chat of its own, so it can't chat here "
                                       "yet; chat with another agent.")

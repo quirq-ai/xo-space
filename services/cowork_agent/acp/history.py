@@ -53,8 +53,6 @@ def read_page(native_id, path: Path, decode, *, after=None, limit=50):
 
 
 class ActivitySource:
-    chunked = False
-
     def __init__(self, offsets=None):
         self.offsets = offsets or jsonl_tail.OffsetStore()
         self._seen = set()
@@ -85,7 +83,7 @@ class ActivitySource:
                         self._seen.add(native)
                         yield SessionFirstSeen(**envelope, cwd=cwd)
                     if record.type in ("input", "text"):
-                        if not self.chunked or self._previous.get(native) != record.type:
+                        if self._previous.get(native) != record.type:
                             yield MessageObserved(**envelope, role="user" if record.type == "input" else "assistant")
                     elif record.type == "tool_call" and record.tool:
                         yield ToolUseObserved(**envelope, tool=record.tool)

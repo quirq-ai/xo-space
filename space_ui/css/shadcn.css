@@ -100,7 +100,6 @@
 [data-slot="badge"][data-source]::before{content:'';width:5px;height:5px;border-radius:50%;background:currentColor}
 [data-slot="badge"][data-source="claude_code"]{--source-color:#d7a75d}
 [data-slot="badge"][data-source="codex"]{--source-color:var(--accent)}
-[data-slot="badge"][data-source="cursor"]{--source-color:#7eb6ff}
 
 /* ---------------- card ---------------- */
 [data-slot="card"]{

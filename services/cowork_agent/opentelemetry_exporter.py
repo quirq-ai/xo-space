@@ -2,7 +2,7 @@
 OpenTelemetry GenAI Semantic Conventions & OTLP Exporter implementation.
 
 Translates xo-space session messages and agent telemetry across all local runtimes
-(Claude Code, Codex, OpenClaw, Hermes, Antigravity, Cursor) into OpenTelemetry
+(Claude Code, Codex, OpenClaw, Hermes, Antigravity, Grok Build) into OpenTelemetry
 GenAI Semantic Conventions (v1.42.0+ / dedicated open-telemetry/semantic-conventions-genai repository):
 
 Semantic Attributes & Events:

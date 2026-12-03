@@ -73,8 +73,8 @@ def approval_policy(mode: str) -> str:
 
     Explicit review modes retain host checks; coordinators cannot use auto.
     So in auto and bypass no command or edit reaches XO's review (protected
-    paths, command tiers, rules): a known gap the owner accepted on 11-27, as
-    for Cursor, with no PreToolUse guard (docs/known-issues.md, local).
+    paths, command tiers, rules): a known gap the owner accepted on 11-27
+    (docs/known-issues.md, local).
     """
     return "never" if mode in ("auto", "bypass") else "untrusted"
 

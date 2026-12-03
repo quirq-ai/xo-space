@@ -50,8 +50,13 @@ def load_capability(capability: str, *, agent: str | None = None) -> ModuleType:
             ``services/cowork_agent/adapters/<name>/<capability>.py``. The
             error names the import path so the fix is obvious.
     """
-    name = agent or get_active_agent().name
-    return importlib.import_module(_module_name(capability, name))
+    name = _module_name(capability, agent or get_active_agent().name)
+    module = importlib.import_module(name)
+    if getattr(module, "__file__", None) is None:
+        # A folder with no ``__init__.py`` imports as an empty namespace package. An update that deletes an
+        # adapter leaves its ignored ``__pycache__`` folders behind: that is no capability.
+        raise ModuleNotFoundError(f"No module named {name!r} (an empty folder has its name)", name=name)
+    return module
 
 
 def try_load_capability(capability: str, *, agent: str | None = None) -> ModuleType | None:
@@ -65,7 +70,7 @@ def try_load_capability(capability: str, *, agent: str | None = None) -> ModuleT
     expected = _module_name(capability, name)
     provider_package = expected.rsplit(".", 1)[0]
     try:
-        return importlib.import_module(expected)
+        return load_capability(capability, agent=name)
     except ModuleNotFoundError as exc:
         # A missing optional capability is normal. A missing dependency inside
         # an otherwise-present capability is a real implementation error and

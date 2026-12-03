@@ -13,7 +13,7 @@ from unittest import mock
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from services import telemetry_sources
+from services import telemetry, telemetry_sources
 from services.cowork_agent.visualizer import session_telemetry
 
 
@@ -30,24 +30,18 @@ class FakeStore:
         return self.entries.pop(key, None) is not None
 
 
-def _provider(source_id: str, *, config: dict | None = None, label: str | None = None):
-    return SimpleNamespace(
-        SOURCE_ID=source_id,
-        SOURCE_LABEL=label or source_id.title(),
-        COST_STATUS="unavailable",
-        SOURCE_CONFIG=config,
-        collect_session_telemetry=lambda: {
-            "source": {"id": source_id, "label": label or source_id.title(), "cost_status": "unavailable"},
-            "meta_priority": 1,
-            "meta": {},
-            "totals": {"sessions": 1, "tokens": 5, "cost_usd": 0.0},
-            "project_keys": [],
-            "sessions": [{"id": "s", "key": source_id + ":s", "agent": source_id, "started_at": "2026-01-01T00:00:00Z"}],
-            "daily_models": [],
-            "daily_sessions": [],
-            "daily_tools": [],
-        },
-    )
+def _payload(source_id: str) -> dict:
+    return {
+        "source": {"id": source_id, "label": source_id.title(), "cost_status": "unavailable"},
+        "meta_priority": 1,
+        "meta": {},
+        "totals": {"sessions": 1, "tokens": 5, "cost_usd": 0.0},
+        "project_keys": [],
+        "sessions": [{"id": "s", "key": source_id + ":s", "agent": source_id, "started_at": "2026-01-01T00:00:00Z"}],
+        "daily_models": [],
+        "daily_sessions": [],
+        "daily_tools": [],
+    }
 
 
 def _source(source_id: str, *, config: dict | None = None) -> "telemetry_sources._Source":
@@ -142,20 +136,20 @@ class SaveSourceTests(unittest.TestCase):
 
 class BuilderSwitchTests(unittest.TestCase):
     def test_disabled_source_is_listed_but_never_read(self) -> None:
-        on, off = _provider("on"), _provider("off")
-        off.collect_session_telemetry = mock.Mock(side_effect=AssertionError("must not read"))
-        with mock.patch.object(
-            session_telemetry, "list_capability_providers", return_value=["off", "on"]
-        ), mock.patch.object(
-            session_telemetry, "try_load_capability", side_effect=lambda _c, *, agent: {"on": on, "off": off}[agent]
-        ), mock.patch.dict(os.environ, {telemetry_sources.DISABLED_ENV: "off"}, clear=False), \
-                mock.patch.object(session_telemetry.telemetry, "sessions", return_value=[]):
+        on, off = (SimpleNamespace(name=name, label=name.title(), served=True, cost="unavailable", config={})
+                   for name in ("on", "off"))
+        def read(_store, runtime):
+            self.assertEqual(runtime.name, "on", "a source that is off must not be read")
+            return _payload(runtime.name)
+        with mock.patch.dict(os.environ, {telemetry_sources.DISABLED_ENV: "off"}, clear=False), \
+                mock.patch.object(telemetry, "service"), \
+                mock.patch.object(telemetry, "runtimes", return_value=[off, on]), \
+                mock.patch.object(telemetry, "contribution", side_effect=read):
             data = session_telemetry.build_session_telemetry()
         by_id = {row["id"]: row for row in data["meta"]["sources"]}
         self.assertEqual(by_id["off"]["status"], "disabled")
         self.assertFalse(by_id["off"]["available"])
         self.assertEqual(by_id["on"]["status"], "available")
-        off.collect_session_telemetry.assert_not_called()
 
 
 class SourcesTests(unittest.TestCase):
@@ -163,13 +157,9 @@ class SourcesTests(unittest.TestCase):
         runtime = SimpleNamespace(name="alpha", served=True, label="Alpha", cost="reported",
                                   config={"vendor": "x", "path_env": "ALPHA_HOME"})
         views_only = SimpleNamespace(name="beta", served=False, label="Beta", cost="reported", config={})
-        with mock.patch("services.telemetry.runtimes", return_value=[runtime, views_only]), \
-                mock.patch.object(telemetry_sources, "list_capability_providers", return_value=["alpha", "gamma"]), \
-                mock.patch.object(telemetry_sources, "try_load_capability",
-                                  side_effect=lambda _c, *, agent: _provider(agent)):
+        with mock.patch("services.telemetry.runtimes", return_value=[runtime, views_only]):
             rows = telemetry_sources.list_sources()
-        self.assertEqual([(r["id"], r["label"], r["cost_status"]) for r in rows],
-                         [("alpha", "Alpha", "reported"), ("gamma", "Gamma", "unavailable")])
+        self.assertEqual([(r["id"], r["label"], r["cost_status"]) for r in rows], [("alpha", "Alpha", "reported")])
         self.assertEqual(rows[0]["path"]["env"], "ALPHA_HOME")
 
 

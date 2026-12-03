@@ -1,8 +1,8 @@
 # Contributing to xo-space
 
 Thanks for helping. `xo-space` is the open-source local control plane for AI
-coding agents — Claude Code, Codex, OpenClaw, Hermes, Antigravity, and Cursor
-for telemetry — plus the Space UI that shows what those agents did to your
+coding agents — Claude Code, Codex, OpenClaw, Hermes, Antigravity, and Grok
+Build — plus the Space UI that shows what those agents did to your
 projects. This guide is the short path from "I found something" to "it's
 merged". The engineering detail lives in [DEVELOPING.md](DEVELOPING.md); this
 file tells you how to work with us.

@@ -12,9 +12,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from routers import space
-from scripts import list_runtime_mounts
 from services.cowork_agent.adapters.claude_code import session_prompts
-from services.cowork_agent.adapters.loader import list_capability_providers
 from services.cowork_agent.visualizer import session_telemetry
 
 
@@ -65,48 +63,15 @@ console.log(JSON.stringify(rows));
         self.assertIn("sessions.js?v=", app)
         self.assertRegex(index, r"sessions\.css\?v=\d{8}-[a-z0-9]+")
 
-    def test_the_usage_service_serves_the_runtimes_and_cursor_keeps_its_own(self) -> None:
+    def test_the_usage_service_serves_every_runtime_with_sessions(self) -> None:
         from services import telemetry
         served = {r.name for r in telemetry.runtimes() if r.served}
         self.assertTrue({"claude_code", "codex", "grok_build", "antigravity"} <= served)
-        self.assertEqual(list_capability_providers("session_telemetry"), ["cursor"])
-
-    def test_docker_mount_discovery_marks_telemetry_homes_optional(self) -> None:
-        root = Path("/runtime-home")
-        provider = SimpleNamespace(
-            runtime_mounts=lambda: [root / ".native-sessions"]
-        )
-        with mock.patch.object(
-            list_runtime_mounts.Path,
-            "home",
-            return_value=root,
-        ), mock.patch.object(
-            list_runtime_mounts,
-            "all_agents",
-            return_value=[],
-        ), mock.patch.object(
-            list_runtime_mounts,
-            "list_capability_providers",
-            return_value=["telemetry"],
-        ), mock.patch.object(
-            list_runtime_mounts,
-            "try_load_capability",
-            return_value=provider,
-        ):
-            mounts = list_runtime_mounts.runtime_mounts()
-
-        self.assertEqual(
-            mounts,
-            [(".native-sessions", "/runtime-home/.native-sessions", False)],
-        )
-
 
 class CombinedSessionsTests(unittest.TestCase):
-    def setUp(self) -> None:
-        # Only the stub providers below: none of the usage service's runtimes.
-        patcher = mock.patch.object(session_telemetry.telemetry, "sessions", return_value=[])
-        patcher.start()
-        self.addCleanup(patcher.stop)
+    @staticmethod
+    def _runtime(name: str):
+        return SimpleNamespace(name=name, label=name.title(), cost="estimated", config={})
 
     @staticmethod
     def _good_payload() -> dict:
@@ -134,33 +99,9 @@ class CombinedSessionsTests(unittest.TestCase):
         }
 
     def test_one_bad_provider_does_not_hide_healthy_data(self) -> None:
-        good = SimpleNamespace(
-            SOURCE_ID="good",
-            SOURCE_LABEL="Good",
-            COST_STATUS="estimated",
-            collect_session_telemetry=self._good_payload,
-        )
-        bad = SimpleNamespace(
-            SOURCE_ID="bad",
-            SOURCE_LABEL="Bad",
-            COST_STATUS="unavailable",
-            collect_session_telemetry=mock.Mock(
-                side_effect=RuntimeError("not ready")
-            ),
-        )
-
-        def load(_capability: str, *, agent: str):
-            return {"bad": bad, "good": good}[agent]
-
-        with mock.patch.object(
-            session_telemetry,
-            "list_capability_providers",
-            return_value=["bad", "good"],
-        ), mock.patch.object(
-            session_telemetry,
-            "try_load_capability",
-            side_effect=load,
-        ):
+        rows = [(self._runtime("bad"), None, "not ready"),
+                (self._runtime("good"), self._good_payload(), None)]
+        with mock.patch.object(session_telemetry.telemetry, "sessions", return_value=rows):
             data = session_telemetry.build_session_telemetry()
 
         self.assertEqual(data["totals"]["sessions"], 1)
@@ -173,40 +114,14 @@ class CombinedSessionsTests(unittest.TestCase):
     def test_unavailable_provider_is_logged_once_until_it_changes(self) -> None:
         # The watcher rebuilds this view every tick; a runtime that is simply
         # not installed must not repeat the same warning on every rebuild.
-        good = SimpleNamespace(
-            SOURCE_ID="good",
-            SOURCE_LABEL="Good",
-            COST_STATUS="estimated",
-            collect_session_telemetry=self._good_payload,
-        )
-        flaky = SimpleNamespace(
-            SOURCE_ID="flaky",
-            SOURCE_LABEL="Flaky",
-            COST_STATUS="unavailable",
-            collect_session_telemetry=mock.Mock(
-                side_effect=[
-                    RuntimeError("state DB not found"),
-                    RuntimeError("state DB not found"),
-                    RuntimeError("permission denied"),
-                    self._good_payload(),
-                ]
-            ),
-        )
-
-        def load(_capability: str, *, agent: str):
-            return {"flaky": flaky, "good": good}[agent]
-
+        good = (self._runtime("good"), self._good_payload(), None)
+        flaky = self._runtime("flaky")
+        answers = [[(flaky, None, "state DB not found"), good], [(flaky, None, "state DB not found"), good],
+                   [(flaky, None, "permission denied"), good], [(flaky, self._good_payload(), None), good]]
         session_telemetry._unavailable_reasons.clear()
         self.addCleanup(session_telemetry._unavailable_reasons.clear)
-        with mock.patch.object(
-            session_telemetry,
-            "list_capability_providers",
-            return_value=["flaky", "good"],
-        ), mock.patch.object(
-            session_telemetry,
-            "try_load_capability",
-            side_effect=load,
-        ), mock.patch("builtins.print") as fake_print:
+        with mock.patch.object(session_telemetry.telemetry, "sessions", side_effect=answers), \
+                mock.patch("builtins.print") as fake_print:
             for _ in range(4):
                 session_telemetry.build_session_telemetry()
 

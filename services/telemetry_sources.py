@@ -2,9 +2,8 @@
 
 The sources are the runtimes the usage service reads (``services.telemetry``),
 each described by its adapter's ``usage.RUNTIME`` (``config``: the environment
-variable that points at its data, the default location, what it collects), and
-any other adapter that still ships a ``session_telemetry`` capability (its
-optional ``SOURCE_CONFIG``). This service reads those descriptors generically
+variable that points at its data, the default location, what it collects).
+This service reads those descriptors generically
 (core never names an agent), reports the effective path, and writes changes to
 the env store the readers already read through ``os.getenv`` at read time, so
 a saved path takes effect on the next read, no restart.
@@ -25,20 +24,15 @@ from pathlib import Path
 from typing import Any
 
 from services.cowork_agent import scopes
-from services.cowork_agent.adapters.loader import (
-    list_capability_providers,
-    try_load_capability,
-)
 from services.errors import ServiceError
 
-CAPABILITY = "session_telemetry"
 DISABLED_ENV = "QUIRQ_TELEMETRY_DISABLED"
 _MAX_PATH_LENGTH = 1024
 _FORBIDDEN_PATH_CHARS = ("\n", "\r", "\x00")
 
 
 class UnknownTelemetrySource(ServiceError):
-    """No provider with that id ships session telemetry."""
+    """No runtime the usage service reads has that id."""
 
     def __init__(self, source_id: str) -> None:
         super().__init__(
@@ -70,23 +64,8 @@ class _Source:
 def _load_sources() -> list[_Source]:
     from services import telemetry
 
-    out: list[_Source] = []
-    served: set[str] = set()
-    for rt in telemetry.runtimes():
-        if rt.served:
-            served.add(rt.name)
-            out.append(_Source(rt.name, rt.name, rt.label, rt.cost, dict(rt.config or {})))
-    for provider in list_capability_providers(CAPABILITY):
-        if provider in served:
-            continue
-        module = try_load_capability(CAPABILITY, agent=provider)
-        if module is not None:
-            out.append(_Source(
-                str(getattr(module, "SOURCE_ID", provider)), provider,
-                str(getattr(module, "SOURCE_LABEL", provider.replace("_", " ").title())),
-                str(getattr(module, "COST_STATUS", "unknown")),
-                dict(getattr(module, "SOURCE_CONFIG", None) or {})))
-    return out
+    return [_Source(rt.name, rt.name, rt.label, rt.cost, dict(rt.config or {}))
+            for rt in telemetry.runtimes() if rt.served]
 
 
 def _path_status(raw: str, kind: str) -> dict[str, Any]:

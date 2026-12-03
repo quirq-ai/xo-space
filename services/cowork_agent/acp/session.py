@@ -147,7 +147,7 @@ class AcpSession:
             if isinstance(item, c.SessionClosed):
                 break
 
-    async def start(self, auth_method, mode, version, meta, *, identity):
+    async def start(self, version, meta, *, identity):
         init = await self._rpc.call("initialize", dict(protocolVersion=1, clientCapabilities={},
                                                         clientInfo=dict(name="xo_space", version="1")))
         if init.get("protocolVersion") != 1:
@@ -162,14 +162,10 @@ class AcpSession:
             if not init.get("agentCapabilities", {}).get("loadSession"):
                 raise c.RuntimeFailure("unsupported", "ACP session loading unavailable")
             params["sessionId"] = self.spec.resume
-        if auth_method:
-            await self._rpc.call("authenticate", {"methodId": auth_method})
         result = await self._rpc.call("session/load" if self.spec.resume else "session/new", params, timeout=60)
         self.native_id = self.spec.resume or result.get("sessionId")
         if not isinstance(self.native_id, str) or not self.native_id:
             raise c.RuntimeFailure("protocol", "ACP returned no session ID")
-        if mode:
-            await self._rpc.call("session/set_mode", dict(sessionId=self.native_id, modeId=mode))
         self.state = "idle"
         current = (result.get("models") or {}).get("currentModelId") if isinstance(result, dict) else None
         self._emit(c.SessionStarted, model=self.spec.model or (current if isinstance(current, str) else None),
@@ -184,8 +180,8 @@ class AcpSession:
         if self.state not in ("running", "waiting_host") or params.get("sessionId") != self.native_id:
             return CANCELLED
         given = params.get("toolCall") or {}
-        # A CLI may name the call and leave out its input (cursor-agent gives no rawInput): what its own
-        # tool_call said fills what the request leaves out, so the review sees the real command or path.
+        # A CLI may name the call and leave out its input: what its own tool_call said fills that in, so the
+        # review sees the real command or path.
         call = {**self._calls.get(given.get("toolCallId"), {}), **{k: v for k, v in given.items() if v}}
         req = self._permission(call.get("name") or call.get("title") or "tool", call.get("toolCallId"),
                                call.get("rawInput") or {}, self._tool_kind(call))
