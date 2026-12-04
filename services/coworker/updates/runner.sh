@@ -13,6 +13,12 @@
 # so a restart puts the shipped version back. A failure before the copy step
 # changes nothing; a failure after it says so and points at the restart.
 # Progress goes to <run-dir>/state.json, the details to <run-dir>/log.
+#
+# What each install runs is recorded beside its files, in <install>/.xo-install
+# (JSON: branch, commit, updated_at), the moment its files change. /opt itself
+# is root's; the image's /opt/BUILD_INFO is only read, for an install no update
+# has touched yet. A record that can't be written fails the run: the panel must
+# never show a version the install doesn't have.
 set -uo pipefail
 RUN=$1 SPACE_BRANCH=$2 COWORK_BRANCH=$3
 SPACE=${XO_UPDATE_SPACE_DIR:-/opt/xo-space}
@@ -21,6 +27,7 @@ SPACE_PORT=${XO_UPDATE_SPACE_PORT:-5002} COWORK_PORT=${XO_UPDATE_COWORK_PORT:-30
 SPACE_REPO=${XO_UPDATE_SPACE_REPO:-https://github.com/quirq-ai/xo-space.git}
 COWORK_REPO=${XO_UPDATE_COWORK_REPO:-https://github.com/sharmasuraj0123/xo-coworker.git}
 BUILD_INFO=${XO_UPDATE_BUILD_INFO:-/opt/BUILD_INFO}
+RECORD=.xo-install
 LOGS=${XO_UPDATE_LOG_DIR:-/tmp}        # where the startup script keeps xo-space.log/.pid etc.
 STAGE=$RUN/stage
 umask 022
@@ -43,7 +50,15 @@ git_() {   # no user/system config, hooks or fsmonitor; https only
     env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https \
         git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
 }
-info() { awk -F= -v s="[$1]" -v k="$2" '$0==s{f=1;next} /^\[/{f=0} f&&$1==k{print $2}' "$BUILD_INFO" 2>/dev/null; }
+installed() {   # installed <install-dir> <build-info-section> <branch|commit>: what that install runs
+    jq -er --arg k "$3" 'if (.branch|type)=="string" and (.commit|type)=="string" then .[$k] else error end' \
+        "$1/$RECORD" 2>/dev/null ||
+        awk -F= -v s="[$2]" -v k="$3" '$0==s{f=1;next} /^\[/{f=0} f&&$1==k{print $2}' "$BUILD_INFO" 2>/dev/null
+}
+record() {   # record <install-dir> <branch> <commit>: written beside the files, replaced in one step
+    jq -n --arg b "$2" --arg c "$3" --arg t "$(date -u +%FT%TZ)" '{branch:$b, commit:$c, updated_at:$t}' \
+        > "$1/$RECORD.tmp" && mv -fT "$1/$RECORD.tmp" "$1/$RECORD"
+}
 listener() { ss -Hltnp "sport = :$1" | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2; }
 stop() {   # stop the server on port $1, and the agent sessions it started (never this runner)
     local pid kids; pid=$(listener "$1"); [ -n "$pid" ] || return 0
@@ -69,8 +84,8 @@ git_ clone -q --depth 1 --branch "$COWORK_BRANCH" "$COWORK_REPO" "$STAGE/cowork"
     before "could not download xo-coworker $COWORK_BRANCH (is the internet reachable, and does the branch exist?)"
 SPACE_COMMIT=$(git_ -C "$STAGE/space" rev-parse HEAD) COWORK_COMMIT=$(git_ -C "$STAGE/cowork" rev-parse HEAD)
 DO_SPACE=0 DO_COWORK=0
-[ "$SPACE_COMMIT" != "$(info xo-space commit)" ] && DO_SPACE=1
-[ "$COWORK_COMMIT" != "$(info xo-coworker commit)" ] && DO_COWORK=1
+[ "$SPACE_COMMIT" != "$(installed "$SPACE" xo-space commit)" ] && DO_SPACE=1
+[ "$COWORK_COMMIT" != "$(installed "$COWORK" xo-coworker commit)" ] && DO_COWORK=1
 [ $DO_SPACE$DO_COWORK = 00 ] && finish ok "Already up to date" 0
 
 if [ $DO_COWORK = 1 ]; then
@@ -82,8 +97,10 @@ fi
 # --- backend -------------------------------------------------------------------
 if [ $DO_SPACE = 1 ]; then
     state backend "Updating the backend to ${SPACE_COMMIT:0:8}"
-    rsync -a --delete --exclude=/.git --exclude=/venv --exclude=/.env \
+    rsync -a --delete --exclude=/.git --exclude=/venv --exclude=/.env --exclude="/$RECORD*" \
           --filter='-p __pycache__/' --filter='-p *.pyc' "$STAGE/space/" "$SPACE/" || after "copying the backend failed"
+    record "$SPACE" "$SPACE_BRANCH" "$SPACE_COMMIT" ||
+        after "the backend's files are now ${SPACE_COMMIT:0:8}, but its version couldn't be recorded in $SPACE/$RECORD"
     "$SPACE/venv/bin/python" -m pip install -q -r "$SPACE/requirements.txt" ||
         after "installing the backend's packages failed (is the internet reachable?)"
     stop "$SPACE_PORT" || after "the old backend did not stop"
@@ -92,19 +109,19 @@ if [ $DO_SPACE = 1 ]; then
     up "$SPACE_PORT" 120 "http://127.0.0.1:$SPACE_PORT/health" ||
         { tail -20 "$LOGS/xo-space.log"; after "the new backend did not start (its log is $LOGS/xo-space.log)"; }
     listener "$SPACE_PORT" > "$LOGS/xo-space.pid"
-else
-    SPACE_BRANCH=$(info xo-space branch)
 fi
 
 # --- frontend ------------------------------------------------------------------
 if [ $DO_COWORK = 1 ]; then
     state frontend "Updating the frontend to ${COWORK_COMMIT:0:8}"
-    rsync -a --delete --exclude=/.git --exclude=/dist --exclude=/node_modules \
+    rsync -a --delete --exclude=/.git --exclude=/dist --exclude=/node_modules --exclude="/$RECORD*" \
           --filter='-p __pycache__/' "$STAGE/cowork/" "$COWORK/" || after "copying the frontend failed"
     { cp -a "$STAGE/cowork/dist/$NEW_BUILD" "$COWORK/dist/.new-$NEW_BUILD" &&
       python3 -I "$COWORK/tools/build/publish.py" "$COWORK/dist/.new-$NEW_BUILD" "$NEW_BUILD"; } ||
         after "publishing the new frontend build failed"
     rm -rf "$COWORK/dist/.new-$NEW_BUILD"
+    record "$COWORK" "$COWORK_BRANCH" "$COWORK_COMMIT" ||
+        after "the frontend's files are now ${COWORK_COMMIT:0:8}, but its version couldn't be recorded in $COWORK/$RECORD"
     stop "$COWORK_PORT" || after "the old frontend did not stop"
     ( cd "$COWORK" && HOST=127.0.0.1 PORT=$COWORK_PORT XO_API=http://127.0.0.1:$SPACE_PORT \
         exec setsid nohup /usr/bin/python3 serve.py >>"$LOGS/xo-cowork-frontend.log" 2>&1 9>&- ) &
@@ -113,14 +130,5 @@ if [ $DO_COWORK = 1 ]; then
     [ "$(curl -fsSI "http://127.0.0.1:$COWORK_PORT/" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-xo-ui-version"{print $2}')" = "$NEW_BUILD" ] ||
         after "the frontend is not serving the new build $NEW_BUILD"
     listener "$COWORK_PORT" > "$LOGS/xo-cowork-frontend.pid"
-else
-    COWORK_BRANCH=$(info xo-coworker branch)
 fi
-
-# --- record ----------------------------------------------------------------------
-[ $DO_SPACE = 1 ] || SPACE_COMMIT=$(info xo-space commit)
-[ $DO_COWORK = 1 ] || COWORK_COMMIT=$(info xo-coworker commit)
-printf '[xo-space]\nbranch=%s\ncommit=%s\n\n[xo-coworker]\nbranch=%s\ncommit=%s\n' \
-    "$SPACE_BRANCH" "$SPACE_COMMIT" "$COWORK_BRANCH" "$COWORK_COMMIT" > "$BUILD_INFO.tmp" &&
-    mv "$BUILD_INFO.tmp" "$BUILD_INFO"
 finish ok "Updated" 0
