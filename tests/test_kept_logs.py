@@ -39,7 +39,14 @@ class KeptLogsTests(unittest.TestCase):
         return path
 
     def pack(self, name: str, data: bytes) -> Path:
-        self.put(name + ".gz", gzip.compress(data))
+        """``data`` packed as upkeep packs a log: once old, its packed copy
+        keeping the old log's time. A plain part written since is newer, as
+        ``kept_logs.parts`` expects: two parts with one time are the same
+        copy (a pack stopped before it removed the plain file). Written now,
+        both parts could share a coarse filesystem tick and read as one."""
+        packed = self.put(name + ".gz", gzip.compress(data))
+        old = packed.stat().st_mtime_ns - 3600 * 10**9
+        os.utime(packed, ns=(old, old))
         return self.turns / name
 
     def test_a_writer_that_waited_out_a_swap_writes_to_the_new_file(self) -> None:
