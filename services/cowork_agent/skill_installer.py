@@ -132,3 +132,112 @@ def link_global_skill(skill_name: str) -> dict[str, str]:
             print(f"⚠️ {label} skill link failed ({target}): {exc}")
             outcomes[label] = "failed"
     return outcomes
+
+
+# ── Project installs and copies ───────────────────────────────────────────
+
+#: Where a project's installed skills live: one copy, linked into each
+#: runtime's own project folder (the ``npx skills`` convention).
+PROJECT_SKILLS_REL = Path(".agents") / "skills"
+#: Bounds on one skill copied in: files, bytes.
+MAX_SKILL_FILES = 2000
+MAX_SKILL_BYTES = 5 * 1024 * 1024
+
+
+def canonical_dir(project: Path | None) -> Path:
+    """Where an installed skill's one copy goes: the project's, or the machine's."""
+    return project / PROJECT_SKILLS_REL if project is not None else GLOBAL_SKILLS_DIR
+
+
+def _link(source: Path, target: Path) -> str:
+    """Link ``target`` to ``source`` (relative); an existing entry is left
+    alone, a dangling link replaced."""
+    if os.path.realpath(target) == os.path.realpath(source) and target.exists():
+        return "already_installed"
+    if target.is_symlink() and not target.exists():
+        target.unlink()
+    if target.exists():
+        return "already_installed"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.symlink_to(os.path.relpath(source, target.parent), target_is_directory=True)
+    return "linked"
+
+
+def link_project_skill(project: Path, skill_name: str) -> dict[str, str]:
+    """Link ``<project>/.agents/skills/<name>`` into each installed runtime's
+    project skills folder, as ``link_global_skill`` does for the machine.
+
+    ``{runtime: "linked" | "already_installed" | "not_linked" | "failed"}``:
+    ``already_installed`` also for a runtime that reads the copy's own folder;
+    ``not_linked`` for one whose project folder XO doesn't know.
+    """
+    from services.cowork_agent import skill_inventory   # imports the adapters; the boot installer doesn't need them
+
+    source = canonical_dir(project) / skill_name
+    outcomes: dict[str, str] = {}
+    for runtime in skill_inventory.runtimes():
+        folders = [root for root, level in runtime.roots(project) if level == "project"] if runtime.project_skills else []
+        if not folders:
+            outcomes[runtime.id] = "not_linked"
+            continue
+        target = folders[0] / skill_name
+        try:
+            outcomes[runtime.id] = _link(source, target)
+        except OSError as exc:
+            print(f"⚠️ {runtime.id} project skill link failed ({target}): {exc}")
+            outcomes[runtime.id] = "failed"
+    return outcomes
+
+
+class SkillCopyRefused(ValueError):
+    """A skill folder XO won't copy in; ``code`` says why."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def check_copyable(folder: Path) -> tuple[int, int]:
+    """``(files, bytes)`` of a skill folder; ``SkillCopyRefused`` for a link
+    leading outside it, or past the bounds."""
+    root = os.path.realpath(folder)
+    files = size = 0
+    for current, dirs, names in os.walk(folder):
+        dirs[:] = [d for d in dirs if d != ".git"]
+        for name in dirs + names:
+            path = os.path.join(current, name)
+            if os.path.islink(path):
+                real = os.path.realpath(path)
+                if real != root and not real.startswith(root + os.sep):
+                    raise SkillCopyRefused("unsafe_link", f"{os.path.relpath(path, folder)} links outside the "
+                                                          "skill's folder.")
+        for name in names:
+            path = os.path.join(current, name)
+            if not os.path.islink(path):
+                files += 1
+                size += os.lstat(path).st_size
+        if files > MAX_SKILL_FILES or size > MAX_SKILL_BYTES:
+            raise SkillCopyRefused("too_large", f"A skill may hold at most {MAX_SKILL_FILES} files and "
+                                                f"{MAX_SKILL_BYTES // (1024 * 1024)} MB.")
+    return files, size
+
+
+def copy_skill(source: Path, target: Path, *, replace: bool) -> None:
+    """Copy a checked skill folder to ``target`` as plain files (links kept
+    as links, all inside it). It is staged beside ``target`` and renamed in;
+    an existing ``target`` is replaced only when asked."""
+    check_copyable(source)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = target.parent / f".{target.name}.installing"
+    if staging.exists() or staging.is_symlink():
+        shutil.rmtree(staging) if staging.is_dir() and not staging.is_symlink() else staging.unlink()
+    shutil.copytree(source, staging, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    try:
+        if target.exists() or target.is_symlink():
+            if not replace:
+                raise FileExistsError(target)
+            shutil.rmtree(target) if target.is_dir() and not target.is_symlink() else target.unlink()
+        os.rename(staging, target)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
