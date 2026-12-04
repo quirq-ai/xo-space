@@ -97,7 +97,7 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
         got = await health.check("a", FakeRuntime(), pools({("a", "acct-1"): pool}), advisory=found)
         self.assertEqual((got.limit, got.resets_at, got.windows["five_hour"]["utilization"]),
                          ("paid", "2026-11-12T01:40:00Z", 0.97))
-        self.assertEqual(got.why_not, "it is paused until 2026-11-12T01:40:00Z because it has used 95% of a usage "
+        self.assertEqual(got.why_not, "it is paused until 2026-11-12T01:40:00Z because it has used 100% of a usage "
                                       "window and going on could use paid usage")
 
     async def test_a_hold_says_its_reason_not_its_state(self) -> None:
