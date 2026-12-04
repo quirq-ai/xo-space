@@ -84,6 +84,11 @@ class AcpError(Exception):
         self.message = message
 
 
+#: How long a starting session waits for agy's own report of the mode it was
+#: set to (``current_mode_update`` may follow ``session/set_mode``'s reply).
+MODE_CONFIRM_S = 10.0
+
+
 class AcpSession(AgySession):
     """``contract.Session`` on ``agy acp``."""
 
@@ -103,6 +108,7 @@ class AcpSession(AgySession):
         self._settings_lock = asyncio.Lock()
         self._agy: dict[str, str | None] = {"mode": None, "model": None, "effort": None}
         self._synced_mode: str | None = None
+        self._mode_noted = asyncio.Event()               # agy reported a mode (``current_mode_update``)
         self._levels: tuple[str, ...] | None = None      # the thought levels agy offers for its model
         self._said: set[str] = set()
 
@@ -173,6 +179,7 @@ class AcpSession(AgySession):
             if not self.model and self._agy["model"]:
                 self.model = self._agy["model"]
             await self._sync_settings()
+            await self._confirm_mode()
         except AcpError as exc:
             await self._abandon(handle)
             raise RuntimeFailure("protocol", f"agy refused to start the session: {exc.message}"
@@ -283,6 +290,7 @@ class AcpSession(AgySession):
         kind = update.get("sessionUpdate")
         if kind == "current_mode_update" and isinstance(update.get("currentModeId"), str):
             self._agy["mode"] = update["currentModeId"]
+            self._mode_noted.set()
         elif kind == "config_option_update":
             self._read_options(update.get("configOptions"))
 
@@ -544,6 +552,20 @@ class AcpSession(AgySession):
         if self._mode == "plan":
             return AGY_PLAN
         return AGY_AUTO if self._agy_auto() else AGY_DEFAULT
+
+    async def _confirm_mode(self) -> None:
+        """The session opens only once agy itself reports the wanted mode;
+        else ``spec_refused``: it never runs in another one."""
+        wanted = self._wanted_mode()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + MODE_CONFIRM_S
+        while self._agy["mode"] != wanted:
+            self._mode_noted.clear()
+            left = deadline - loop.time()
+            if left <= 0:
+                raise RuntimeFailure("spec_refused", f"agy is in {self._agy['mode']}, the spec asked for {wanted}")
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._mode_noted.wait(), left)
 
     async def _sync_settings(self) -> None:
         """agy's mode, model and thought level as the session's are now."""

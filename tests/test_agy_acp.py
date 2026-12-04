@@ -267,7 +267,7 @@ class TurnTests(AcpCase):
 class AutoTests(AcpCase):
     async def test_agy_acp_auto_sets_native_auto(self) -> None:
         async def drive(session, events) -> None:
-            self.assertEqual(session._agy["mode"], prior)
+            self.assertEqual(session._agy["mode"], wanted)          # agy said so before the session opened
             await session.send(c.UserInput(text="hello"))
             await wait_for(events, c.SessionIdle)
             self.assertEqual(session._agy["mode"], wanted)
@@ -276,8 +276,7 @@ class AutoTests(AcpCase):
                                     ("bypass", "auto", "default")):
             with self.subTest(mode):
                 _, _, fake = await self.run_session([
-                    *acp.started(mode=prior), *acp.call("session/set_mode", {}, sessionId=SID, modeId=wanted),
-                    acp.prompt(), acp.update("current_mode_update", currentModeId=wanted),
+                    *acp.started(mode=prior), *acp.set_mode(wanted, {}, sessionId=SID), acp.prompt(),
                     *acp.say("done"), acp.stop(), acp.done()],
                     spec={"permissions": c.PermissionPolicy(mode=mode)}, drive=drive)
                 run = fake.invocations()[-1]
@@ -285,6 +284,16 @@ class AutoTests(AcpCase):
                 self.assertEqual(sent, [wanted])
 
     async def test_agy_mode_mismatch_refuses(self) -> None:
+        """set_mode acknowledged, but agy reports another mode: it never runs in it."""
+        with mock.patch.object(acp_session, "MODE_CONFIRM_S", 0.5), self.assertRaises(c.RuntimeFailure) as caught:
+            await self.run_session([*acp.started(mode="default"),
+                                    *acp.call("session/set_mode", None, sessionId=SID, modeId="auto"),
+                                    acp.update("current_mode_update", currentModeId="default")],
+                                   spec={"permissions": c.PermissionPolicy(mode="auto")})
+        self.assertEqual(caught.exception.code, "spec_refused")
+        self.assertEqual(caught.exception.message, "agy is in default, the spec asked for auto")
+
+    async def test_agy_refused_set_mode_refuses(self) -> None:
         with self.assertRaises(c.RuntimeFailure) as caught:
             await self.run_session([*acp.started(mode="default"),
                                     *acp.refuse("session/set_mode", "mode unavailable")],
@@ -295,7 +304,7 @@ class AutoTests(AcpCase):
 
     async def test_agy_hook_reviews_in_auto_reviewed(self) -> None:
         events, host, _ = await self.run_session([
-            *acp.started(), *acp.call("session/set_mode", None, sessionId=SID, modeId="auto"),
+            *acp.started(), *acp.set_mode("auto", sessionId=SID),
             acp.prompt(),
             *acp.tool("call-1", "write_file", {"Path": str(self.work / "a.txt"), "Content": "x"},
                       decision="ask"),
@@ -316,7 +325,7 @@ class AutoTests(AcpCase):
         def decide(req: c.PermissionRequest) -> c.PermissionDecision:
             return c.PermissionDecision(allow=req.command != "rm -rf build", message="not that")
         events, host, _ = await self.run_session([
-            *acp.started(), *acp.call("session/set_mode", None, modeId="auto"), acp.prompt(),
+            *acp.started(), *acp.set_mode("auto"), acp.prompt(),
             acp.tool_call("call-1", "run_command", {"CommandLine": "ls /etc"}, kind="execute"),
             acp.pre_tool("call-1", "run_command", {"CommandLine": "ls /etc"}, decision="ask"),
             *acp.ask("call-1", "run_command", {"CommandLine": "ls /etc"}, rid="perm-1", chosen="allow"),
@@ -476,7 +485,7 @@ class PlanTests(AcpCase):
             await session.send(c.UserInput(text="plan it"))
             await wait_for(events, c.SessionIdle)
         events, host, fake = await self.run_session([
-            *acp.started(), *acp.call("session/set_mode", None, modeId="plan"), acp.prompt("plan it"),
+            *acp.started(), *acp.set_mode("plan"), acp.prompt("plan it"),
             acp.pre_tool("call-1", "write_file", {"Path": f"/nowhere/brain/{SID}/plan.md",
                                                      "Content": plan,
                                                      "ArtifactMetadata": {"RequestFeedback": True}}),
