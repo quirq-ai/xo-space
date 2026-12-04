@@ -8,6 +8,7 @@ from fastapi import APIRouter
 
 from .finder import router as finder_router
 from .github import router as github_router
+from .updates import router as updates_router
 from .versions import router as versions_router
 
-coworker_routers: list[APIRouter] = [versions_router, finder_router, github_router]
+coworker_routers: list[APIRouter] = [versions_router, finder_router, github_router, updates_router]
