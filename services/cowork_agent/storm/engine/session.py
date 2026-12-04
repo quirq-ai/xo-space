@@ -361,6 +361,7 @@ class LiveSession:
             empty = bool(self.native_id and spec.persist and await self.engine.store.read(
                 lambda conn: records.native_never_submitted(conn, self.meta.id, self.native_id)))
             try:
+                self.opened_mode = spec.permissions.mode
                 self.session = await self.runtime.open(spec, EngineHost(self), session_id=self.meta.id)
             except c.RuntimeFailure as exc:
                 if exc.code != "session_not_found" or not empty or not spec.resume or spec.fork:
@@ -368,11 +369,11 @@ class LiveSession:
                 # open() has disposed of the failed process. Only an allocated
                 # id with no send attempt may be replaced; the queued wakes stay.
                 spec = replace(spec, resume=None, fork=False, fork_at=None)
+                self.opened_mode = spec.permissions.mode
                 self.session = await self.runtime.open(spec, EngineHost(self), session_id=self.meta.id)
         except BaseException:
             await self._released()          # no pump will run
             raise
-        self.opened_mode = spec.permissions.mode
         self.native_id = self.session.native_id
         fresh = not spec.resume and spec.persist
         self._native_input_possible = not (fresh or empty)

@@ -4,10 +4,10 @@ import asyncio
 from unittest.mock import patch
 
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters.claude_code.runtime import command
+from services.cowork_agent.adapters.claude_code.runtime import ClaudeRuntime, command
 from services.cowork_agent.storm.engine import session as host_session
 from tests.fakes import claude
-from tests.storm_engine_kit import SID, message
+from tests.storm_engine_kit import AGENT, SID, message
 from tests.storm_review_kit import ReviewTestCase
 
 
@@ -86,3 +86,32 @@ class PermissionModeTests(ReviewTestCase):
             await engine.update(sid, permission_mode="auto")
             updated.set()
             await self.assert_policy_denied(sid)
+
+    async def test_permission_during_open_uses_the_opened_mode(self) -> None:
+        kit = self.kit
+        decisions = []
+
+        class RequestsDuringOpen(ClaudeRuntime):
+            async def open(self, spec, host, *, session_id):
+                command = "echo test > notes.txt"
+                request = c.PermissionRequest(request_id="p1", run=None, call_id=None, tool="Bash", kind="command",
+                                              summary="Write notes", input={"command": command}, cwd=spec.cwd,
+                                              command=command)
+                decisions.append(await host.decide_permission(request))
+                return await super().open(spec, host, session_id=session_id)
+
+        kit.scenario([*claude.initialize(mode="dontAsk"), claude.user_message(), claude.init(SID),
+                      *claude.text_turn(SID, "done"), claude.idle(SID)])
+        engine = await kit.boot_with(RequestsDuringOpen(claude_home=kit.home / ".claude"), desk=self.queue)
+        await self.queue.start(engine)
+        sid = await engine.create_session(
+            c.SessionSpec(cwd=str(kit.work), orchestration="coordinator",
+                          permissions=c.PermissionPolicy(mode="deny_unasked")),
+            agent=AGENT, role="project-coordinator", preset="project-coordinator")
+        await engine.deliver(sid, message(1))
+        await kit.recorder.wait(lambda: kit.recorder.of("turn.finished", sid) or kit.recorder.of("review.opened", sid))
+
+        self.assertEqual(kit.recorder.of("review.opened", sid), [])
+        decision, = decisions
+        self.assertFalse(decision.allow)
+        self.assertIn("A coordinator only reads", decision.message)
