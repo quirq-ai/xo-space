@@ -38,6 +38,9 @@ class AcpRuntime:
     # What a CLI adds to ACP, read by its sessions (``AcpSession``); the defaults add nothing.
     #: Its own tool names (lower case) and the kind XO reviews each as, over the common ones.
     tool_kinds = {}
+    #: Its own tools (lower case) that act on nothing but the session itself, such as a lookup in its own
+    #: tool catalog: they run unreviewed, as the CLIs that never ask about them run them.
+    internal_tools = frozenset()
     #: ``async steer(session, text) -> bool``: join a message sent mid-turn to the running turn. False
     #: (it failed, timed out or wasn't taken): the send fails as retryable and the engine holds the
     #: message for the turn's end, steering nothing more into that turn. None: no message mid-turn.
@@ -51,6 +54,12 @@ class AcpRuntime:
     def tool_name(self, call):
         """A ``tool_call`` update's machine name of the tool, where the CLI says it."""
         return call.get("name")
+
+    def invoked(self, name, args):
+        """The tool a call runs and its input, ``(name, args)``. A CLI that calls some tools through one
+        of its own (a dispatcher) names here the tool it calls, so XO reviews and shows that one; a call
+        whose target it can't see stays the dispatcher, which XO reviews as a tool it doesn't know."""
+        return name, args
 
     def __init__(self):
         self.version = None
