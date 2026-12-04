@@ -95,43 +95,57 @@ def link_global_skill(skill_name: str) -> dict[str, str]:
 
     ``npx skills add -g`` writes the canonical copy to ``~/.agents/skills/<name>``
     but only symlinks the agent CLIs it can auto-detect; agents it has never
-    heard of get nothing. This walks every discovered manifest and creates
-    ``<home_dir>/skills/<name>`` → the canonical copy, for agents whose home
-    dir already exists — a missing home means that CLI isn't installed, and a
-    home is never created here. Idempotent: an existing entry — the skills
-    CLI's own symlink or a real directory — is left untouched; only a dangling
-    symlink is replaced. Symlinks are relative, matching the skills CLI's own
-    convention.
+    heard of get nothing. This walks every discovered manifest and creates a
+    link in the agent's own machine skills folder (the first ``user`` root its
+    ``skill_roots`` capability names, else ``<home_dir>/skills``) → the
+    canonical copy, for agents whose home dir already exists — a missing home
+    means that CLI isn't installed, and a home is never created here. An agent
+    that already reads ``~/.agents/skills`` gets no link, which would load the
+    skill twice. Idempotent: an existing entry — the skills CLI's own symlink
+    or a real directory — is left untouched; only a dangling symlink is
+    replaced. Symlinks are relative, matching the skills CLI's own convention.
 
     Returns per-agent outcomes:
-    ``{agent: "linked" | "already_installed" | "no_home" | "failed"}``.
+    ``{agent: "linked" | "already_installed" | "conflict" | "no_home" | "failed"}``.
     """
+    from services.cowork_agent import skill_inventory   # imports the adapters; the boot installer doesn't need them
+
     source = GLOBAL_SKILLS_DIR / skill_name
     outcomes: dict[str, str] = {}
     if not (source / "SKILL.md").is_file():
         print(f"⚠️ global skill source missing or invalid: {source}")
         return outcomes
 
+    runtimes = {r.id: r for r in skill_inventory.runtimes()}
     for manifest in all_agents():
         label = manifest.name
-        if not manifest.home_dir.is_dir():
+        runtime = runtimes.get(label)
+        if runtime is None or not manifest.home_dir.is_dir():
             outcomes[label] = "no_home"
             continue
-        target = manifest.home_dir / "skills" / skill_name
+        folders = [root for root, level in runtime.roots(None) if level == "user"]
+        target = (folders[0] if folders else manifest.home_dir / "skills") / skill_name
         try:
-            if target.is_symlink() and not target.exists():
-                target.unlink()  # dangling link — the canonical copy moved; relink
-            if target.exists():
+            if any(_same_folder(folder, GLOBAL_SKILLS_DIR) for folder in folders):
                 outcomes[label] = "already_installed"
                 continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.symlink_to(os.path.relpath(source, target.parent), target_is_directory=True)
-            print(f"✅ {label} skill linked: {target} → {source}")
-            outcomes[label] = "linked"
+            outcomes[label] = _link(source, target)
+            if outcomes[label] == "linked":
+                print(f"✅ {label} skill linked: {target} → {source}")
         except OSError as exc:
             print(f"⚠️ {label} skill link failed ({target}): {exc}")
             outcomes[label] = "failed"
     return outcomes
+
+
+def _same_folder(a: Path, b: Path) -> bool:
+    return os.path.realpath(a) == os.path.realpath(b)
+
+
+def inside(path: Path, root: Path) -> bool:
+    """``path``, every link resolved, is ``root`` or below it."""
+    real, top = os.path.realpath(path), os.path.realpath(root)
+    return real == top or real.startswith(top + os.sep)
 
 
 # ── Project installs and copies ───────────────────────────────────────────
@@ -141,7 +155,7 @@ def link_global_skill(skill_name: str) -> dict[str, str]:
 PROJECT_SKILLS_REL = Path(".agents") / "skills"
 #: Bounds on one skill copied in: files, bytes.
 MAX_SKILL_FILES = 2000
-MAX_SKILL_BYTES = 5 * 1024 * 1024
+MAX_SKILL_BYTES = 25 * 1024 * 1024      # fonts and images make real skills a few MB
 
 
 def canonical_dir(project: Path | None) -> Path:
@@ -151,13 +165,13 @@ def canonical_dir(project: Path | None) -> Path:
 
 def _link(source: Path, target: Path) -> str:
     """Link ``target`` to ``source`` (relative); an existing entry is left
-    alone, a dangling link replaced."""
-    if os.path.realpath(target) == os.path.realpath(source) and target.exists():
-        return "already_installed"
+    alone (``already_installed`` when it is this skill, ``conflict`` when it
+    is another skill of the same name, which that runtime keeps loading), a
+    dangling link replaced."""
     if target.is_symlink() and not target.exists():
         target.unlink()
     if target.exists():
-        return "already_installed"
+        return "already_installed" if _same_folder(target, source) else "conflict"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.symlink_to(os.path.relpath(source, target.parent), target_is_directory=True)
     return "linked"
@@ -167,9 +181,13 @@ def link_project_skill(project: Path, skill_name: str) -> dict[str, str]:
     """Link ``<project>/.agents/skills/<name>`` into each installed runtime's
     project skills folder, as ``link_global_skill`` does for the machine.
 
-    ``{runtime: "linked" | "already_installed" | "not_linked" | "failed"}``:
-    ``already_installed`` also for a runtime that reads the copy's own folder;
-    ``not_linked`` for one whose project folder XO doesn't know.
+    ``{runtime: "linked" | "already_installed" | "conflict" | "not_linked" | "failed"}``:
+    ``already_installed`` for a runtime that already sees the skill in one of
+    its project folders (the copy's own, or a link made for another runtime,
+    such as one that also reads ``.claude/skills``), so no runtime loads it
+    twice; ``conflict`` when its folder holds another skill of that name;
+    ``not_linked`` for one whose project folders XO doesn't know, or whose
+    folder links outside the project (never written through).
     """
     from services.cowork_agent import skill_inventory   # imports the adapters; the boot installer doesn't need them
 
@@ -178,6 +196,13 @@ def link_project_skill(project: Path, skill_name: str) -> dict[str, str]:
     for runtime in skill_inventory.runtimes():
         folders = [root for root, level in runtime.roots(project) if level == "project"] if runtime.project_skills else []
         if not folders:
+            outcomes[runtime.id] = "not_linked"
+            continue
+        if any((folder / skill_name).exists() and _same_folder(folder / skill_name, source) for folder in folders):
+            outcomes[runtime.id] = "already_installed"
+            continue
+        if not inside(folders[0], project):
+            print(f"⚠️ {runtime.id} project skills folder {folders[0]} links outside the project; not linked")
             outcomes[runtime.id] = "not_linked"
             continue
         target = folders[0] / skill_name
@@ -190,11 +215,12 @@ def link_project_skill(project: Path, skill_name: str) -> dict[str, str]:
 
 
 class SkillCopyRefused(ValueError):
-    """A skill folder XO won't copy in; ``code`` says why."""
+    """A skill folder XO won't copy in; ``code`` says why, ``files`` and
+    ``size`` what it holds."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, files: int = 0, size: int = 0) -> None:
         super().__init__(message)
-        self.code = code
+        self.code, self.files, self.size = code, files, size
 
 
 def check_copyable(folder: Path) -> tuple[int, int]:
@@ -202,23 +228,25 @@ def check_copyable(folder: Path) -> tuple[int, int]:
     leading outside it, or past the bounds."""
     root = os.path.realpath(folder)
     files = size = 0
+    escape = None
     for current, dirs, names in os.walk(folder):
         dirs[:] = [d for d in dirs if d != ".git"]
         for name in dirs + names:
             path = os.path.join(current, name)
             if os.path.islink(path):
                 real = os.path.realpath(path)
-                if real != root and not real.startswith(root + os.sep):
-                    raise SkillCopyRefused("unsafe_link", f"{os.path.relpath(path, folder)} links outside the "
-                                                          "skill's folder.")
+                if escape is None and real != root and not real.startswith(root + os.sep):
+                    escape = os.path.relpath(path, folder)
         for name in names:
             path = os.path.join(current, name)
             if not os.path.islink(path):
                 files += 1
                 size += os.lstat(path).st_size
-        if files > MAX_SKILL_FILES or size > MAX_SKILL_BYTES:
-            raise SkillCopyRefused("too_large", f"A skill may hold at most {MAX_SKILL_FILES} files and "
-                                                f"{MAX_SKILL_BYTES // (1024 * 1024)} MB.")
+    if escape is not None:
+        raise SkillCopyRefused("unsafe_link", f"{escape} links outside the skill's folder.", files, size)
+    if files > MAX_SKILL_FILES or size > MAX_SKILL_BYTES:
+        raise SkillCopyRefused("skill_too_large", f"A skill may hold at most {MAX_SKILL_FILES} files and "
+                                            f"{MAX_SKILL_BYTES // (1024 * 1024)} MB.", files, size)
     return files, size
 
 

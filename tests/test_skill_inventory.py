@@ -190,10 +190,37 @@ class LinkTests(_Sandbox):
         row = next(r for r in self.listing()["skills"] if r["name"] == "tool")
         self.assertEqual(row["seen_by"], [{"runtime": "one", "path": ".one-skills/tool/SKILL.md"}])
 
+    def test_another_skill_of_the_same_name_is_a_conflict(self) -> None:
+        write_skill(self.project / ".agents" / "skills", "tool")
+        write_skill(self.project / ".one-skills", "tool")
+        self.assertEqual(skill_installer.link_project_skill(self.project, "tool")["one"], "conflict")
+
     def test_a_runtime_reading_the_copy_itself_needs_no_link(self) -> None:
         self.runtimes[0] = Runtime("one", "One", True, lambda p: [(p / ".agents" / "skills", "project")])
         write_skill(self.project / ".agents" / "skills", "tool")
         self.assertEqual(skill_installer.link_project_skill(self.project, "tool")["one"], "already_installed")
+
+    def test_a_runtime_that_already_sees_the_link_made_for_another_gets_none(self) -> None:
+        self.runtimes[1] = Runtime("two", "Two", True, lambda p: [(p / ".two-skills", "project"),
+                                                                  (p / ".one-skills", "project")])
+        write_skill(self.project / ".agents" / "skills", "tool")
+        self.assertEqual(skill_installer.link_project_skill(self.project, "tool"),
+                         {"one": "linked", "two": "already_installed"})
+        self.assertFalse((self.project / ".two-skills").exists())
+
+    def test_a_global_skill_is_linked_only_where_the_runtime_does_not_read_the_shared_folder(self) -> None:
+        shared = self.home / ".agents" / "skills"
+        write_skill(shared, "tool")
+        self.one.mkdir()
+        self.two.mkdir()
+        self.runtimes.append(Runtime("three", "Three", True, lambda _p: [(shared, "user")]))
+        (self.home / ".three").mkdir()
+        manifests = [SimpleNamespace(name=n, home_dir=self.home / f".{n}") for n in ("one", "two", "three", "four")]
+        with patch.object(skill_installer, "GLOBAL_SKILLS_DIR", shared), \
+             patch.object(skill_installer, "all_agents", return_value=manifests):
+            outcomes = skill_installer.link_global_skill("tool")
+        self.assertEqual(outcomes, {"one": "linked", "two": "linked", "three": "already_installed", "four": "no_home"})
+        self.assertEqual(os.readlink(self.one / "skills" / "tool"), "../../.agents/skills/tool")
 
     def test_copy_refuses_a_link_out_of_the_skill_and_replaces_only_when_asked(self) -> None:
         source = write_skill(self.home / "src", "tool")

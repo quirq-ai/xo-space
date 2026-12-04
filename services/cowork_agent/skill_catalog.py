@@ -114,7 +114,9 @@ async def install(name: str, agent: str | None = None, project: Path | None = No
     A failing or timed-out command is not an exception — it is reported in the
     returned result (top-level ``ok`` is True only if every step succeeded).
     Placeholders resolve from ``agent``, else the active agent. With
-    ``project``, the commands run in that folder for a project install
+    ``project``, the commands run in that folder for a project install (so a
+    tool such as ``npx`` there resolves the project's own ``node_modules`` and
+    ``.npmrc``: a project install trusts the project, as opening it does)
     (``ScopeUnsupportedError`` when the entry doesn't offer one). After every
     step succeeds, each of the entry's ``skills`` is linked into every
     installed runtime; ``links`` says how each runtime came out.
@@ -178,7 +180,7 @@ async def install(name: str, agent: str | None = None, project: Path | None = No
 
 
 #: When one runtime's links differ between an entry's skills, the one shown is the worst.
-_LINK_ORDER = ("failed", "not_linked", "no_home", "linked", "already_installed")
+_LINK_ORDER = ("failed", "conflict", "not_linked", "no_home", "linked", "already_installed")
 
 
 def _link_all(skills: list[str], project: Path | None) -> dict[str, str]:

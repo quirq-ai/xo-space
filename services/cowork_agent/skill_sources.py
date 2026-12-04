@@ -23,6 +23,7 @@ import os
 import re
 import secrets as token_source
 import shutil
+import stat
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,6 +38,8 @@ from services.storage.layout import skills_dir
 
 PREVIEW_TTL_S = 15 * 60
 MAX_REPO_BYTES = 50 * 1024 * 1024
+#: A preview's clone may take this long in all (git's own idle limit stops a stalled one sooner).
+CLONE_TOTAL_S = 300.0
 MAX_DEPTH = 3
 MAX_SKILLS = 200
 SCRIPT_SUFFIXES = (".sh", ".bash", ".py", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".ps1")
@@ -48,6 +51,8 @@ _SHORT = re.compile(rf"^({_OWNER})/({_NAME})$")
 _URL = re.compile(rf"^https://github\.com/({_OWNER})/({_NAME}?)(?:\.git)?(?:/tree/([^?#]+?))?/?$")
 _REF = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
 
+#: One preview or install at a time: clones can't pile up on the disk, and
+#: the sweep never removes a preview an install is copying from.
 _lock = asyncio.Lock()
 
 
@@ -102,8 +107,7 @@ def _sweep(now: float) -> None:
 
 def _tree_bytes(root: Path) -> int:
     total = 0
-    for current, dirs, names in os.walk(root):
-        dirs[:] = [d for d in dirs if d != ".git"]
+    for current, _dirs, names in os.walk(root):
         for name in names:
             try:
                 total += os.lstat(os.path.join(current, name)).st_size
@@ -112,22 +116,33 @@ def _tree_bytes(root: Path) -> int:
     return total
 
 
+def _plain_file(path: str) -> bool:
+    """A regular file, not a link (to a server file, or a FIFO that would block the read)."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
 def find_skills(base: Path) -> list[Path]:
-    """Folders holding a ``SKILL.md``, up to ``MAX_DEPTH`` folders below ``base``
-    (``base`` itself included), never inside ``.git`` or through a link."""
+    """Folders holding a ``SKILL.md`` that is a plain file, up to
+    ``MAX_DEPTH`` folders below ``base`` (``base`` itself included), never
+    inside ``.git`` or through a link."""
     found = []
     for current, dirs, names in os.walk(base):
         depth = len(Path(current).relative_to(base).parts)
         dirs[:] = sorted(d for d in dirs if d != ".git" and not os.path.islink(os.path.join(current, d)))
         if depth >= MAX_DEPTH:
             dirs[:] = []
-        if skill_inventory.SKILL_FILE in names and len(found) < MAX_SKILLS:
+        if (skill_inventory.SKILL_FILE in names and len(found) < MAX_SKILLS
+                and _plain_file(os.path.join(current, skill_inventory.SKILL_FILE))):
             found.append(Path(current))
     return found
 
 
 def _has_scripts(folder: Path) -> bool:
-    for current, _dirs, names in os.walk(folder):
+    for current, dirs, names in os.walk(folder):
+        dirs[:] = [d for d in dirs if d != ".git"]
         for name in names:
             path = os.path.join(current, name)
             if name.endswith(SCRIPT_SUFFIXES) or (not os.path.islink(path) and os.access(path, os.X_OK)):
@@ -145,10 +160,11 @@ def _describe(clone: Path, base: Path) -> tuple[list[dict[str, Any]], dict[str, 
         try:
             files, size = skill_installer.check_copyable(folder)
         except skill_installer.SkillCopyRefused as exc:
+            files, size = exc.files, exc.size
             problems.append(skill_inventory.problem(exc.code, str(exc)))
         if not skill_inventory.NAME_RE.match(install_name):
             problems.append(skill_inventory.problem("bad_name", f"{install_name!r} can't be a skill folder's name."))
-        if install_name in where:
+        elif install_name in where:
             problems.append(skill_inventory.problem("duplicate_name", f"Another folder in this repository is also "
                                                                       f"named {install_name!r}; only the first "
                                                                       "can be installed."))
@@ -161,6 +177,33 @@ def _describe(clone: Path, base: Path) -> tuple[list[dict[str, Any]], dict[str, 
 
 async def preview(repo: str, ref: str | None = None) -> dict[str, Any]:
     slug, ref, folder = parse_repo(repo, ref)
+    async with _lock:
+        return await _preview(slug, ref, folder)
+
+
+async def _clone(argv: list[str], home: Path, environment: dict[str, str]) -> git_clone.GitCloneResult:
+    """Run the shallow clone; stop it once git has received more than the
+    repo limit, or after ``CLONE_TOTAL_S`` in all."""
+    over = False
+
+    def watch(progress: git_clone.CloneProgress) -> None:
+        nonlocal over
+        if progress.received_bytes > MAX_REPO_BYTES and not over:
+            over = True
+            task.cancel()
+
+    task = asyncio.ensure_future(git_clone.run_git_clone(argv, cwd=home, env=environment, on_progress=watch))
+    try:
+        return await asyncio.wait_for(task, CLONE_TOTAL_S)
+    except asyncio.TimeoutError:
+        raise _refused("timed_out", git_clone.FAILURES["timed_out"][1], git_clone.FAILURES["timed_out"][0])
+    except asyncio.CancelledError:
+        if not over:
+            raise
+        raise _refused("too_large", f"The repository is over {MAX_REPO_BYTES // (1024 * 1024)} MB.", 413)
+
+
+async def _preview(slug: str, ref: str | None, folder: str | None) -> dict[str, Any]:
     url = f"https://github.com/{slug}.git"
     now = time.time()
     preview_id = token_source.token_hex(8)
@@ -174,7 +217,7 @@ async def preview(repo: str, ref: str | None = None) -> dict[str, Any]:
         environment["GIT_LFS_SKIP_SMUDGE"] = "1"
         argv = ["git", *configs, "clone", "--progress", "--depth", "1", "--no-recurse-submodules",
                 *(["--branch", ref] if ref else []), "--", url, str(clone)]
-        result = await git_clone.run_git_clone(argv, cwd=home, env=environment)
+        result = await _clone(argv, home, environment)
         if not result.ok:
             code, message = git_clone.classify_failure(result, credential_sent=bool(secrets), ssh=False)
             raise _refused(code, message, git_clone.FAILURES[code][0])
@@ -185,7 +228,7 @@ async def preview(repo: str, ref: str | None = None) -> dict[str, Any]:
             raise _refused("clone_failed", git_clone.FAILURES["clone_failed"][1], 502)
         commit = head.output.strip()
         base = clone / folder if folder else clone
-        if not base.is_dir() or base.is_symlink():
+        if not base.is_dir() or not skill_installer.inside(base, clone):
             raise _refused("no_skills", "That folder isn't in the repository.")
         skills, where = await asyncio.to_thread(_describe, clone, base)
         if not skills:
@@ -220,16 +263,29 @@ def _install(preview_id: str, names: list[str], project: Path | None, replace: b
     if not names or unknown:
         raise _refused("unknown_skill", f"Not in this preview: {', '.join(unknown) or 'no skill chosen'}.")
     destination = skill_installer.canonical_dir(project)
+    if project is not None and not skill_installer.inside(destination, project):
+        raise _refused("unsafe_destination", f"{skill_installer.PROJECT_SKILLS_REL} in this project links outside "
+                                             "it; XO won't install there.")
     taken = [n for n in names if (destination / n).exists() or (destination / n).is_symlink()]
     if taken and not replace:
         raise _refused("skill_exists", f"Already installed here: {', '.join(taken)}. Replace to overwrite.", 409)
+    names = list(dict.fromkeys(names))
+    for name in names:      # every chosen skill is checked before any is copied: never half an install
+        if not skill_installer.inside(clone / meta["skills"][name], clone):
+            raise _refused("unsafe_link", f"{name}: its folder links outside the repository.")
+        try:
+            skill_installer.check_copyable(clone / meta["skills"][name])
+        except skill_installer.SkillCopyRefused as exc:
+            raise _refused(exc.code, f"{name}: {exc}")
     installed = []
-    for name in dict.fromkeys(names):
+    for name in names:
         target = destination / name
         try:
             skill_installer.copy_skill(clone / meta["skills"][name], target, replace=replace)
-        except skill_installer.SkillCopyRefused as exc:
-            raise _refused(exc.code, f"{name}: {exc}")
+        except OSError as exc:      # disk full, or a folder made meanwhile: say what did land
+            done = ", ".join(i["name"] for i in installed) or "none"
+            raise _refused("install_failed", f"{name} could not be copied in ({exc.strerror or exc}). Installed "
+                                             f"before it: {done}. The preview is kept, so you can try again.", 500)
         _record(target, meta["repo"], meta["commit"])
         links = (skill_installer.link_project_skill(project, name) if project is not None
                  else skill_installer.link_global_skill(name))

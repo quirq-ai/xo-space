@@ -116,6 +116,90 @@ class PreviewTests(_Sandbox):
         self.assertEqual([p["code"] for p in skill["problems"]], ["unsafe_link"])
 
 
+class InstallRefusalTests(_Sandbox):
+    def test_a_skill_past_the_bounds_or_with_a_bad_name_is_flagged_and_never_installed(self) -> None:
+        def build(clone: Path) -> None:
+            write_skill(clone / "skills", "alpha")
+            big = write_skill(clone / "skills", "big")
+            (big / "font.ttf").write_bytes(b"x" * 2048)
+            write_skill(clone / "skills", "bad name")
+        with patch.object(skill_installer, "MAX_SKILL_BYTES", 1024):
+            preview = self.preview(build)
+            by_name = {s["name"]: s for s in preview["skills"]}
+            self.assertEqual([p["code"] for p in by_name["big"]["problems"]], ["skill_too_large"])
+            self.assertGreater(by_name["big"]["bytes"], 1024)
+            self.assertEqual([p["code"] for p in by_name["bad name"]["problems"]], ["bad_name"])
+            for names, code in ((["alpha", "big"], "skill_too_large"), (["bad name"], "unknown_skill")):
+                with self.subTest(names=names), self.assertRaises(ServiceError) as refused:
+                    asyncio.run(skill_sources.install(preview["preview_id"], names, None))
+                self.assertEqual(refused.exception.code, code)
+        self.assertFalse((self.home / ".agents" / "skills" / "alpha").exists())    # never half an install
+
+
+class EscapeTests(_Sandbox):
+    def test_a_folder_through_a_link_or_a_linked_skill_file_is_never_read(self) -> None:
+        outside = write_skill(self.home / "private", "secret")
+
+        def build(clone: Path) -> None:
+            clone.mkdir(parents=True)
+            (clone / "a").symlink_to(self.home / "private")
+            linked = clone / "skills" / "linked"
+            linked.mkdir(parents=True)
+            (linked / "SKILL.md").symlink_to(outside / "SKILL.md")
+            write_skill(clone / "skills", "real")
+        with self.assertRaises(ServiceError) as through:
+            self.preview(build, repo="https://github.com/owner/repo/tree/main/a")
+        self.assertEqual(through.exception.code, "no_skills")
+        self.assertEqual([s["name"] for s in self.preview(build)["skills"]], ["real"])
+
+    def test_an_install_never_writes_through_a_project_folder_that_links_out(self) -> None:
+        elsewhere = self.home / "elsewhere"
+        elsewhere.mkdir()
+        (self.project / ".agents").mkdir()
+        (self.project / ".agents" / "skills").symlink_to(elsewhere)
+        preview = self.preview(two_skills)
+        with self.assertRaises(ServiceError) as refused:
+            asyncio.run(skill_sources.install(preview["preview_id"], ["alpha"], self.project))
+        self.assertEqual(refused.exception.code, "unsafe_destination")
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_a_runtime_folder_linking_out_of_the_project_is_not_linked(self) -> None:
+        elsewhere = self.home / "elsewhere"
+        elsewhere.mkdir()
+        (self.project / ".one").symlink_to(elsewhere)
+        preview = self.preview(two_skills)
+        out = asyncio.run(skill_sources.install(preview["preview_id"], ["alpha"], self.project))
+        self.assertEqual(out["installed"][0]["links"], {"one": "not_linked"})
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_a_failed_copy_says_what_landed_and_keeps_the_preview(self) -> None:
+        preview = self.preview(two_skills)
+        real = skill_installer.copy_skill
+        calls = []
+
+        def copy(source, target, *, replace):
+            calls.append(target.name)
+            if len(calls) == 2:
+                raise OSError(28, "No space left on device")
+            real(source, target, replace=replace)
+        with patch.object(skill_installer, "copy_skill", side_effect=copy), self.assertRaises(ServiceError) as failed:
+            asyncio.run(skill_sources.install(preview["preview_id"], ["alpha", "beta"], None))
+        self.assertEqual((failed.exception.code, failed.exception.status), ("install_failed", 500))
+        self.assertIn("Installed before it: alpha", failed.exception.message)
+        self.assertTrue((skill_sources.previews_dir() / preview["preview_id"]).is_dir())
+
+    def test_a_clone_receiving_more_than_the_limit_is_stopped(self) -> None:
+        async def run_git_clone(argv, *, cwd, env, on_progress=None, **_kw):
+            on_progress(git_clone.CloneProgress(received_bytes=skill_sources.MAX_REPO_BYTES + 1))
+            await asyncio.sleep(30)
+        with patch.multiple(skill_sources.git_clone, run_git_clone=run_git_clone,
+                            clone_options=AsyncMock(return_value=([], {}, []))), \
+             self.assertRaises(ServiceError) as big:
+            asyncio.run(skill_sources.preview("owner/repo"))
+        self.assertEqual((big.exception.code, big.exception.status), ("too_large", 413))
+        self.assertEqual(list(skill_sources.previews_dir().iterdir()), [])
+
+
 class InstallTests(_Sandbox):
     def install(self, preview_id: str, names: list[str], project: Path | None = None, replace: bool = False) -> dict:
         return asyncio.run(skill_sources.install(preview_id, names, project, replace))
