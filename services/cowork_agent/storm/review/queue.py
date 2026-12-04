@@ -273,12 +273,13 @@ class ReviewQueue:
 
     def _permission(self, w: link.Writes, ask: link.Ask) -> ItemSpec:
         req, verdict, call = ask.request, ask.verdict, ask.call
+        tier = verdict.tier if verdict is not None else None
         role = w.execute("SELECT role FROM sessions WHERE id = ?", (ask.session_id,)).fetchone()
         chat = w.execute("SELECT project_pid, project_name FROM chats WHERE id = ?", (ask.chat_id,)).fetchone() \
             if ask.chat_id else None
         revoked = frozenset(r[0] for r in w.execute("SELECT id FROM default_rule_revocations").fetchall())
         options = permission_options(
-            kind=req.kind, tier=verdict.tier, assessment=verdict.assessment, revoked=revoked,
+            kind=req.kind, tier=tier, assessment=verdict.assessment if verdict is not None else None, revoked=revoked,
             coordinator=bool(role) and role[0].endswith("coordinator"), thread_ts=ask.thread_ts,
             project_pid=chat[0] if chat else None, project_name=(chat[1] or chat[0]) if chat else None)
         run = _run(ask)
@@ -287,7 +288,7 @@ class ReviewQueue:
                   "input": dict(req.input), "input_sha256": call.input_sha256, "run": run,
                   **({"plan": req.plan} if req.plan is not None else {})}
         return ItemSpec(kind="permission", title=_permission_title(req, run), origin="cli",
-                        risk=verdict.tier, risk_reasons=verdict.reasons, blocking=True, why=_why(req),
+                        risk=tier, risk_reasons=verdict.reasons if verdict is not None else (), blocking=True, why=_why(req),
                         detail=detail, options=options,
                         native={"request_id": req.request_id, "scopes": list(req.scopes),
                                 "call": _kept_call(call)}, **_where(ask))
