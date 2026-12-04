@@ -32,6 +32,18 @@ class TotalsTests(unittest.TestCase):
         self.store = Store(self.path)
         self.addCleanup(self.store.db.close)
 
+    def test_totals_query_on_the_thread_that_uses_them(self):
+        import threading
+        from services.telemetry.query import Totals
+        from services.telemetry.runtimes import Runtime
+        totals = Totals(self.store, [Runtime("test", None, "lines", "Test", "test", "unavailable")])
+        seen = []
+        other = threading.Thread(target=lambda: seen.append((totals.db, self.store.reader())))
+        other.start()
+        other.join()
+        self.assertIs(seen[0][0], seen[0][1])  # a sync dependency and its endpoint run on different threads
+        self.assertIsNot(seen[0][0], totals.db)
+
     def write(self, records, file=1, forget=False):
         s = self.store
         s.db.execute("begin immediate")
