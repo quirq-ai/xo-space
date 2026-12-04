@@ -158,9 +158,7 @@ class Seen:
 class Pool:
     """A pool as it stands: its state, until when (None: not held, or not
     known), why, and the windows it stands on. ``subject`` is the paid
-    question this window would ask (under ``ask``, not yet answered);
-    ``unknown`` says an unknown fact would hold it, whether or not it may
-    still wait for one fresh read."""
+    question this window would ask (under ``ask``, not yet answered)."""
 
     id: str
     state: PoolState = "open"
@@ -168,7 +166,6 @@ class Pool:
     reason: str | None = None
     windows: Mapping[str, Seen] = field(default_factory=dict)
     subject: str | None = None
-    unknown: bool = False
     #: Under ``ask``: the question this hold stands on (``subject`` is set
     #: only until it is asked); ``cause``: what the hold is about (the
     #: reason it would have under ``never``).
@@ -243,12 +240,11 @@ def _ends(resets_at: str | None, stale_after: float | None) -> float | None:
 
 
 def standing(pool_id: str, windows: Mapping[str, Seen], paid: Paid, *, mode: str, answers: Mapping[str, str],
-             readable: bool, overloaded: bool = False, now_s: float) -> Pool:
+             overloaded: bool = False, now_s: float) -> Pool:
     """The pool from its ``windows`` (``windows_now``), the account's
     ``paid`` facts, the founder's paid ``mode`` (``MODES``) and their
     ``answers`` (a paid question's subject: ``open``, ``continue`` or
-    ``wait``). ``readable``: a model-free read of the account can come, so an
-    account storm knows nothing of yet waits for it."""
+    ``wait``)."""
     possible, in_use = paid.possible.at(now_s).value, paid.in_use.at(now_s).value
     crossing = _crossing(windows.values())
     can_go_paid = possible is True or in_use is True
@@ -258,19 +254,19 @@ def standing(pool_id: str, windows: Mapping[str, Seen], paid: Paid, *, mode: str
 
     continued = False
     if mode != "always" and (possible is not False or in_use is True):
-        cause = _paid_cause(windows, possible, in_use, crossing, readable)
+        cause = _paid_cause(possible, in_use, crossing)
         if cause is not None:
             if mode != "ask":
                 return pool("paid", cause, _last_reset(crossing) if crossing else None,
-                            unknown=cause == PAID_UNKNOWN, cause=cause)
+                            cause=cause)
             question, until = _question(pool_id, crossing, answers, now_s)
             said = answers.get(question)
             continued = said == "continue"
             if not continued:
                 if said in (None, "open"):
                     return pool("paid", PAID_ASKED, until, subject=question if said is None else None,
-                                question=question, unknown=cause == PAID_UNKNOWN, cause=cause)
-                return pool("paid", cause, until, unknown=cause == PAID_UNKNOWN, question=question, cause=cause)
+                                question=question, cause=cause)
+                return pool("paid", cause, until, question=question, cause=cause)
     # A founder's Continue lets the account go on as under always, for that window.
     stops = (possible is False and in_use is not True) if mode == "always" or continued else not can_go_paid
     limited = [w for w in windows.values()
@@ -288,8 +284,7 @@ def _crossing(windows: Iterable[Seen]) -> list[Seen]:
     return [w for w in windows if (w.utilization or 0.0) >= PAID_THRESHOLD]
 
 
-def _paid_cause(windows: Mapping[str, Seen], possible: bool | None, in_use: bool | None, crossing: list[Seen],
-                readable: bool) -> str | None:
+def _paid_cause(possible: bool | None, in_use: bool | None, crossing: list[Seen]) -> str | None:
     """Hold on paid usage, or at 100 % with paid usage possible or unknown."""
     if in_use is True:
         return PAID_IN_USE

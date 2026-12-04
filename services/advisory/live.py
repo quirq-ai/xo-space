@@ -16,9 +16,6 @@ class LiveUsage:
         """Published account limits with their original timestamps and expiry."""
         return self._advisory.snapshot().account(agent, account)
 
-    def request_account_read(self, agent: str) -> None:
-        self._advisory.request_read(agent)
-
     def on_change(self, listener: Listener) -> Callable[[], None]:
         """Subscribe to published snapshots and their changed account IDs."""
         return self._advisory.on_change(listener)

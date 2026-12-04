@@ -10,7 +10,6 @@ and Claude's recorded events (``claude_rate_limit_events.json``)."""
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 import unittest
 import uuid
@@ -26,7 +25,6 @@ from routers.cowork_agent.storm import intent as intent_routes
 from services.advisory import Fact, Paid
 from services.advisory.advisory import Advisory
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters.claude_code.runtime import ClaudeRuntime
 from services.cowork_agent.adapters.codex.runtime import account as codex_account
 from services.cowork_agent.storm.control import founder
 from services.cowork_agent.storm.engine import admission
@@ -110,10 +108,9 @@ class GateTests(unittest.TestCase):
 
     NOW = 1_794_470_400.0
 
-    def standing(self, windows: dict, account_paid, *, mode: str = "never", answers=None, readable: bool = True,
-                 **kw) -> admission.Pool:
+    def standing(self, windows: dict, account_paid, *, mode: str = "never", answers=None) -> admission.Pool:
         return admission.standing("agent_a:acct-1", windows, account_paid, mode=mode, answers=answers or {},
-                                  readable=readable, now_s=self.NOW, **kw)
+                                  now_s=self.NOW)
 
     def test_an_account_that_can_go_paid_is_held_at_the_threshold_on_its_share_used(self) -> None:
         held = self.standing({"weekly": seen(admission.PAID_THRESHOLD)}, paid(True))
@@ -136,10 +133,8 @@ class GateTests(unittest.TestCase):
             unknown = self.standing({}, paid(possible))
             self.assertEqual((unknown.state, unknown.halts), ("open", False))
         self.assertEqual(self.standing({"weekly": seen(0.97)}, paid(None)).state, "warn")
-        for readable in (True, False):
-            at_top = self.standing({"weekly": seen(1.0)}, paid(None), readable=readable)
-            self.assertEqual((at_top.state, at_top.reason, at_top.unknown, at_top.halts),
-                             ("paid", admission.PAID_UNKNOWN, True, True))
+        at_top = self.standing({"weekly": seen(1.0)}, paid(None))
+        self.assertEqual((at_top.state, at_top.reason, at_top.halts), ("paid", admission.PAID_UNKNOWN, True))
 
     def test_each_mode_in_every_state(self) -> None:
         """The owner’s 2026-12-04 paid usage policy."""
@@ -191,7 +186,7 @@ class GateTests(unittest.TestCase):
                          (admission.PAID_ASKED, subject, end, admission.PAID_IN_USE))
         self.assertEqual(self.standing({}, key, mode="ask", answers={subject: "continue"}).state, "open")
         later = admission.standing("agent_a:acct-1", {}, key, mode="ask", answers={subject: "continue"},
-                                   readable=True, now_s=self.NOW + admission.ALLOWANCE_S + 120)
+                                   now_s=self.NOW + admission.ALLOWANCE_S + 120)
         self.assertEqual(later.reason, admission.PAID_ASKED)          # the allowance ended: asked again
         self.assertNotEqual(later.subject, subject)
 
@@ -358,30 +353,19 @@ def login(kit: Kit) -> None:
     (kit.home / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": "uuid-a"}}))
 
 
-class NoUsageRead(ClaudeRuntime):
-    """Claude's runtime as one that offers no model-free read."""
-
-    def features(self) -> c.FeatureList:
-        found = super().features()
-        return dataclasses.replace(found, features={k: v for k, v in found.features.items() if k != "usage_read"})
-
-
 TWO_TURNS = [*claude.initialize(), claude.user_message(), claude.init(SID), *claude.text_turn(SID, "ok"),
              claude.idle(SID), claude.user_message(), *claude.text_turn(SID, "ok", message_id="m2"), claude.idle(SID)]
 
 
 class UnknownCase(EngineCase):
-    """An engine whose claude has an account of its own, the advisory's reads
-    of it answered by the test (``reads`` holds each one asked for)."""
+    """An engine with an account whose usage read is supplied by the test."""
 
-    async def boot(self, runtime=None):
+    async def boot(self):
         login(self.kit)
         self.kit.scenario(TWO_TURNS)
-        engine = await (self.kit.boot_with(runtime) if runtime is not None else self.kit.boot())
+        engine = await self.kit.boot()
         self.key = (AGENT, await engine._read_account(AGENT))
         self.assertIsNotNone(self.key[1])
-        self.reads: list[str] = []
-        engine.advisory.request_read = self.reads.append
         return engine
 
     def read(self, engine, *windows: c.UsageWindow, paid: c.PaidUsage | None = None) -> None:
@@ -394,21 +378,6 @@ class UnknownCase(EngineCase):
     def weekly(self, used: float | None) -> c.UsageWindow:
         return c.UsageWindow(name="weekly", status=None, utilization=used,
                              resets_at=iso(on_minute(self.kit.clock.time()) + HOUR))
-
-
-class UnknownTests(UnknownCase):
-    def unknown(self, engine) -> None:
-        """It can go paid, and its share used isn't known (a report with no number)."""
-        engine.advisory.record_usage(*self.key, report(None, resets_at=on_minute(self.kit.clock.time()) + HOUR))
-
-    async def test_a_runtime_that_cant_read_runs_until_its_turns_tell(self) -> None:
-        engine = await self.boot(NoUsageRead(claude_home=self.kit.home / ".claude"))
-        for facts in ((), (self.unknown,)):          # nothing seen yet; then a share used not known
-            for push in facts:
-                push(engine)
-            pool = engine.pool(*self.key)
-            self.assertEqual((pool.state, pool.unknown), ("open", False))
-        self.assertEqual(self.reads, [])
 
 
 class BootTests(UnknownCase):

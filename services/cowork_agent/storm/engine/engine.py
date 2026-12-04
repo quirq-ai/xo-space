@@ -71,7 +71,6 @@ from dataclasses import dataclass, replace
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 
 from services import advisory as space_advisory
-from services.advisory.runtimes import FEATURE as USAGE_READ
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.storm import composio, redact
 from services.cowork_agent.storm.control import marker, sweep
@@ -275,8 +274,6 @@ class Engine:
         #: lower bound that stands once the advisory's fact has aged out.
         self._last: dict[str, dict[str, admission.Seen]] = {}
         self._overloaded: set[str] = set()                   # pools whose service was overloaded (warn)
-        #: Pools an unknown fact would hold → when that began (one fresh read's wait).
-        self._unknown: dict[str, float] = {}
         #: The founder's answers to paid questions, by subject (``paid:<pool>:<reset>``):
         #: ``open``, ``continue`` or ``wait``; loaded at start, then kept as they commit.
         self._answers: dict[str, str] = {}
@@ -1933,15 +1930,14 @@ class Engine:
         mode = intents.paid_mode(pid, self._intents, now_s)
         return admission.standing(pid, windows, facts.paid if facts is not None else space_advisory.Paid(),
                                   mode=mode.value if mode is not None else intents.PAID_DEFAULT,
-                                  answers=self._answers, readable=self._reads(agent, account),
+                                  answers=self._answers,
                                   overloaded=pid in self._overloaded, now_s=now_s)
 
     async def _refresh_pool(self, pid: str) -> Pool:
         """Recompute the pool and act on what changed: its row and ``pool``
         event (its state, reset or reason), the founder's question for this
-        window under ``ask`` (asked once: its subject), a fresh read when an
-        unknown fact would hold it, and a look again when its hold may end
-        by itself."""
+        window under ``ask`` (asked once: its subject), and a look again when
+        its hold may end by itself."""
         async with self._pool_lock(pid):
             pool = self._compute(pid)
             before = self._pools.get(pid, Pool(pid))
@@ -1973,21 +1969,10 @@ class Engine:
                 if asked:
                     self._answers[ask.subject] = "open"
             self._pools[pid] = pool
-            self._track_unknown(pid, pool)
             self._look_again(pid, pool)
         if changed:
             self.kick()             # what it admits changed, or why its sessions wait did
         return pool
-
-    def _track_unknown(self, pid: str, pool: Pool) -> None:
-        """An unknown fact that would hold the pool: when that began (the
-        start of its one fresh read's wait), with that read asked for once;
-        forgotten once the fact is known."""
-        if not pool.unknown:
-            self._unknown.pop(pid, None)
-        elif pid not in self._unknown:
-            self._unknown[pid] = self.advisory.now()
-            self.advisory.live_usage.request_account_read(pool_agent(pid))
 
     def _look_again(self, pid: str, pool: Pool) -> None:
         """Recompute a pool that isn't open when its hold may end by itself:
@@ -2038,15 +2023,6 @@ class Engine:
         log.warning("storm: pool %s is held at paid usage (%s); %d session(s) halted", pid,
                     self._pools[pid].reason, len(halted))
         return halted
-
-    def _reads(self, agent: str, account: str | None) -> bool:
-        """Whether a fresh read of ``agent``'s ``account`` can come: its
-        runtime reads usage with no model call, and the account has a name
-        to file the read under (the advisory files none for a runtime that
-        named no account)."""
-        runtime = self._runtimes(agent) if account is not None else None
-        feature = runtime.features().features.get(USAGE_READ) if runtime is not None else None
-        return feature is not None and feature.support == "native"
 
     def _pool_lock(self, pool_id: str) -> asyncio.Lock:
         """The lock each recompute of ``pool_id`` and its write hold."""
