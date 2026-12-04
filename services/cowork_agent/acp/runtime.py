@@ -58,7 +58,8 @@ class AcpRuntime:
     def invoked(self, name, args):
         """The tool a call runs and its input, ``(name, args)``. A CLI that calls some tools through one
         of its own (a dispatcher) names here the tool it calls, so XO reviews and shows that one; a call
-        whose target it can't see stays the dispatcher, which XO reviews as a tool it doesn't know."""
+        whose target it can't see stays the dispatcher, which XO reviews as a tool it doesn't know.
+        ``name`` comes as the CLI sent it: compare it in lower case, as ``tool_kinds`` is."""
         return name, args
 
     def __init__(self):

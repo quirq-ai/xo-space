@@ -345,6 +345,7 @@ class GrokMcpToolTests(unittest.IsolatedAsyncioTestCase):
         grok = load_runtime("grok_build")
         self.assertEqual(grok.invoked("use_tool", {"tool_name": " a__b ", "tool_input": {"x": 1}}), ("a__b", {"x": 1}))
         self.assertEqual(grok.invoked("use_tool", {"tool_name": "a__b"}), ("a__b", {}))
+        self.assertEqual(grok.invoked("Use_Tool", {"tool_name": "a__b"}), ("a__b", {}))
         self.assertEqual(grok.invoked("read_file", {"tool_name": "a__b"}), ("read_file", {"tool_name": "a__b"}))
         self.assertEqual(grok.invoked("use_tool", {"tool_name": ""}), ("use_tool", {"tool_name": ""}))
 
