@@ -28,6 +28,7 @@ one knows 9)". So rolling back the code means restoring the store from before th
 | 6 | 0c5ab28b | as planned |
 | 7 | 71829d9d | **deviation, see "agy's mode check" below** |
 | 8 | fc4eab2c | with the approved refinements (see below) |
+| 7 fix | 0fde5c9f | agy's mode check, as the plan meant it (see below) |
 
 ## Task 8: as built
 
@@ -86,7 +87,7 @@ The named files and the store tests (`test_storm_chats`, `_continuation`, `_jobs
 |---|---|---|---|
 | Claude | opened; `current_permission_mode: auto` | opened; `auto` | opened; `bypassPermissions` |
 | Codex | opened; reply `on-request`, `auto_review`, `workspaceWrite` | same | opened; `never`, `user`, `dangerFullAccess` |
-| agy (ACP) | opened; `set_mode auto` acknowledged; `currentModeId` is `auto` about 1 s later (still `default` when the check ran) | opened; `auto` | opened; `default` + `--dangerously-skip-permissions` |
+| agy (ACP) | opened once agy reported `auto` (re-run after 0fde5c9f) | opened; agy reported `auto` | opened; agy reported `default`, plus `--dangerously-skip-permissions` |
 | Grok | opened (mode not echoed) | opened | opened |
 
 **Not verified here: the XO-level checks of Task 9.** These are:
@@ -109,9 +110,13 @@ Live, agy acknowledges `set_mode`, but its `current_mode_update` arrives after `
 returns. So the plan's literal check would refuse every Auto session on the real CLI. The mode does
 become `auto`.
 
-Proposed fix, not made yet: after `set_mode`, wait up to `START_TIMEOUT_S` for a `current_mode_update`
-naming the wanted mode, then compare, and raise `spec_refused` if it differs or never arrives. The fake's
-`set_mode` script steps then have to emit that update.
+Fixed in 0fde5c9f. After `set_mode` at open, the session waits up to `MODE_CONFIRM_S` (10 s) for agy's
+own `current_mode_update`, and opens only if that names the wanted mode. Otherwise it raises
+`spec_refused` ("agy is in default, the spec asked for auto"), and the handle is abandoned. Mid-session
+switches (plan → default) aren't gated. The fake's `acp.set_mode(...)` step emits the update.
+`test_agy_mode_mismatch_refuses` now tests a reported mismatch, and `test_agy_refused_set_mode_refuses`
+keeps the old refused-`set_mode` case. The agy and conformance test files gave 119 passed; route parity
+OK. Live, all three modes opened with the reported mode confirmed.
 
 ## Known limits
 
@@ -119,5 +124,4 @@ naming the wanted mode, then compare, and raise `spec_refused` if it differs or 
 - **Claude** passes when `initialize` omits `current_permission_mode`: only a reported, different mode is
   refused.
 - **Grok** doesn't echo its mode; XO's report says "CLI accepted the mode without echoing it".
-- **agy** trusts `set_mode`'s acknowledgement (see above). In Skip it runs in `default` with the launch
-  flag, which no reported mode confirms.
+- **agy** in Skip runs in `default` with the launch flag; the reported mode can't confirm the flag.
