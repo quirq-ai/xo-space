@@ -263,7 +263,7 @@ class RuntimeConfigTests(unittest.TestCase):
                     "load_env_entries",
                     return_value=[{"key": "TEST_API_KEY", "value": "redacted"}],
                 ),
-                patch.object(runtime_config.shutil, "which", return_value="/bin/tool"),
+                patch.object(runtime_config, "cli_installed", return_value=True),
             ):
                 rows = runtime_config.runtime_sources()
 
@@ -283,7 +283,7 @@ class RuntimeConfigTests(unittest.TestCase):
                 patch.object(runtime_config, "all_agents", return_value=[manifest]),
                 patch.object(runtime_config, "get_active_agent", return_value=manifest),
                 patch.object(runtime_config, "load_env_entries", return_value=[]),
-                patch.object(runtime_config.shutil, "which", return_value=None),
+                patch.object(runtime_config, "cli_installed", return_value=False),
             ):
                 rows = runtime_config.runtime_sources()
 
@@ -298,12 +298,12 @@ class RuntimeConfigTests(unittest.TestCase):
                 patch.object(runtime_config, "all_agents", return_value=[manifest]),
                 patch.object(runtime_config, "get_active_agent", return_value=manifest),
                 patch.object(runtime_config, "load_env_entries", return_value=[]),
-                patch.object(runtime_config.shutil, "which", return_value=None) as which,
+                patch.object(runtime_config, "cli_installed") as cli_installed,
             ):
                 rows = runtime_config.runtime_sources()
 
             self.assertIsNone(rows[0]["binary_available"])
-            which.assert_not_called()
+            cli_installed.assert_not_called()
 
     def test_applied_roots_come_from_the_shared_project_layout_helper(self) -> None:
         """Setup must report the root the rest of the app resolves, not a

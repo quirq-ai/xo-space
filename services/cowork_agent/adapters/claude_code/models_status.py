@@ -35,12 +35,10 @@ from typing import Any
 
 from services.cowork_agent.adapters.cli_status import (
     CliStatusError as ClaudeCodeStatusError,
-    resolve_binary,
     run_cli,
 )
+from services.cowork_agent.adapters.claude_code.lifecycle import find_binary
 
-CLAUDE_BIN_ENV = "CLAUDE_CLI_PATH"
-DEFAULT_BIN = "claude"
 DEFAULT_TIMEOUT_SECONDS = 15.0
 
 # The single model id we surface for claude_code. Mirrors the
@@ -63,7 +61,7 @@ def build_status_view(auth_payload: dict[str, Any]) -> dict[str, Any]:
 
 async def fetch_raw_status(timeout: float = DEFAULT_TIMEOUT_SECONDS) -> dict[str, Any]:
     """Run `claude auth status --json` and return the parsed JSON dict."""
-    binary = resolve_binary(CLAUDE_BIN_ENV, DEFAULT_BIN)
+    binary = find_binary()
     result = await run_cli(
         binary, ("auth", "status", "--json"), timeout=timeout, label="claude"
     )

@@ -37,7 +37,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from services.cowork_agent.adapters.cli_status import resolve_binary
+from services.cowork_agent.adapters.claude_code.lifecycle import find_binary
 
 logger = logging.getLogger(__name__)
 
@@ -276,7 +276,7 @@ def start(name: Optional[str] = None) -> dict[str, Any]:
         label = (name or "").strip() or _default_name()
         try:
             ensure_gates_seeded()
-            binary = resolve_binary("CLAUDE_CLI_PATH", "claude")
+            binary = find_binary()
 
             # Clear the previous run's link/errors so status() never surfaces a
             # stale link before this session's link appears.

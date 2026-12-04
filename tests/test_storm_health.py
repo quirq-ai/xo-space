@@ -48,14 +48,14 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
             "it has no storm runtime": await health.check("a", None, pools({})),
             "it isn't installed (the CLI isn't on PATH)": await health.check("a", FakeRuntime(fails=True), None),
             "it isn't logged in": await health.check("a", FakeRuntime(logged_in=False), pools({})),
-            f"its usage limit is closed until {RESET}":
+            f"it has reached its usage limit until {RESET}":
                 await health.check("a", FakeRuntime(), pools({("a", "acct-1"): closed})),
         }
         for why, got in cases.items():
             with self.subTest(why=why):
                 self.assertFalse(got.usable)
                 self.assertEqual(got.why_not, why)
-        self.assertEqual(cases[f"its usage limit is closed until {RESET}"].windows["five_hour"]["state"], "closed")
+        self.assertEqual(cases[f"it has reached its usage limit until {RESET}"].windows["five_hour"]["state"], "closed")
 
     async def test_a_missing_cli_is_not_installed_and_another_failure_is_unreachable(self) -> None:
         missing = await health.check("a", FakeRuntime(fails=True), None)
@@ -97,14 +97,28 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
         got = await health.check("a", FakeRuntime(), pools({("a", "acct-1"): pool}), advisory=found)
         self.assertEqual((got.limit, got.resets_at, got.windows["five_hour"]["utilization"]),
                          ("paid", "2026-11-12T01:40:00Z", 0.97))
-        self.assertEqual(got.why_not, "its usage limit is paid until 2026-11-12T01:40:00Z")
+        self.assertEqual(got.why_not, "it is paused until 2026-11-12T01:40:00Z because it has used 95% of a usage "
+                                      "window and going on could use paid usage")
+
+    async def test_a_hold_says_its_reason_not_its_state(self) -> None:
+        cases = {
+            "paid_unknown": "it is paused because XO can't tell whether going on would use paid usage",
+            "paid_in_use": "it is paused because it is on paid usage",
+            "paid_asked": "it is waiting for your answer on whether it may go on to paid usage",
+            "something_new": "its usage limit is paid",                 # a reason with no words keeps the state
+        }
+        for reason, why in cases.items():
+            with self.subTest(reason=reason):
+                held = Pool("a:acct-1", "paid", None, reason)
+                got = await health.check("a", FakeRuntime(), pools({("a", "acct-1"): held}))
+                self.assertEqual((got.why_not, got.as_dict()["limit_reason"]), (why, reason))
 
     async def test_check_all_reads_every_agent(self) -> None:
         got = await health.check_all(["a", "b"], lambda name: FakeRuntime() if name == "a" else None, None)
         self.assertEqual([(h.agent, h.usable) for h in got], [("a", True), ("b", False)])
         self.assertEqual(set(got[0].as_dict()), {"agent", "usable", "why_not", "installed", "logged_in", "account",
-                                                 "cli_version", "pool", "limit", "resets_at", "windows", "error",
-                                                 "update", "checked_at"})
+                                                 "cli_version", "pool", "limit", "limit_reason", "resets_at", "windows",
+                                                 "error", "update", "checked_at"})
 
 
 if __name__ == "__main__":

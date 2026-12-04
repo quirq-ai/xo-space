@@ -27,12 +27,10 @@ from typing import Any
 
 from services.cowork_agent.adapters.cli_status import (
     CliStatusError as CodexStatusError,
-    resolve_binary,
     run_cli,
 )
+from services.cowork_agent.adapters.codex.lifecycle import find_binary
 
-CODEX_BIN_ENV = "CODEX_CLI_PATH"
-DEFAULT_BIN = "codex"
 DEFAULT_TIMEOUT_SECONDS = 15.0
 
 # The single model id we surface for codex. Mirrors the ``<prefix>/<model>`` shape
@@ -64,7 +62,7 @@ async def get_models_status(timeout: float | None = None) -> dict[str, Any]:
     propagate as :class:`CodexStatusError` and become 503/504 at the router.
     """
     t = DEFAULT_TIMEOUT_SECONDS if timeout is None else timeout
-    binary = resolve_binary(CODEX_BIN_ENV, DEFAULT_BIN)
+    binary = find_binary()
     result = await run_cli(binary, ("login", "status"), timeout=t, label="codex")
     return build_status_view(result.returncode == 0)
 

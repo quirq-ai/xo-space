@@ -27,7 +27,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,7 +34,8 @@ from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import quote
 
 from services.cowork_agent.providers_status_lib import codex_oauth_connected
-from services.cowork_agent.registry.agent_registry import get_agent
+from services.cowork_agent.adapters.codex.lifecycle import find_binary
+from services.cowork_agent.registry.agent_registry import get_agent, installed
 from utils.commands import CommandResult, run
 
 from . import app_server_rpc
@@ -140,29 +140,10 @@ def collapse_cli_error(output: str, *, fallback: str) -> str:
 
 # ── Binary + argv ────────────────────────────────────────────────────────
 
-def _standalone_candidates(home: Path) -> list[Path]:
-    """The standalone installer's locations, for when PATH cannot see the CLI."""
-    return [
-        Path.home() / ".local" / "bin" / "codex",
-        home / "packages" / "standalone" / "current" / "codex",
-    ]
-
-
 def resolve_binary() -> Optional[str]:
-    """``CODEX_CLI_PATH`` → PATH → standalone locations; ``None`` when absent.
-    An absolute ``CODEX_CLI_PATH`` is authoritative (no fallback)."""
-    configured = (os.getenv("CODEX_CLI_PATH") or "").strip()
-    if configured and os.path.isabs(configured):
-        return configured if os.path.isfile(configured) else None
-    for name in (configured, get_agent(AGENT).binary):
-        if name:
-            found = shutil.which(name)
-            if found:
-                return found
-    for candidate in _standalone_candidates(codex_home()):
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    return None
+    """The codex CLI as its lifecycle finds it; ``None`` when it isn't installed."""
+    binary = find_binary()
+    return binary if installed(binary) else None
 
 
 def _require_binary() -> str:

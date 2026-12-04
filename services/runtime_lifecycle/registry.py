@@ -7,8 +7,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-from services.cowork_agent.adapters.loader import list_capability_providers, load_capability
-from services.cowork_agent.registry.agent_registry import UnknownRuntime, get_agent, runtime
+from services.cowork_agent.adapters.loader import list_capability_providers, load_capability, try_load_capability
+from services.cowork_agent.registry.agent_registry import AgentManifest, UnknownRuntime, get_agent, installed, runtime
 from services.runtime_lifecycle.contract import LifecycleError, LifecycleSpec
 from utils.commands import run
 
@@ -45,6 +45,13 @@ async def version_of(binary: str) -> str | None:
     result = await run([binary, "--version"], timeout=VERSION_TIMEOUT_S, log_output=False)
     found = _VERSION.search(result.output) if result.ok else None
     return found.group(1) if found else None
+
+
+def cli_installed(manifest: AgentManifest) -> bool:
+    """Whether ``manifest``'s CLI runs, found where its lifecycle looks; without one, on PATH."""
+    lifecycle = try_load_capability("lifecycle", agent=manifest.name)
+    binary = lifecycle.SPEC.binary() if lifecycle is not None else manifest.binary
+    return bool(binary) and installed(binary)
 
 
 def runtimes() -> dict[str, Runtime]:

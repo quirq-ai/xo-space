@@ -20,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
-import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -34,6 +33,7 @@ from services.cowork_agent.registry.agent_registry import (
     all_agents, default_runtime, get_active_agent, preferred_runtime, runtimes,
 )
 from services.errors import ServiceError
+from services.runtime_lifecycle.registry import cli_installed
 
 
 RUNTIME_CONFIG_KEYS = frozenset(
@@ -629,7 +629,7 @@ def runtime_sources() -> list[dict[str, Any]]:
                 "watched": source_mode == "all" or manifest.name == applied_agent,
                 "binary": manifest.binary,
                 # A gateway-only runtime has no local executable to install.
-                "binary_available": shutil.which(manifest.binary) is not None if manifest.binary else None,
+                "binary_available": cli_installed(manifest) if manifest.binary else None,
                 "bootstrap_available": _installable(manifest),
                 # Where to get the runtime, from its own manifest (core never
                 # knows an agent's URL). Absent → no link, nothing else changes.

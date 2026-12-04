@@ -40,6 +40,17 @@ from services.timestamps import now_iso
 #: Pool states in which a new turn may start (``warn`` holds only ``later`` work).
 ADMITTING = ("open", "warn")
 
+#: A held pool's reason (``Pool.reason``), in words; ``{until}`` is its reset, when known.
+HELD_BECAUSE = {
+    admission.LIMIT: "it has reached its usage limit{until}",
+    admission.PAID_UNKNOWN: "it is paused{until} because XO can't tell whether going on would use paid usage",
+    admission.PAID_THRESHOLD_REACHED: "it is paused{until} because it has used "
+                                      f"{admission.PAID_THRESHOLD:.0%} of a usage window and going on could use "
+                                      "paid usage",
+    admission.PAID_IN_USE: "it is paused{until} because it is on paid usage",
+    admission.PAID_ASKED: "it is waiting{until} for your answer on whether it may go on to paid usage",
+}
+
 
 @dataclass(frozen=True)
 class Health:
@@ -50,6 +61,7 @@ class Health:
     cli_version: str | None = None
     pool: str | None = None
     limit: str | None = None                 # the pool's state; None when no engine runs here
+    limit_reason: str | None = None          # why the pool stands so (``Pool.reason``)
     resets_at: str | None = None
     windows: Mapping[str, Any] = field(default_factory=dict)
     error: Mapping[str, str] | None = None
@@ -72,13 +84,15 @@ class Health:
             return "it isn't logged in"
         if self.limit not in (None, *ADMITTING):
             until = f" until {self.resets_at}" if self.resets_at else ""
-            return f"its usage limit is {self.limit}{until}"
+            held = HELD_BECAUSE.get(self.limit_reason or "", f"its usage limit is {self.limit}{{until}}")
+            return held.format(until=until)
         return None
 
     def as_dict(self) -> dict[str, Any]:
         return {"agent": self.agent, "usable": self.usable, "why_not": self.why_not, "installed": self.installed,
                 "logged_in": self.logged_in, "account": self.account, "cli_version": self.cli_version,
-                "pool": self.pool, "limit": self.limit, "resets_at": self.resets_at, "windows": dict(self.windows),
+                "pool": self.pool, "limit": self.limit, "limit_reason": self.limit_reason,
+                "resets_at": self.resets_at, "windows": dict(self.windows),
                 "error": dict(self.error) if self.error else None, "update": self.update,
                 "checked_at": self.checked_at}
 
@@ -129,6 +143,7 @@ def _limited(health: Health, pools: Callable[[str, str | None], Pool] | None,
     shown = pool.windows if pool is not None else \
         admission.windows_now(advisory.snapshot().account(health.agent, health.account), {}, advisory.now())
     return replace(health, pool=pool.id if pool is not None else None, limit=pool.state if pool is not None else None,
+                   limit_reason=pool.reason if pool is not None else None,
                    resets_at=pool.resets_at if pool is not None else None,
                    windows={name: w.as_dict() for name, w in sorted(shown.items())})
 
