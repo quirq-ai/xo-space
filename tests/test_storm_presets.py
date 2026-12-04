@@ -104,7 +104,8 @@ class PresetSpecTests(unittest.TestCase):
                           "try": "thread"})
 
     def test_coordinators_are_read_only_with_comms_their_only_server(self) -> None:
-        for name in ("workspace_coordinator", "project_coordinator"):
+        # The workspace coordinator manages work across projects, so it thinks more (coordinators.EFFORTS).
+        for name, effort in (("workspace_coordinator", "medium"), ("project_coordinator", "low")):
             with self.subTest(name):
                 spec = build(name).spec
                 self.assertEqual((spec.orchestration, spec.permissions.mode, spec.tools.preset),
@@ -114,7 +115,7 @@ class PresetSpecTests(unittest.TestCase):
                 self.assertEqual(spec.tools.deny, ("edit", "create", "delete", "web_fetch", "web_search",
                                                    "worktree", "schedule"))
                 self.assertEqual(spec.mcp_servers, (COMMS,))
-                self.assertEqual(spec.effort, "low")
+                self.assertEqual(spec.effort, effort)
                 self.assertEqual(spec.system_prompt.mode, "append")
 
     def test_a_claude_coordinator_allows_exactly_the_read_set_and_comms(self) -> None:
