@@ -558,7 +558,7 @@ class Engine:
 
         def create(w: Writes) -> None:
             # The one seam every creator goes through (threads, job runs, a
-            # Move, the deploy thread, coordinators, plain chats): nothing new
+            # Move, coordinators, plain chats): nothing new
             # starts where the founder stopped or paused (w2-w3 design §3.5).
             chain = intents.chain(session_id, role=role, chat_id=chat_id, thread_ts=thread_ts)
             if (hold := intents.run_state(chain, intents.load(w.tx.conn), now_s)) is not None:

@@ -63,8 +63,8 @@ DEVICE_CODE_TIMEOUT_SECONDS = 15
 # GitHub device codes expire in 15 min — match that.
 SESSION_TTL_SECONDS = 15 * 60
 
-# What the Space needs of a GitHub login: repo for the code, workflow for the
-# build workflow Launchpad writes into .github/workflows.
+# What the Space needs of a GitHub login: repo for the code, workflow to push
+# changes under .github/workflows.
 REQUIRED_SCOPES = ("repo", "workflow")
 # Variables gh would print instead of its own login; cleared to ask about the login.
 GH_ENV_TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
@@ -340,8 +340,8 @@ async def start_login(*, fresh: bool = False) -> dict[str, Any]:
             "--hostname", GITHUB_HOSTNAME,
             "--git-protocol", "https",
             "--skip-ssh-key",
-            # Launchpad writes its build workflow into user repos; gh's default
-            # scopes (repo, read:org, gist) do not cover .github/workflows.
+            # Pushing .github/workflows needs the workflow scope; gh's default
+            # scopes (repo, read:org, gist) do not cover it.
             "--scopes", "workflow",
             "--insecure-storage",
             env=env,

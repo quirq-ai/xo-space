@@ -23,7 +23,6 @@ from services.cowork_agent.storm.control.marker import Mark
 from services.cowork_agent.storm.engine import IntentRefused, Wake
 from services.cowork_agent.storm.presets import Intelligence
 from services.cowork_agent.storm.records import intents
-from services.launchpad import agent as deploy_agent
 from tests.fakes import claude, install
 from tests.storm_comms_kit import CHOICE, CommsTestCase
 from tests.storm_engine_kit import SID, Kit, message
@@ -447,9 +446,6 @@ class CreationTests(ThreadCase):
             await continuation.continue_thread(self.chats, self.chat, self.ts, agent=None, reason="move it",
                                                by="owner")
         self.assertIsNotNone(self.rows("SELECT paused FROM sessions WHERE id = ?", (self.thread,))[0][0])
-        # The deploy thread.
-        with self.assertRaises(IntentRefused):
-            await deploy_agent.ask_agent("demo")
         # A coordinator, for a chat that has none.
         other = await self.project("other")
         await founder.stop(engine, "chat", other["id"])

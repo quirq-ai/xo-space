@@ -901,12 +901,12 @@ def run_sync(
                 stdout, stderr = proc.communicate()
                 timed_out = True
             except BaseException:
-                # Interrupted (Ctrl-C, or a script's own SIGTERM handler, as
-                # the Launchpad deploy's Stop): as the async runner does,
-                # SIGTERM first so a program that cleans up on exit can (git
-                # removes its .lock files; a SIGKILLed git leaves
-                # .git/index.lock and every later git command fails), SIGKILL
-                # after CANCEL_GRACE_S, reaped before the exception travels on.
+                # Interrupted (Ctrl-C, or a script's own SIGTERM handler): as
+                # the async runner does, SIGTERM first so a program that
+                # cleans up on exit can (git removes its .lock files; a
+                # SIGKILLed git leaves .git/index.lock and every later git
+                # command fails), SIGKILL after CANCEL_GRACE_S, reaped before
+                # the exception travels on.
                 _stop_tree_sync(proc, CANCEL_GRACE_S)
                 raise
             completed = subprocess.CompletedProcess(argv_list, proc.returncode, stdout, stderr)
