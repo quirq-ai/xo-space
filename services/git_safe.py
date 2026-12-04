@@ -14,7 +14,9 @@ the fetch before it starts; an older git ignores it, so
 ``GIT_ALLOW_PROTOCOL`` set to no protocol (git 2.6) refuses every
 transport too, whatever the repository's ``protocol.<name>.allow`` says (the
 environment wins over config; ``-c protocol.allow=never`` would not). None of
-XO's own git commands needs a transport.
+XO's own git commands needs a transport, except :func:`ls_remote_heads`:
+it reads a public repository's branches over https, with no repository,
+user or system config at all.
 """
 
 from __future__ import annotations
@@ -151,6 +153,37 @@ async def default_branch(folder: Path) -> str | None:
         if head.ok and head.output.strip():
             return head.output.strip()
     return None
+
+
+#: Reading a remote's branches over the network takes longer than this only when it hangs.
+LS_REMOTE_TIMEOUT_S = 30.0
+
+
+def parse_heads(output: str) -> dict[str, str]:
+    """``git ls-remote --heads`` output as ``{branch: commit}``."""
+    heads = {}
+    for line in output.splitlines():
+        commit, _, ref = line.partition("\t")
+        if ref.startswith("refs/heads/"):
+            heads[ref.removeprefix("refs/heads/")] = commit
+    return heads
+
+
+async def ls_remote_heads(url: str, timeout: float = LS_REMOTE_TIMEOUT_S) -> dict[str, str]:
+    """A remote repository's branches and their commits. ``url`` must be
+    https (ValueError otherwise); git runs outside any repository (in ``/``)
+    with no user or system config, so no ``insteadOf``, credential helper or
+    proxy setting can redirect it. ``GitFailed`` when the remote can't be
+    read (no network, no such repository)."""
+    if not url.startswith("https://"):
+        raise ValueError(f"only https remotes are read, not {url!r}")
+    env = {**os.environ, **_ENV, "GIT_ALLOW_PROTOCOL": "https", "GIT_CONFIG_GLOBAL": os.devnull,
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CEILING_DIRECTORIES": "/"}
+    result = await run(["git", *_SAFE, "ls-remote", "--heads", "--", url], cwd="/", timeout=timeout, env=env,
+                       separate_stderr=True)
+    if not result.ok:
+        raise GitFailed(f"read the branches of {url}", result)
+    return parse_heads(result.output)
 
 
 @dataclass(frozen=True)
