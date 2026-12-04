@@ -118,6 +118,12 @@ switches (plan → default) aren't gated. The fake's `acp.set_mode(...)` step em
 keeps the old refused-`set_mode` case. The agy and conformance test files gave 119 passed; route parity
 OK. Live, all three modes opened with the reported mode confirmed.
 
+Measured on the real CLI (5 raw ACP runs, plus the adapter in all three modes): agy sends
+`current_mode_update` 0–3 ms after `set_mode`'s reply, and the adapter's wait took 0.0 ms every time,
+because the update was already in by the time the check ran. The 10 s limit is reached only when agy
+never reports the wanted mode; then the session is refused instead of running in the wrong mode. `agy
+acp` has no `--mode` flag (only plain `agy` does), so it can't be launched straight into Auto.
+
 ## Known limits
 
 - **Codex** doesn't confirm the mode on `thread/fork` (the reply is checked on start and resume only).
