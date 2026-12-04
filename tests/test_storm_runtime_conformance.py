@@ -46,6 +46,11 @@ class ConformanceTests(unittest.TestCase):
                 missing = [k for k in READ_FEATURES if k not in features.features]
                 self.assertEqual(missing, [], f"{name} leaves out features storm reads")
 
+    def test_no_runtime_offers_live_permission_mode_updates(self) -> None:
+        for name, runtime in self.runtimes():
+            with self.subTest(runtime=name):
+                self.assertNotIn("update.permission_mode", runtime.features().features)
+
     def test_each_runtime_can_run_every_role_a_mixed_project_starts(self) -> None:
         with tempfile.TemporaryDirectory() as cwd:
             for name, runtime in self.runtimes():

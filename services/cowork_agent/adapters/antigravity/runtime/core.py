@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from services.cowork_agent.adapters.antigravity.runtime import install, support, transcript
-from services.cowork_agent.adapters.antigravity.runtime.acp_session import AcpSession, SandboxState
+from services.cowork_agent.adapters.antigravity.runtime.acp_session import AcpSession
 from services.cowork_agent.adapters.antigravity.runtime import config
 from services.cowork_agent.adapters.antigravity.runtime.account import (
     USAGE_ARGV,
@@ -126,7 +126,6 @@ class AgyRuntime:
                                       answer_for_s=lambda: USAGE_TTL_S)
         self._plugin_ok: set[tuple] = set()
         self._cli_version: str | None = None
-        self._sandbox = SandboxState()
 
     def binary(self) -> str:
         return find_binary()
@@ -145,21 +144,12 @@ class AgyRuntime:
         signed_in = await asyncio.to_thread(logged_in)
         account = await asyncio.to_thread(account_fingerprint) if signed_in else None
         place = await asyncio.to_thread(install.plugin_dir)
-        if transport_for(self._cli_version) == "acp":
-            await self._sandbox.check()
-        probes = {"plugin": str(place), "transport": transport_for(self._cli_version), "auto": self._auto_probe()}
+        probes = {"plugin": str(place), "transport": transport_for(self._cli_version), "auto": "agy's own Auto"}
         note = update_note(self._cli_version)
         if note is not None:
             probes["update"] = note
         return RuntimeInfo(cli_path=binary, cli_version=self._cli_version, logged_in=signed_in, account=account,
                            probes=probes)
-
-    def _auto_probe(self) -> str:
-        if transport_for(self._cli_version) != "acp":
-            return "XO's trusted auto: agy's own needs ACP and its sandbox"
-        if self._sandbox.broken:
-            return "XO's trusted auto: agy's terminal sandbox can't start on this machine"
-        return "agy's own Auto, with XO's checks first and XO deciding what agy asks"
 
     async def _run(self, argv: list[str], *, label: str, stdin: bytes | None = None,
                    timeout: float = PROBE_TIMEOUT_S) -> tuple[int, str]:
@@ -292,8 +282,7 @@ class AgyRuntime:
                                   folder=socket_folder(run_dir(), session_id), guard=guard, prepare=prepare,
                                   usage_refresh=self.refresh_usage)
         if transport_for(self._cli_version, spec) == "acp":
-            await self._sandbox.check()
-            session: AgySession = AcpSession(sandbox=self._sandbox, **kw)
+            session: AgySession = AcpSession(**kw)
         else:
             session = AgySession(**kw)
         session.cli_version = self._cli_version

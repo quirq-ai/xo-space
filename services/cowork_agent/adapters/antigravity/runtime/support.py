@@ -73,10 +73,10 @@ def check(spec: SessionSpec) -> SupportReport:
     sandbox = spec.permissions.sandbox
     if sandbox in ("read_only", "workspace_write") or spec.permissions.network is False:
         items.append(_item("permissions.sandbox", "none", support="refused", enforced_by="none",
-                           note="agy's terminal sandbox limits only its shell, and XO doesn't use it"))
+                           note="agy's terminal sandbox limits only its shell and takes no per-session overrides"))
     elif spec.permissions.network or spec.permissions.writable_roots:
         items.append(_item("permissions.sandbox", "none", support="ignored", enforced_by="none",
-                           note="no sandbox runs, so there is nothing to widen"))
+                           note="agy takes no overrides for sandbox network access or writable roots"))
     stdio = [s.name for s in spec.mcp_servers if s.transport != "http"]
     if stdio:
         items.append(_item("mcp_servers", "none", support="refused", enforced_by="none",
@@ -141,13 +141,11 @@ def _permission_mode(spec: SessionSpec) -> SupportItem:
                          note=f"in {mode}, a coordinator's workers would act unasked, so it can't be read-only")
         return _item("permissions.mode", mechanism, enforced_by="host",
                      note="every call but comms reaches the host, which answers with core's read-only policy")
-    if mode == "auto":
-        return _item("permissions.mode", mechanism, support="emulated",
-                     note="trusted auto, as on codex: commands and edits run without host review; agy's own "
-                          "auto needs its sandbox and isn't offered to this account. XO's hook still refuses "
-                          "file-tool writes to protected paths")
+    if mode in ("auto", "auto_reviewed"):
+        return _item("permissions.mode", "session/set_mode auto or --mode auto", enforced_by="cli",
+                     note="XO checks calls before deferring to agy" if mode == "auto_reviewed" else "")
     if mode == "bypass":
-        return _item("permissions.mode", mechanism, note="nothing is checked but protected paths")
+        return _item("permissions.mode", "--dangerously-skip-permissions", enforced_by="cli")
     if mode == "plan":
         return _item("permissions.mode", "--mode plan + XO's hook", note="no changes until the plan is approved")
     return _item("permissions.mode", mechanism, enforced_by="host")
@@ -178,13 +176,11 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...], transport: s
         "effort": f(values=EFFORTS, note="--effort"),
         "system_prompt": f(emulated, "a system message XO's hook adds at the conversation's start", values=("append",)),
         "tools": f(note="agy's own tools; XO's hook answers every call"),
-        "permissions": f(note="every mode, answered by XO's hook; no sandbox"),
-        "permissions.mode": f(values=a.MODES, note="XO's hook answers each call the way claude's modes would; a "
-                                                   "coordinator's reach the host"),
-        "permissions.auto": f(emulated, "trusted auto, as on codex: commands and edits run without host "
-                                        "review, file-tool writes to protected paths are refused; agy's own auto "
-                                        "needs its terminal sandbox and isn't offered to this account"),
-        "permissions.sandbox": f(unsupported, "agy's sandbox limits only its shell; no session uses it"),
+        "permissions": f(note="agy's permission mode and XO's hook"),
+        "permissions.mode": f(values=a.MODES, note="auto defers to agy; auto_reviewed applies XO checks first; "
+                                                   "bypass uses agy's Skip"),
+        "permissions.auto": f(note="agy's own Auto mode"),
+        "permissions.sandbox": f(unsupported, "agy takes no sandbox overrides"),
         "tools.deny": f(note="calls refused by XO's hook"),
         "orchestration": f(values=("none", "coordinator"), note="read-only by XO's policy; agy's own sub-agents"),
         "mcp_servers": f(note="HTTP servers, relayed by XO's agy plugin; their tokens stay in XO"),
@@ -207,7 +203,6 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...], transport: s
                                  "conversation", behaviour="stops_runs"),
         "update.model": f(emulated, "restarts agy on the same conversation"),
         "update.effort": f(emulated, "restarts agy on the same conversation"),
-        "update.permission_mode": f(note="XO's hook answers by the new mode at once; plan restarts agy"),
         "runs.list": f(note="agy's own record of the conversation's sub-agents"),
         "runs.read": f(note="the sub-agent's transcript"),
         "runs.stop": f(unsupported, "agy has no way in to stop one sub-agent"),
@@ -229,10 +224,6 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...], transport: s
         listed.update({
             "model": f(note="session/set_model; a change applies at once, agy carries on"),
             "effort": f(values=EFFORTS, note="agy's thought_level (low, medium, high; xhigh and max are high)"),
-            "permissions.auto": f(emulated, "agy's own Auto mode after XO's checks (protected paths, ~/.gemini, "
-                                            "comms, a coordinator's read-only policy); what agy asks about, XO's "
-                                            "policy decides. Where agy's terminal sandbox can't start, XO's "
-                                            "trusted auto, as on print mode"),
             "resume": f(note="session/load; a conversation agy doesn't have is reported, never replaced silently"),
             "thinking": f(note="streamed by agy", values=("off", "summary")),
             "send_while_running": f(behaviour="steered", note="joins the running turn at agy's next model call "
@@ -242,8 +233,6 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...], transport: s
                            behaviour="stops_runs"),
             "update.model": f(note="session/set_model, at once"),
             "update.effort": f(note="session/set_config_option thought_level, at once"),
-            "update.permission_mode": f(note="XO's hook answers by the new mode at once; agy's mode follows "
-                                             "(session/set_mode)"),
             "output_schema": f(note="--json-schema: a session with a schema runs on print mode"),
         })
     return FeatureList(agent=AGENT, cli_version=cli_version, contract_version=CONTRACT_VERSION, features=listed)

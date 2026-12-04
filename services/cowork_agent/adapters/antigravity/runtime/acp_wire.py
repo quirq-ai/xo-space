@@ -51,7 +51,6 @@ from services.cowork_agent.adapters.contract import (
 QUIET_UPDATES = frozenset({"available_commands_update", "current_mode_update", "config_option_update",
                            "session_info_update", "user_message_chunk"})
 #: agy's terminal sandbox couldn't start for a command (its log: ``sbox: mount / private: permission denied``).
-SANDBOX_FAILED = "connecting to sandbox server"
 _RAN = "Command failed to run:"
 _EXIT = re.compile(r"^Command exited with code (-?\d+)\.?", re.M)
 _COMMAND_OUTPUT = "Command output:"
@@ -107,7 +106,6 @@ class AcpWire(Wire):
         super().__init__(cwd=cwd, runs_detail=runs_detail, servers=servers)
         self.thinking = thinking
         self.context: tuple[int, int] | None = None     # (used, size) after agy's last model call
-        self.sandbox_failed = False                      # a command couldn't start in agy's terminal sandbox
         self._block: tuple[str, str, float] | None = None   # (kind, block id, started) of the open block
         self._parts: list[str] = []
         self._blocks = 0
@@ -239,8 +237,6 @@ class AcpWire(Wire):
         raw = u.get("rawOutput")
         output = raw.get("output") if isinstance(raw, Mapping) and isinstance(raw.get("output"), str) else \
             raw if isinstance(raw, str) else "\n".join(t for t in texts if t)
-        if SANDBOX_FAILED in (output or ""):
-            self.sandbox_failed = True
         if u.get("status") == "failed":
             message = (output or "").strip()
             status = "denied" if call_id in self.denied or DENIED.match(message) else "error"
@@ -289,4 +285,4 @@ def command_result(output: str, raw: object) -> tuple[bool, str | None]:
     return failed, one_line(body) if body else None
 
 
-__all__ = ["AcpWire", "command_result", "QUIET_UPDATES", "SANDBOX_FAILED", "acp_usage", "diff_stat"]
+__all__ = ["AcpWire", "command_result", "QUIET_UPDATES", "acp_usage", "diff_stat"]

@@ -290,11 +290,16 @@ class ArgvTests(unittest.TestCase):
                           "gemini-3.8-flash-low", "--effort", "low", "--mode", "plan", "--conversation", agy.CONV,
                           "--add-dir", "/d", "--json-schema", "/s.json", "--print="])
 
-    def test_no_mode_ever_writes_a_skip_flag(self) -> None:
+    def test_agy_bypass_launch_flag(self) -> None:
         for mode in a.MODES:
-            argv = argv_for(c.SessionSpec(cwd="/w", permissions=c.PermissionPolicy(mode=mode)))
-            self.assertFalse([x for x in argv if any(f in x for f in SKIP_FLAGS)])
-            self.assertEqual(argv[-1], "--print=")
+            with self.subTest(mode):
+                spec = c.SessionSpec(cwd="/w", permissions=c.PermissionPolicy(mode=mode))
+                argv = argv_for(spec)
+                self.assertEqual("--dangerously-skip-permissions" in argv, mode == "bypass")
+                self.assertEqual("--dangerously-skip-permissions" in a.acp_argv("agy", spec), mode == "bypass")
+                if mode in ("auto", "auto_reviewed"):
+                    self.assertEqual(argv[argv.index("--mode") + 1], "auto")
+                self.assertEqual(argv[-1], "--print=")
 
 
 class AccountTests(unittest.TestCase):

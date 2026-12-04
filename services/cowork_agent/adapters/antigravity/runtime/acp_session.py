@@ -12,25 +12,11 @@ XO what stream-json can't:
   background work's), so no turn is matched to a send by order;
 * tool calls by agy's own id (the id XO's hook sees), with their diffs and
   output; the model's thinking as it streams; agy's plan;
-* interrupt is ``session/cancel``; model, effort (agy's ``thought_level``)
-  and mode change with ``session/set_*``: the process and the record carry
-  on, nothing restarts;
+* interrupt is ``session/cancel``; model and effort (agy's ``thought_level``)
+  change with ``session/set_*``. The permission mode is set when launching
+  or loading the session;
 * agy's own permission asks arrive as ``session/request_permission`` and are
   decided by XO like any other ask.
-
-Auto: XO's ``auto`` runs agy in its own Auto mode, and XO's hook, once its
-own checks have passed (protected paths, ``~/.gemini``, a sub-agent's comms,
-a coordinator's read-only policy), leaves the call to agy (``"ask"``): agy's
-Auto approves what it judges safe and asks XO about the rest, which XO's
-policy decides. agy's Auto runs commands in its terminal sandbox; where that
-sandbox can't start (a container whose AppArmor profile forbids the mount it
-needs: agy logs ``sbox: mount / private: permission denied``), every command
-would fail in it and then run again outside it. XO checks once, before the
-first session, whether the sandbox can start (``SandboxState.check``), and
-where it can't, runs agy in its default mode with XO's trusted auto deciding,
-as Codex and Claude run here: no sandbox, the CLI's own judgement behind
-XO's checks. A failure the check didn't foresee does the same from then on
-(said once, in a Notice).
 """
 
 from __future__ import annotations
@@ -41,14 +27,12 @@ import itertools
 import json
 import logging
 import os
-import sys
 from collections import deque
 from dataclasses import replace
 from functools import partial
 from typing import Any, Mapping
 
 from services.cowork_agent.adapters.antigravity.runtime import argv as a
-from services.cowork_agent.adapters.antigravity.runtime import config
 from services.cowork_agent.adapters.antigravity.runtime.account import is_quota
 from services.cowork_agent.adapters.antigravity.runtime.acp_wire import AcpWire
 from services.cowork_agent.adapters.antigravity.runtime.env import session_env
@@ -70,7 +54,6 @@ from services.cowork_agent.adapters.antigravity.runtime.wire import Out
 from services.cowork_agent.adapters.contract import (
     Effort,
     Notice,
-    PermissionMode,
     ProcessHandle,
     RateLimit,
     RunStarted,
@@ -80,7 +63,6 @@ from services.cowork_agent.adapters.contract import (
     TurnFinished,
     UserInput,
 )
-from utils.commands import run
 
 log = logging.getLogger(__name__)
 
@@ -88,38 +70,11 @@ PROTOCOL_VERSION = 1
 CLIENT_INFO = {"name": "xo_space", "title": "XO Space", "version": "1"}     # as codex's; never another client's name
 #: XO's efforts as agy's ``thought_level`` (low, medium, high).
 THOUGHT_LEVELS = {"low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high"}
-#: XO's modes as agy's: plan is agy's plan mode, auto its Auto (where its
-#: sandbox runs), everything else its default mode with XO's hook deciding.
+#: agy's native ACP mode IDs. Skip uses the default ID with a launch flag.
 AGY_PLAN, AGY_AUTO, AGY_DEFAULT = "plan", "auto", "default"
 #: JSON-RPC: the method isn't served; agy's "not found" for an unknown session.
 METHOD_NOT_FOUND = -32601
 NOT_FOUND_CODES = (-32002, -32004)
-DEFER = {"decision": "ask"}
-SANDBOX_NOTE = ("agy's terminal sandbox can't start on this machine, so every command would fail in it first. "
-                "XO's auto decides instead, as for Codex and Claude: commands and edits run, XO's own checks "
-                "still apply.")
-#: The step agy's Linux sandbox takes first (a private root mount in a new
-#: user and mount namespace): where it's refused, agy's sandbox can't start.
-SANDBOX_PROBE = ("unshare", "--user", "--map-root-user", "--mount", "true")
-SANDBOX_PROBE_TIMEOUT_S = 10.0
-
-
-async def sandbox_can_start() -> bool | None:
-    """Whether agy's terminal sandbox can start here: agy's
-    ``terminal_sandbox`` setting when it's ``on`` or ``off``, else the probe
-    on Linux; ``None`` when there's no telling (another OS, no ``unshare``):
-    the first command then says."""
-    wanted = config.terminal_sandbox()
-    if wanted in ("on", "off"):
-        return wanted == "on"
-    if not sys.platform.startswith("linux"):
-        return None
-    result = await run(list(SANDBOX_PROBE), timeout=SANDBOX_PROBE_TIMEOUT_S, log_output=False)
-    if result.binary_missing or result.timed_out:
-        return None
-    return result.ok
-
-
 class AcpError(Exception):
     """A JSON-RPC error agy answered with."""
 
@@ -129,35 +84,14 @@ class AcpError(Exception):
         self.message = message
 
 
-class SandboxState:
-    """Whether agy's terminal sandbox can start on this machine: checked once
-    (``check``), else assumed until a command says it can't. One per
-    runtime, so every session on the server learns it once."""
-
-    def __init__(self) -> None:
-        self.broken = False
-        self._checked = False
-        self._lock = asyncio.Lock()
-
-    async def check(self) -> None:
-        if self._checked:
-            return
-        async with self._lock:
-            if not self._checked:
-                if await sandbox_can_start() is False:
-                    self.broken = True
-                self._checked = True
-
-
 class AcpSession(AgySession):
     """``contract.Session`` on ``agy acp``."""
 
-    def __init__(self, *, sandbox: SandboxState | None = None, **kw: Any) -> None:
+    def __init__(self, **kw: Any) -> None:
         super().__init__(**kw)
         spec = self._spec
         self._wire = AcpWire(cwd=spec.cwd, runs_detail=spec.runs_detail, thinking=spec.thinking != "off",
                              servers=tuple(agy_server_name(m.name) for m in spec.mcp_servers))
-        self._sandbox = sandbox or SandboxState()
         self._ids = itertools.count(1)
         self._pending: dict[int, asyncio.Future] = {}
         self._requests: set[asyncio.Task] = set()       # agy's own requests being answered
@@ -168,6 +102,7 @@ class AcpSession(AgySession):
         self._loading = False                            # session/load is replaying the conversation
         self._settings_lock = asyncio.Lock()
         self._agy: dict[str, str | None] = {"mode": None, "model": None, "effort": None}
+        self._synced_mode: str | None = None
         self._levels: tuple[str, ...] | None = None      # the thought levels agy offers for its model
         self._said: set[str] = set()
 
@@ -188,6 +123,7 @@ class AcpSession(AgySession):
         self._planned = None
         self._sent_in_process = 0
         self._agy = {"mode": None, "model": None, "effort": None}
+        self._synced_mode = None
         try:
             handle = await self._host.launcher.spawn(a.acp_argv(self._binary, spec), cwd=spec.cwd, env=env,
                                                      label=f"storm agy {self.id}")
@@ -342,9 +278,6 @@ class AcpSession(AgySession):
         if self._loading or (self.native_id and params.get("sessionId") not in (None, self.native_id)):
             return                                       # a load's replay: history XO has already
         await self._deliver(self._wire.update(update), raw=msg)
-        if self._wire.sandbox_failed and not self._sandbox.broken:
-            self._sandbox.broken = True
-            self._track(asyncio.ensure_future(self._leave_agy_auto()))
 
     def _note_state(self, update: Mapping[str, Any]) -> None:
         kind = update.get("sessionUpdate")
@@ -356,11 +289,6 @@ class AcpSession(AgySession):
     def _track(self, task: asyncio.Task) -> None:
         self._requests.add(task)
         task.add_done_callback(self._requests.discard)
-
-    async def _leave_agy_auto(self) -> None:
-        await self._deliver([Out(Notice, {"code": "agy_sandbox_unavailable", "message": SANDBOX_NOTE})])
-        with contextlib.suppress(AcpError, RuntimeFailure, asyncio.TimeoutError):
-            await self._sync_settings()
 
     # ── agy's requests ───────────────────────────────────────────────────
 
@@ -402,11 +330,7 @@ class AcpSession(AgySession):
         return super()._hook_call_id(payload, call_obj, conv)
 
     def _agy_auto(self) -> bool:
-        return self._mode == "auto" and not self._coordinator and not self._sandbox.broken
-
-    def _trusted_answer(self) -> dict[str, Any]:
-        """XO's checks passed: in agy's Auto, agy decides the rest."""
-        return dict(DEFER) if self._agy_auto() else super()._trusted_answer()
+        return self._mode in ("auto", "auto_reviewed") and not self._coordinator
 
     async def on_hook(self, event: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         conv = payload.get("conversationId")
@@ -628,9 +552,16 @@ class AcpSession(AgySession):
                 return
             sid = self.native_id
             mode = self._wanted_mode()
-            if mode != self._agy["mode"]:
-                await self._call("session/set_mode", {"sessionId": sid, "modeId": mode}, timeout=START_TIMEOUT_S)
-                self._agy["mode"] = mode
+            if self._synced_mode is None:
+                self._synced_mode = self._agy["mode"]
+            if mode != self._synced_mode:
+                try:
+                    await self._call("session/set_mode", {"sessionId": sid, "modeId": mode}, timeout=START_TIMEOUT_S)
+                except AcpError as exc:
+                    raise RuntimeFailure("spec_refused", f"agy is in {self._agy['mode']}, the spec asked for {mode}: "
+                                         f"{exc.message}") from exc
+                # The reply acknowledges the change. The current_mode_update may arrive later.
+                self._synced_mode = mode
             if self.model and self.model != self._agy["model"]:
                 await self._call("session/set_model", {"sessionId": sid, "modelId": self.model},
                                  timeout=START_TIMEOUT_S)
@@ -648,10 +579,8 @@ class AcpSession(AgySession):
                                                       f"{effort} isn't applied"})])
                 self._agy["effort"] = effort
 
-    async def update(self, *, model: str | None = None, effort: Effort | None = None,
-                     permission_mode: PermissionMode | None = None) -> SupportReport:
-        """Model, effort and mode change over ACP, at once: agy's process and
-        its conversation carry on."""
+    async def update(self, *, model: str | None = None, effort: Effort | None = None) -> SupportReport:
+        """Apply model and effort changes over ACP in the running process."""
         self._require_live()
         items: list[SupportItem] = []
         if model is not None and model != self.model:
@@ -661,19 +590,6 @@ class AcpSession(AgySession):
         if effort is not None and effort != self._effort:
             self._effort = effort
             items.append(_item("update.effort", "session/set_config_option thought_level"))
-        if permission_mode is not None:
-            if permission_mode == "bypass" and self._spec.permissions.mode != "bypass":
-                items.append(SupportItem(feature="update.permission_mode", support="refused", mechanism="XO's hook",
-                                         enforced_by="none", note="bypass only for a session whose spec asked "
-                                                                  "for it"))
-            elif self._coordinator and permission_mode in a.COORDINATOR_REFUSED:
-                items.append(SupportItem(feature="update.permission_mode", support="refused", mechanism="XO's hook",
-                                         enforced_by="none",
-                                         note=f"{permission_mode} would let a coordinator's workers act unasked"))
-            else:
-                self._mode = permission_mode
-                items.append(SupportItem(feature="update.permission_mode", support="native",
-                                         mechanism="XO's hook and session/set_mode", enforced_by="hook"))
         if items and self._handle is not None:
             try:
                 await self._sync_settings()
@@ -700,4 +616,4 @@ def _item(feature: str, mechanism: str) -> SupportItem:
     return SupportItem(feature=feature, support="native", mechanism=mechanism, enforced_by="cli")
 
 
-__all__ = ["AcpSession", "SandboxState", "AcpError", "sandbox_can_start"]
+__all__ = ["AcpSession", "AcpError"]
