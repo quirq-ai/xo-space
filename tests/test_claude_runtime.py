@@ -74,9 +74,9 @@ class CommandLineTests(unittest.TestCase):
             "--append-system-prompt-file", "<tmp>/run/system.txt", "--settings", "<tmp>/run/settings.json",
             "--add-dir", "/extra", "--thinking-display", "summarized"])
 
-    def test_each_mode_maps_to_claudes_name(self) -> None:
+    def test_claude_mode_argv(self) -> None:
         expected = {"ask": "default", "accept_edits": "acceptEdits", "plan": "plan", "deny_unasked": "dontAsk",
-                    "auto": "auto", "bypass": "bypassPermissions"}
+                    "auto": "auto", "auto_reviewed": "auto", "bypass": "bypassPermissions"}
         for mode, name in expected.items():
             with self.subTest(mode):
                 argv = argv_for(c.SessionSpec(cwd="/w", permissions=c.PermissionPolicy(mode=mode)))
@@ -270,7 +270,7 @@ class CheckAndFeaturesTests(unittest.TestCase):
         self.assertEqual(listed.features["update.effort"].support, "emulated")
         self.assertEqual(listed.features["send_while_running"].behaviour, "steered")
         self.assertEqual(set(listed.features["permissions.mode"].values),
-                         {"ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass"})
+                         {"ask", "accept_edits", "plan", "deny_unasked", "auto", "auto_reviewed", "bypass"})
 
 
 class BinaryTests(unittest.TestCase):
@@ -434,7 +434,8 @@ class FakeClaude:
         return [e for e in self.events if isinstance(e, kind)]
 
     async def finish(self) -> None:
-        await asyncio.wait_for(self.session.close(), 20)
+        if hasattr(self, "session"):
+            await asyncio.wait_for(self.session.close(), 20)
         if self.reader is not None:
             await asyncio.wait_for(self.reader, 20)
         self.env.stop()
@@ -451,6 +452,29 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
     def started(self, *after: dict) -> list[dict]:
         return [*claude.initialize(), claude.user_message(), claude.init(SID), *after]
+
+    async def test_claude_credential_rules_only_when_reviewed(self) -> None:
+        for mode in ("auto", "auto_reviewed", "bypass"):
+            with self.subTest(mode=mode):
+                cli = FakeClaude(claude.initialize())
+                try:
+                    await cli.open(permissions=c.PermissionPolicy(mode=mode))
+                    settings_path = cli.root / "state" / "run" / "cse_test" / "settings.json"
+                    rules = json.loads(settings_path.read_text())["permissions"]["ask"]
+                    if mode == "auto_reviewed":
+                        self.assertIn("Read(~/.ssh/**)", rules)
+                    else:
+                        self.assertEqual(rules, [])
+                finally:
+                    await cli.finish()
+
+    async def test_claude_mode_mismatch_refuses(self) -> None:
+        self.cli = FakeClaude(claude.initialize(mode="default"))
+        with self.assertRaises(c.RuntimeFailure) as caught:
+            await self.cli.open(permissions=c.PermissionPolicy(mode="auto"))
+        self.assertEqual(caught.exception.code, "spec_refused")
+        self.assertIn("default", caught.exception.message)
+        self.assertIn("auto", caught.exception.message)
 
     async def test_open_writes_the_folder_and_close_removes_it(self) -> None:
         self.cli = FakeClaude(claude.initialize())
@@ -773,14 +797,12 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.cli.fake.invocations()), 2)                  # one restart, not two
         self.assertEqual([e.code for e in self.cli.of(c.Notice)], ["restarted"])
 
-    async def test_a_coordinator_cant_be_switched_to_a_mode_that_acts_unasked(self) -> None:
-        self.cli = FakeClaude([*claude.initialize(), {"sleep": 30}])
-        await self.cli.open(orchestration="coordinator", permissions=c.PermissionPolicy(mode="deny_unasked"))
-        for mode in ("accept_edits", "auto"):
-            report = await self.cli.session.update(permission_mode=mode)
-            self.assertEqual(report.items[0].support, "refused", mode)
-        sent = [line["request"]["subtype"] for line in self.cli.stdin() if line.get("type") == "control_request"]
-        self.assertEqual(sent, ["initialize"])
+    async def test_a_coordinator_cant_open_in_a_mode_that_acts_unasked(self) -> None:
+        self.cli = FakeClaude([])
+        for mode in ("accept_edits", "auto", "auto_reviewed", "bypass"):
+            with self.subTest(mode), self.assertRaises(c.SpecRefused):
+                await self.cli.open(orchestration="coordinator", permissions=c.PermissionPolicy(mode=mode))
+        self.assertEqual(self.cli.fake.invocations(), [])
 
     async def test_a_vanished_folder_is_spec_refused_not_a_missing_cli(self) -> None:
         self.cli = FakeClaude([*claude.initialize(), {"sleep": 30}])
@@ -854,19 +876,13 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         await wait_for_event(self.cli.events, c.TurnFinished, count=2)
         self.assertEqual(len([e for e in self.cli.of(c.Notice) if e.code == "credentials_changed"]), 1)
 
-    async def test_update_model_and_mode_live_effort_by_restart(self) -> None:
-        self.cli = FakeClaude([*claude.initialize(), *claude.host_control("set_model"),
-                               *claude.host_control("set_permission_mode"),
-                               {"sleep": 30}])
+    async def test_update_model_live(self) -> None:
+        self.cli = FakeClaude([*claude.initialize(), *claude.host_control("set_model"), {"sleep": 30}])
         await self.cli.open(orchestration="coordinator", permissions=c.PermissionPolicy(mode="deny_unasked"))
-        report = await self.cli.session.update(model="sonnet", permission_mode="deny_unasked")
-        self.assertEqual([(i.feature, i.support) for i in report.items],
-                         [("update.model", "native"), ("update.permission_mode", "native")])
+        report = await self.cli.session.update(model="sonnet")
+        self.assertEqual([(i.feature, i.support) for i in report.items], [("update.model", "native")])
         sent = [line["request"] for line in self.cli.stdin() if line.get("type") == "control_request"]
-        self.assertEqual(sent[1:], [{"subtype": "set_model", "model": "sonnet"},
-                                    {"subtype": "set_permission_mode", "mode": "default"}])
-        refused = await self.cli.session.update(permission_mode="bypass")
-        self.assertEqual(refused.items[0].support, "refused")
+        self.assertEqual(sent[1:], [{"subtype": "set_model", "model": "sonnet"}])
 
     async def test_effort_restarts_the_process_and_resumes(self) -> None:
         self.cli = FakeClaude([*claude.initialize(), claude.user_message(), claude.init(SID),

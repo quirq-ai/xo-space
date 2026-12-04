@@ -25,7 +25,7 @@ from services.cowork_agent.storm.presets.common import ROLES
 #: Every feature storm reads from a runtime's feature list: each runtime lists
 #: each one, as unsupported if it must, never leaves it out.
 READ_FEATURES = ("effort", "interrupt", "runs.read", "runs.stop", "permissions.mode", "permissions.auto",
-                 "mcp_servers", "orchestration", "update.permission_mode", "update.model", "update.effort",
+                 "mcp_servers", "orchestration", "update.model", "update.effort",
                  "send_while_running", "input.images", "project_config_paths", "auth_env", "context.replace_at")
 #: The presets a mixed project starts on any runtime, with their comms role.
 PRESETS = ("thread", "job", "project_coordinator", "workspace_coordinator")

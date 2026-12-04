@@ -33,6 +33,7 @@ from services.cowork_agent.adapters.kept_check import KeptProbe
 from services.cowork_agent.adapters.claude_code.lifecycle import CLI_PATH_ENV, DEFAULT_BINARY, find_binary  # noqa: F401 - re-exported
 from services.cowork_agent.adapters.contract import (
     CONTRACT_VERSION,
+    REVIEWED_BY_HOST,
     FeatureList,
     Host,
     Launcher,
@@ -186,8 +187,9 @@ class ClaudeRuntime:
             raise RuntimeFailure("spec_refused", f"not a session id: {session_id!r} (letters, digits, _ and -)")
         report = self.check(spec)
         native_id = spec.resume if spec.resume and not spec.fork else str(uuid.uuid4())
-        home = Path.home()
-        rules = credential_ask_rules(home, quirq_state_dir(), AGY_TOKEN_FILE.expanduser())
+        rules = ()
+        if spec.permissions.mode in REVIEWED_BY_HOST:
+            rules = credential_ask_rules(Path.home(), quirq_state_dir(), AGY_TOKEN_FILE.expanduser())
         session = ClaudeSession(session_id=session_id, native_id=native_id, spec=spec, report=report, host=host,
                                 binary=self.binary(), folder=run_dir() / session_id, claude_home=self.claude_home,
                                 guard=self._guard_for(await self._account()), credential_rules=rules)

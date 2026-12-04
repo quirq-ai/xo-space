@@ -227,8 +227,7 @@ class PluggableTests(unittest.TestCase):
                 specs = [build(name, agent=m.name) for m in all_agents()]
                 self.assertTrue(all(r == specs[0] for r in specs))
 
-    def test_presets_skip_approvals_only_for_trusted_codex_auto(self) -> None:
-        """Non-bypass modes keep their approval checks, except for trusted Codex auto."""
+    def test_presets_keep_approval_checks_in_non_bypass_modes(self) -> None:
         self.assertEqual(sorted(ARGV), runtime_providers(), "a runtime without its argv builder here")
         modes = [m for m in CLAUDE.features["permissions.mode"].values if m != "bypass"]
         for runtime, (argv_of, bypassed) in ARGV.items():
@@ -241,9 +240,11 @@ class PluggableTests(unittest.TestCase):
                     self.assertFalse([a for a in argv if any(flag in a for flag in (*SKIP_FLAGS, *CODEX_SKIP_FLAGS,
                                                                                     *AGY_SKIP_FLAGS, *ACP_SKIP_FLAGS))],
                                      argv)
-                    # Codex's trusted auto deliberately uses approvalPolicy never.
-                    # Review modes and coordinators must continue to ask the host.
-                    self.assertEqual(bypassed(argv), runtime == "codex" and spec.permissions.mode == "auto", argv)
+                    self.assertFalse(bypassed(argv), argv)
+                    if runtime == "codex" and spec.permissions.mode == "auto":
+                        params = json.loads(argv[-1])
+                        self.assertEqual((params["approvalPolicy"], params["sandbox"], params["approvalsReviewer"]),
+                                         ("on-request", "workspace-write", "auto_review"))
 
     def test_the_prompts_name_no_cli_and_no_cli_tool(self) -> None:
         agents = [m.name for m in all_agents()]

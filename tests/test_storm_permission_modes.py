@@ -100,7 +100,7 @@ class PermissionModeTests(ReviewTestCase):
                 decisions.append(await host.decide_permission(request))
                 return await super().open(spec, host, session_id=session_id)
 
-        kit.scenario([*claude.initialize(mode="dontAsk"), claude.user_message(), claude.init(SID),
+        kit.scenario([*claude.initialize(), claude.user_message(), claude.init(SID),
                       *claude.text_turn(SID, "done"), claude.idle(SID)])
         engine = await kit.boot_with(RequestsDuringOpen(claude_home=kit.home / ".claude"), desk=self.queue)
         await self.queue.start(engine)

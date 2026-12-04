@@ -160,7 +160,7 @@ def interruptible(session_id: str, steps: list[dict[str, Any]], *, pace: float =
                      result(session_id, "", subtype="error_during_execution", terminal_reason="aborted_streaming")]}
 
 
-def initialize(*, version: str = VERSION.split()[0], mode: str = "default",
+def initialize(*, version: str = VERSION.split()[0], mode: str = "$launch_mode",
                models: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Expect ``initialize`` and answer it the way 2.1.301 does (the keys the
     runtime reads: version, starting permission mode, models)."""

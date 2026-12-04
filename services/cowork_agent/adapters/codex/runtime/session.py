@@ -66,7 +66,7 @@ from services.cowork_agent.adapters.contract import (
     Host,
     Notice,
     PermissionDecision,
-    PermissionMode,
+    REVIEWED_BY_HOST,
     PermissionRequest,
     PermissionRequested,
     PermissionResolved,
@@ -246,6 +246,8 @@ class CodexSession:
         thread_id = info.get("id")
         if not isinstance(thread_id, str) or not thread_id:
             raise RuntimeFailure("protocol", "codex started no thread (thread/start answered without an id)")
+        if not spec.fork:
+            self._confirm_permissions(result)
         self.native_id = thread_id
         self._wire.thread_id = thread_id
         await self._check_comms()
@@ -258,6 +260,16 @@ class CodexSession:
             notices.append(Out(Notice, {"code": "model_unknown",
                                         "message": f"codex runs {result['model']}, not {spec.model}"}))
         return notices
+
+    def _confirm_permissions(self, result: dict[str, Any]) -> None:
+        expected = p.turn_permissions(self._mode)
+        sandbox = result.get("sandbox")
+        actual = {"approvalPolicy": result.get("approvalPolicy"),
+                  "approvalsReviewer": result.get("approvalsReviewer"),
+                  "sandboxPolicy": {"type": sandbox.get("type") if isinstance(sandbox, dict) else None}}
+        if actual != expected:
+            raise RuntimeFailure("spec_refused", f"codex started with {actual}, the spec asked for "
+                                 f"{self._mode} ({expected})")
 
     async def _check_comms(self) -> None:
         """Reuse this thread's initialized connections; optional servers never gate it."""
@@ -528,7 +540,8 @@ class CodexSession:
         run = self._wire.run_of(params.get("threadId"))
         call = describe_command(params)
         cwd = params.get("cwd") if isinstance(params.get("cwd"), str) else self._spec.cwd
-        if await asyncio.to_thread(skill_read, params.get("commandActions"), cwd, self._codex_home):
+        if self._mode in REVIEWED_BY_HOST and await asyncio.to_thread(
+                skill_read, params.get("commandActions"), cwd, self._codex_home):
             return {"decision": "accept"}       # codex reading its own skills, as claude's Skill tool
         item_id = params.get("itemId") if isinstance(params.get("itemId"), str) else None
         req = self._request(request_id, run, item_id, call, {"command": call.command or "", "cwd": cwd},
@@ -564,15 +577,11 @@ class CodexSession:
         return decision
 
     def _accepts_edits(self) -> bool:
-        """``accept_edits``, and this runtime's emulated ``auto`` (codex's own
-        reviewer can't run here: ch 03 §4, C-auto2), take a thread's own
-        edits unasked. Never a coordinator's."""
-        return not self._coordinator and self._mode in ("accept_edits", "auto")
+        """In ``accept_edits``, a thread can make its own edits without asking."""
+        return not self._coordinator and self._mode == "accept_edits"
 
     async def _permissions_approval(self, request_id: Any, params: dict[str, Any]) -> dict[str, Any]:
-        """codex asks for more than its sandbox allows. No session runs one
-        (§0.67), so this only comes from a sub-agent's or a tool's own
-        profile: the host decides, and nothing more is granted on a no."""
+        """Pass Codex's request for wider sandbox permissions to the host."""
         run = self._wire.run_of(params.get("threadId"))
         wanted = params.get("permissions") if isinstance(params.get("permissions"), dict) else {}
         reason = params.get("reason") if isinstance(params.get("reason"), str) else None
@@ -856,10 +865,8 @@ class CodexSession:
             await handle.terminate(KILL_GRACE_S)
             await self._await_end(handle)
 
-    async def update(self, *, model: str | None = None, effort: Effort | None = None,
-                     permission_mode: PermissionMode | None = None) -> SupportReport:
-        """codex takes model, effort and approval policy with each
-        ``turn/start``: every change applies from the next turn, no restart."""
+    async def update(self, *, model: str | None = None, effort: Effort | None = None) -> SupportReport:
+        """Apply model and effort changes from the next ``turn/start``."""
         self._require_live()
         items: list[SupportItem] = []
         if model is not None:
@@ -869,20 +876,6 @@ class CodexSession:
         if effort is not None:
             self._spec = replace(self._spec, effort=effort)
             items.append(_native("update.effort", "turn/start.effort"))
-        if permission_mode is not None:
-            if permission_mode == "bypass" and self._spec.permissions.mode != "bypass":
-                items.append(SupportItem(feature="update.permission_mode", support="refused",
-                                         mechanism="turn/start.approvalPolicy", enforced_by="none",
-                                         note="bypass only for a session whose spec asked for it"))
-            elif self._coordinator and permission_mode in p.COORDINATOR_REFUSED:
-                items.append(SupportItem(feature="update.permission_mode", support="refused",
-                                         mechanism="turn/start.approvalPolicy", enforced_by="none",
-                                         note=f"{permission_mode} would let a coordinator's workers act unasked"))
-            else:
-                self._mode = permission_mode
-                items.append(SupportItem(feature="update.permission_mode", support="native",
-                                         mechanism="this runtime's answers + turn/start.approvalPolicy",
-                                         enforced_by="host"))
         return SupportReport(items=tuple(items))
 
     async def stop_run(self, run_id: str) -> None:
