@@ -12,6 +12,30 @@ from tests.fakes import acp_native, install
 from tests.storm_engine_kit import Kit, message
 
 
+class PermissionModeTests(unittest.TestCase):
+    def test_grok_meta_per_mode(self):
+        runtime = storm.load_runtime("grok_build")
+        for mode, auto, yolo, enforced_by in (("auto", True, False, "cli"),
+                                              ("auto_reviewed", True, False, "hook"),
+                                              ("bypass", False, True, "cli")):
+            with self.subTest(mode):
+                spec = c.SessionSpec(cwd="/work", permissions=c.PermissionPolicy(mode=mode))
+                self.assertEqual(runtime.session_meta(spec), {"autoMode": auto, "yoloMode": yolo})
+                self.assertEqual(runtime.check(spec).weakest("permissions.mode").enforced_by, enforced_by)
+        features = runtime.features().features
+        self.assertEqual(features["permissions.auto"].support, "native")
+        self.assertNotIn("update.permission_mode", features)
+
+    def test_acp_check_refuses_auto_for_coordinator(self):
+        runtime = storm.load_runtime("grok_build")
+        for mode in ("auto", "auto_reviewed", "bypass"):
+            with self.subTest(mode), self.assertRaises(c.SpecRefused) as caught:
+                runtime.check(c.SessionSpec(cwd="/work", orchestration="coordinator",
+                                            tools=c.ToolPolicy(preset="read_only"),
+                                            permissions=c.PermissionPolicy(mode=mode)))
+            self.assertEqual(caught.exception.report.weakest("permissions.mode").support, "refused")
+
+
 class ObservationTests(unittest.TestCase):
     def test_messages_and_prompt_details(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -52,8 +52,7 @@ def acp_line_for(agent: str):
 
 def acp_bypassed(argv: list[str]) -> bool:
     session = json.loads(argv[-1])
-    return any(flag in argv for flag in ACP_SKIP_FLAGS) or any(session["meta"].get(key)
-                                                                for key in ("autoMode", "yoloMode"))
+    return any(flag in argv for flag in ACP_SKIP_FLAGS) or session["meta"].get("yoloMode") is True
 
 
 ARGV = {"claude_code": (argv_for, lambda argv: argv[argv.index("--permission-mode") + 1] == "bypassPermissions"),
