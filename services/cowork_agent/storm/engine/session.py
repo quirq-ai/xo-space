@@ -221,6 +221,7 @@ class LiveSession:
         self.meta = meta
         self.runtime = runtime
         self.spec = spec
+        self.opened_mode: c.PermissionMode | None = None
         self.epoch = epoch
         self.native_id = native_id
         self._native_input_possible = True   # legacy/imported ids have no proof of an empty native session
@@ -234,7 +235,7 @@ class LiveSession:
         self.attached_at = engine.clock.monotonic()
         self.close_reason: str | None = None
         self.recycle = False
-        self.respawn = False                 # an update cleared an override: release at idle, restart on the new spec
+        self.respawn = False                 # release at idle, restart on the updated spec
         self.pending_effort: c.Effort | None = None
         self.interrupting = False
         self.interrupted_turn: str | None = None    # the turn "send now" interrupted
@@ -372,6 +373,7 @@ class LiveSession:
         except BaseException:
             await self._released()          # no pump will run
             raise
+        self.opened_mode = spec.permissions.mode
         self.native_id = self.session.native_id
         fresh = not spec.resume and spec.persist
         self._native_input_possible = not (fresh or empty)
