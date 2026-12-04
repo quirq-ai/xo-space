@@ -29,7 +29,7 @@ PERSONAS = {"create_persona", "list_personas"}
 TIMERS = {"wake_me", "cancel_wake", "lease", "release"}
 DESIGN = {
     "workspace-coordinator": {"post_message", "react", "no_reply_needed", "forward_to_project", "no_such_project",
-                              "propose_project", "list_projects", "fetch_project_card", "fetch_timeline",
+                              "propose_project", "list_projects", "fetch_project_card", "fetch_thread", "fetch_timeline",
                               "read_memory", "update_memory", "ask", "withdraw_ask", "list_review",
                               "annotate_review", "fetch_messages", "read_state", "handoff_note", *JOBS, *PERSONAS,
                               *TIMERS},
@@ -306,9 +306,8 @@ class LinesOfTalkTests(CommsTestCase):
         self.assertEqual(self.rows("SELECT kind, cause, from_session, to_session FROM hops WHERE id = ?",
                                    (answered["hop_id"],)), [("answer", asked["hop_id"], ws, self.pc)])
         self.assertEqual(self.rows("SELECT state FROM hops WHERE id = ?", (asked["hop_id"],)), [("answered",)])
-        # The workspace reaches a thread only through its project: it has no tool for one.
-        self.assertFalse(set(await self.tool_names(ws_token)) & {"message_thread", "fetch_thread",
-                                                                 "create_task"})
+        # The workspace reaches a thread only through its project: it can read one serving its request, no more.
+        self.assertFalse(set(await self.tool_names(ws_token)) & {"message_thread", "create_task"})
 
     async def test_forwarding_copies_the_owners_words_and_carries_the_path(self) -> None:
         workspace = await self.chats.workspace()
@@ -1023,3 +1022,97 @@ class SchemaLimitTests(unittest.TestCase):
 
     def test_only_a_question_takes_options(self) -> None:
         self.assertIn("only a question takes options", tools.TOOLS["ask"][1])
+
+
+class WorkspaceRequestTests(CommsTestCase):
+    """The owner's requests the workspace forwards (``chats/requests.py``):
+    opened only by the owner's own words, told back once per outcome, never
+    touching the hops' own states nor a thread's call."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        await self.boot()
+        self.chat = await self.project()
+        self.pc = await self.coordinator(self.chat)
+        self.pc_token = await self.token(self.pc)
+        self.workspace = await self.chats.workspace()
+        self.ws = await self.coordinator(self.workspace)
+        self.ws_token = await self.token(self.ws)
+
+    async def _forward(self, text: str = "In demo, add dark mode") -> tuple[dict, dict]:
+        said = await self.owner_message(self.workspace, text)
+        forwarded = await self.call(self.ws_token, "forward_to_project", project="demo",
+                                    context_message_ids=[said["id"]], ack="Sent to demo for dark mode.")
+        return said, forwarded
+
+    async def _thread(self, forwarded: dict) -> str:
+        """The project's coordinator starts a thread on the copy; the thread's token."""
+        [copy] = forwarded["forwarded_message_ids"]
+        started = await self.call(self.pc_token, "create_task", message_id=copy, title="Dark mode",
+                                  instructions="x", **CHOICE)
+        return await self.token(started["session_id"])
+
+    def told(self) -> list[tuple[str, str, str]]:
+        return [w for w in self.wakes(self.ws) if w[0].startswith("wsreq:")]
+
+    async def test_a_relay_between_projects_opens_no_request_and_posts_nothing_here(self) -> None:
+        said = await self.owner_message(self.chat, "Ask xc to build the composer")
+        await self.project("xc")
+        asked = await self.call(self.pc_token, "ask", to="workspace", question="Please have xc build this.",
+                                context_message_ids=[said["id"]])
+        carried = json.loads(self.rows("SELECT message_ids FROM hops WHERE id = ?", (asked["hop_id"],))[0][0])
+        sent = await self.call(self.ws_token, "forward_to_project", project="xc", ask_id=asked["hop_id"],
+                               context_message_ids=carried, ack="should not post")
+        self.assertNotIn("request_id", sent)
+        self.assertEqual(self.rows("SELECT count(*) FROM workspace_requests"), [(0,)])
+        self.assertEqual(self.rows("SELECT count(*) FROM messages WHERE chat_id = ? AND author_kind = 'agent'",
+                                   (self.workspace["id"],)), [(0,)])
+
+    async def test_a_projects_ask_to_the_workspace_leaves_the_request_open(self) -> None:
+        said, forwarded = await self._forward()
+        self.assertEqual(forwarded["request_id"], forwarded["hop_id"])
+        self.assertEqual(self.rows("SELECT state, message_id FROM workspace_requests"), [("open", said["id"])])
+        self.assertEqual(self.rows("SELECT author_kind, text FROM messages WHERE chat_id = ? AND author_kind = "
+                                   "'agent'", (self.workspace["id"],)), [("agent", "Sent to demo for dark mode.")])
+        await self.kit.engine.write(lambda w: rows.set_hop_state(w, forwarded["hop_id"], "delivered"))
+        await self.call(self.pc_token, "ask", to="workspace", question="Dark or high-contrast?",
+                        context_message_ids=forwarded["forwarded_message_ids"])
+        self.assertEqual(self.rows("SELECT state FROM workspace_requests"), [("open",)])
+        self.assertEqual(self.told(), [])
+
+    async def test_a_result_tells_the_workspace_once_and_still_wakes_the_project(self) -> None:
+        said, forwarded = await self._forward()
+        thread_token = await self._thread(forwarded)
+        [(ts,)] = self.rows("SELECT thread_ts FROM workspace_request_threads")
+        before = len(self.wakes(self.pc))
+        done = await self.call(thread_token, "submit_result", summary="Dark mode added.")
+        again = await self.call(thread_token, "submit_result", summary="Dark mode added.")
+        self.assertEqual(again["result_id"], done["result_id"])
+        [(wake_id, priority, text)] = self.told()
+        self.assertEqual((wake_id, priority), (f"wsreq:{forwarded['hop_id']}:done:{done['result_id']}", "later"))
+        self.assertIn("In demo, add dark mode", text)
+        self.assertGreater(len(self.wakes(self.pc)), before, "the project's coordinator is woken as before")
+        self.assertEqual(self.rows("SELECT state FROM workspace_requests"), [("done",)])
+        self.assertEqual(self.rows("SELECT from_role, from_session, state FROM hops WHERE wake_id = ?", (wake_id,)),
+                         [("xo", None, "sent")])
+        state = await self.call(self.ws_token, "read_state")
+        [request] = state["requests"]
+        self.assertEqual((request["state"], request["owner_message_id"]), ("done", said["id"]))
+        self.assertEqual(request["threads"][0]["task"]["latest_result"]["summary"], "Dark mode added.")
+        self.assertEqual((await self.call(self.ws_token, "fetch_thread", thread_id=ts))["thread_id"], ts)
+        other = await self.owner_message(self.chat, "Something else")
+        await self.call(self.pc_token, "create_task", message_id=other["id"], title="Other", instructions="x",
+                        **CHOICE)
+        self.assertIn("serves none", await self.refused(self.ws_token, "fetch_thread", thread_id=other["id"]))
+
+    async def test_a_stopped_workspace_never_fails_a_threads_result(self) -> None:
+        from services.cowork_agent.storm.records import intents
+        _said, forwarded = await self._forward()
+        thread_token = await self._thread(forwarded)
+        await self.kit.engine.write(lambda w: intents.set_intent(w, scope="session", scope_id=self.ws, key="run",
+                                                                 value="stopped"))
+        await self.call(thread_token, "submit_result", summary="Dark mode added.")
+        self.assertEqual(self.told(), [])
+        self.assertEqual(self.rows("SELECT state FROM workspace_requests"), [("done",)])
+        self.assertEqual(self.rows("SELECT count(*) FROM hops WHERE wake_id LIKE 'wsreq:%'"), [(1,)],
+                         "the status is kept for its next turn's read_state")

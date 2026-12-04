@@ -36,12 +36,13 @@ import hashlib
 import json
 import mimetypes
 import os
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Mapping
 
 from services.cowork_agent.scopes import VisualizerScope
 from services.cowork_agent.storm import jobs as storm_jobs
-from services.cowork_agent.storm.chats import lifecycle, memory, recycle, rows
+from services.cowork_agent.storm.chats import lifecycle, memory, recycle, requests, rows
 from services.cowork_agent.storm.chats import shared as shared_files
 from services.cowork_agent.storm.comms import args as a
 from services.cowork_agent.storm.comms import timers
@@ -68,7 +69,7 @@ from services.cowork_agent.storm.records import timers as timer_records
 from services.cowork_agent.visualizer.todo_status import TODO_STATUSES
 from services.cowork_agent.visualizer.todos_store import TodosStoreError
 from services.git_safe import git
-from services.timestamps import parse_ts
+from services.timestamps import iso as iso_dt, parse_ts
 from utils.commands import CommandSpecError, safe_arg
 
 SHARE_MAX_BYTES = 50 * 1024 * 1024
@@ -367,6 +368,9 @@ async def submit_result(t: ToolCall) -> dict[str, Any]:
                 note=f"Thread “{thread['title']}” handed back round {number} of task {task.id} with "
                      f"{len(artifacts)} artifact(s){FOUND.get(found, '')}: {summary}",
                 notes=[TELL_OWNER] if thread["job"] and (notify == "always" or found) else ())
+        if thread is not None:      # a request of the owner's in the workspace this thread serves hears it too
+            requests.for_thread(w, chat_id=caller.chat_id, thread=thread, what="done", cause=result.id,
+                                note=summary, state="done", states=("open", "stopped"))
         recorded = t.record(w, {"result_id": result.id, "task_id": task.id, "round": number,
                                 "task_state": task.state, "artifacts": json.loads(result.artifacts),
                                 "note": SUBMITTED}, task_id=task.id, result_id=result.id,
@@ -501,5 +505,31 @@ async def read_state(t: ToolCall) -> dict[str, Any]:
                                            "created_at"), r)) for r in w.execute(
                 "SELECT id, thread_ts, kind, risk, blocking, title, created_at FROM review_items WHERE chat_id = ? "
                 "AND state = 'open' ORDER BY urgency, seq", (caller.chat_id,))]
+        if caller.role == "workspace-coordinator" and caller.chat_id:
+            out["requests"] = _requests_view(w, caller.chat_id)
         return out
     return await t.write(fn)
+
+
+#: How many of the workspace's requests read_state lists.
+REQUESTS_LISTED = 20
+
+
+def _requests_view(w: Writes, workspace_chat: str) -> list[dict[str, Any]]:
+    """The owner's requests the workspace forwarded (``chats/requests.py``):
+    the live ones and those that changed in the last week, each with the
+    threads serving it and their tasks."""
+    since = iso_dt(parse_ts(w.now) - timedelta(days=requests.LISTED_DAYS))
+    out = []
+    for request in requests.of_workspace(w, workspace_chat, since=since, limit=REQUESTS_LISTED):
+        chat = w.execute("SELECT project_name, project_pid FROM chats WHERE id = ?",
+                         (request["project_chat"],)).fetchone()
+        served = []
+        for chat_id, ts in requests.threads(w, request["id"]):
+            task = tasks.of_thread(w, chat_id, ts)
+            served.append({"thread_id": ts, "task": _task_view(w, task) if task else None})
+        out.append({"request_id": request["id"], "project": (chat[0] or chat[1]) if chat else None,
+                    "owner_message_id": request["message_id"], "asked": request["excerpt"],
+                    "state": request["state"], "outcome": request["outcome"], "updated_at": request["updated_at"],
+                    "threads": served})
+    return out

@@ -229,6 +229,31 @@ CREATE TABLE hops (
 CREATE INDEX hops_by_thread ON hops (chat_id, thread_ts, created_at);
 CREATE INDEX hops_by_line ON hops (from_session, to_session, state);
 
+-- What the owner asked the workspace coordinator that it handed to a project
+-- (v11, chats/requests.py): opened by a forward of the owner's own workspace
+-- message, linked to the threads the project's coordinator gave it, and moved
+-- by their outcomes, each of which XO tells the workspace coordinator. Relays
+-- between projects (a forward with ask_id) never make one.
+CREATE TABLE workspace_requests (
+    id             TEXT PRIMARY KEY,          -- the forward hop that carried it
+    workspace_chat TEXT NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+    project_chat   TEXT NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+    message_id     TEXT NOT NULL,             -- the owner's message in the workspace chat
+    excerpt        TEXT NOT NULL,             -- its first words, redacted: outlives a deleted copy
+    state          TEXT NOT NULL CHECK (state IN ('open', 'answered', 'done', 'stopped', 'failed', 'cancelled')),
+    outcome        TEXT,                      -- the last outcome XO told the workspace coordinator
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+CREATE INDEX workspace_requests_by_chat ON workspace_requests (workspace_chat, state, updated_at);
+CREATE TABLE workspace_request_threads (
+    request_id TEXT NOT NULL REFERENCES workspace_requests (id) ON DELETE CASCADE,
+    chat_id    TEXT NOT NULL,
+    thread_ts  TEXT NOT NULL,
+    PRIMARY KEY (request_id, chat_id, thread_ts)
+);
+CREATE INDEX workspace_request_threads_by_thread ON workspace_request_threads (chat_id, thread_ts);
+
 -- ── the engine (ch 07) ──────────────────────────────────────────────────────
 
 CREATE TABLE sessions (

@@ -34,6 +34,9 @@ DENY = ("edit", "create", "delete", "web_fetch", "web_search", "worktree", "sche
 REQUIRES = ("orchestration", "tools.deny", "permissions.mode")
 #: A coordinator thinks little and delegates (PoC coordinator.json, D49).
 EFFORT = "low"
+#: The workspace coordinator answers the owner from reading and manages work across projects: more thought.
+#: A chat's own setting still wins.
+EFFORTS = {"workspace_coordinator": "medium"}
 
 
 def build(ctx: PresetContext, features: FeatureList) -> PresetResult:
@@ -43,7 +46,7 @@ def build(ctx: PresetContext, features: FeatureList) -> PresetResult:
     spec = SessionSpec(
         cwd=ctx.cwd,
         model=ctx.intelligence.model,
-        effort=intended_effort(ctx.intelligence, features, EFFORT),
+        effort=intended_effort(ctx.intelligence, features, EFFORTS.get(ctx.preset, EFFORT)),
         system_prompt=role_prompt(ctx.preset),
         tools=ToolPolicy(preset="read_only", allow=(*READ_SET, f"mcp:{ctx.comms.name}/*"), deny=DENY),
         permissions=PermissionPolicy(mode="deny_unasked"),

@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from services.cowork_agent.storm import chats as chats_pkg
-from services.cowork_agent.storm.chats import attachments, envelope, rows, shared
+from services.cowork_agent.storm.chats import attachments, envelope, requests, rows, shared
 from services.cowork_agent.storm.comms import args as a
 from services.cowork_agent.storm.comms.calls import CitationRefused, CommsError, ToolCall
 from services.cowork_agent.storm.comms.tools import (
@@ -331,6 +331,7 @@ async def forward_to_project(t: ToolCall) -> dict[str, Any]:
     message_ids = a.ids(t.args, "context_message_ids", limit=MAX_CITED)
     note = a.text(t.args, "note", required=False)
     ask_id = a.text(t.args, "ask_id", required=False, limit=ID_MAX)
+    ack = a.text(t.args, "ack", required=False, limit=LINE_MAX)
     if not message_ids and not note:
         raise CommsError("empty_forward", "Pass the owner's message ids in context_message_ids, a note, or both.")
     if name not in await asyncio.to_thread(chats_pkg.project_folders):
@@ -354,7 +355,7 @@ async def forward_to_project(t: ToolCall) -> dict[str, Any]:
         # Each copy keeps its true author (an agent's proposal cited beside the owner's "yes" stays an
         # agent's) and its root. A message whose root is in the target chat already isn't copied back
         # into it: the root itself is cited (``home``), and it wakes no one as a new message would.
-        copies, home = [], []
+        copies, home, owners = [], [], []
         for m in originals:
             root = rows.root_of(w, m)
             here = rows.get_message(w, root["message_id"]) if root["chat_id"] == target["id"] else None
@@ -363,6 +364,8 @@ async def forward_to_project(t: ToolCall) -> dict[str, Any]:
             else:
                 copies.append(rows.forwarded_copy(w, m, chat_id=target["id"], via=via,
                                                   attachments=carried.get(m["id"])))
+                if ask is None and requests.owners_message(w, m, t.caller.chat_id):
+                    owners.append(m)
         if ask is not None:
             question = None if onward else ask
         else:
@@ -385,7 +388,14 @@ async def forward_to_project(t: ToolCall) -> dict[str, Any]:
         _handoff(w, coordinator, hop_id, "\n\n".join(parts), kind)
         if onward:
             passed.update(ask=ask, hop_id=hop_id, copies=[m["id"] for m in (*home, *copies)])
+        # The owner's own words handed on (never a relay between projects): a request the workspace follows.
+        request = requests.open_request(w, hop_id=hop_id, workspace_chat=t.caller.chat_id, project_chat=target["id"],
+                                        message=owners[-1]) if owners else None
+        if ack and ask is None:             # a relay is never answered in the owner's chat
+            rows.add_message(w, chat_id=t.caller.chat_id, author_kind="agent", author_id=t.caller.role,
+                             author_session_id=t.caller.session_id, text=ack)
         return t.record(w, {"project": name, "hop_id": hop_id, "forwarded_message_ids": [m["id"] for m in copies],
+                            **({"request_id": request["id"]} if request else {}),
                             "receipt": _receipt(w, f"deleg:{hop_id}"),
                             **({"cited_in_place": [m["id"] for m in home]} if home else {})})
     result = await chats.with_coordinator(target, fn)
@@ -557,6 +567,8 @@ async def create_task(t: ToolCall) -> dict[str, Any]:
         task, _made = tasks.create(w, chat_id=chat["id"], thread_ts=anchor_id, title=title, instructions=instructions,
                                    asked_by=FOUNDER if founders_own(anchor) else caller.session_id,
                                    by=caller.session_id, request_key=key, goal_id=goal.id if goal else None)
+        for request in requests.for_call(w, caller.session_id, [anchor_id, *(m["id"] for m in cited)]):
+            requests.link(w, request["id"], chat["id"], anchor_id)
         return t.record(w, {"task_id": task.id, "thread_id": anchor_id, "session_id": thread_session,
                             "hop_id": hop_id, **({"note": note} if note else {})}, task_id=task.id)
     # An agent always chooses the thread's model and effort (§0.105); a decision model may be unsure (D12).
@@ -606,6 +618,8 @@ async def message_thread(t: ToolCall) -> dict[str, Any]:
         accepted = _accept(w, t, thread, question, task, agent, model) if accept else None
         if accepted is None and task is not None and task.state != "open":
             tasks.move(w, task, state="open", actor=caller.session_id)
+            for request in requests.of_thread(w, caller.chat_id, thread_id, states=("stopped",)):
+                requests.move(w, request, state="open", outcome=None)
         picked = chosen or ("steer" if question else "next")
         delivery = THREAD_DELIVERY[picked]
         turn = _running_turn(w, thread["session_id"]) if delivery else None
@@ -629,6 +643,8 @@ async def message_thread(t: ToolCall) -> dict[str, Any]:
                      message_ids=[m["id"] for m in cited], note=note, wake_id=f"deleg:{hop_id}")
         if question:
             rows.set_hop_state(w, question["id"], "answered")
+        for request in requests.for_call(w, caller.session_id, [m["id"] for m in cited]):
+            requests.link(w, request["id"], caller.chat_id, thread_id)
         folder = attachments.chat_folder(rows.get_chat(w, caller.chat_id))
         _handoff(w, thread["session_id"], hop_id, envelope.relay(
             sender_role=caller.role, sender_session=caller.session_id, cited=cited, note=note, reason=kind,
@@ -667,6 +683,9 @@ def _accept(w: Writes, t: ToolCall, thread: Mapping[str, Any], question: Mapping
                                    summary=question["note"], artifacts=[], cost_usd=cost,
                                    request_key=ledger.request_key("accept_as_result", question["id"]))
     task = tasks.move(w, task, state="done", actor=t.caller.session_id)
+    if _made:
+        requests.for_thread(w, chat_id=thread["chat_id"], thread=thread, what="done", cause=result.id,
+                            note=question["note"] or "", state="done", states=("open", "stopped"))
     return {"result_id": result.id, "round": tasks.round_of(w, task, result.id)}
 
 
@@ -691,6 +710,8 @@ async def stop_thread(t: ToolCall) -> dict[str, Any]:
         task = tasks.of_thread(w, t.caller.chat_id, thread_id)
         if task is not None:
             tasks.move(w, task, state="stopped", actor=t.caller.session_id)
+        requests.for_thread(w, chat_id=t.caller.chat_id, thread=thread, what="stopped",
+                            cause=result.turn_id or w.now, note=reason, state="stopped", states=("open",))
         _control(w, t, thread, action="stop", reason=reason, turn_id=result.turn_id or (turn or {}).get("id"),
                  say=f"The project coordinator stopped this thread: {reason}" if result.stopped else None)
         return {"thread_id": thread_id, "stopped": result.stopped}
@@ -896,7 +917,8 @@ async def fetch_thread(t: ToolCall) -> dict[str, Any]:
     limit = a.limit(t.args, FETCH_THREAD)
 
     def fn(w: Writes) -> dict[str, Any]:
-        thread = _thread(w, t, thread_id)
+        thread = _request_thread(w, t, thread_id) if t.caller.role == "workspace-coordinator" else _thread(
+            w, t, thread_id)
         task = tasks.of_thread(w, thread["chat_id"], thread["ts"])
         root = rows.get_message(w, thread["ts"])
         recent = rows.latest_messages(w, chat_id=thread["chat_id"], thread_ts=thread["ts"], limit=limit)
@@ -907,6 +929,21 @@ async def fetch_thread(t: ToolCall) -> dict[str, Any]:
                 "card": rows.latest_card(w, thread["chat_id"], thread["ts"]), "root": _brief(root) if root else None,
                 "messages": [_brief(m) for m in recent]}
     return await t.write(fn)
+
+
+def _request_thread(w: Writes, t: ToolCall, thread_id: str | None) -> dict[str, Any]:
+    """For the workspace coordinator, a project thread that serves one of
+    its requests (read_state lists them); any other is the project's own."""
+    if not thread_id:
+        raise CommsError("invalid_argument", "Name the thread: thread_id, from read_state's requests.")
+    for (chat_id,) in w.execute("SELECT DISTINCT chat_id FROM workspace_request_threads WHERE thread_ts = ?",
+                                (thread_id,)).fetchall():
+        if requests.serves(w, t.caller.chat_id, chat_id, thread_id):
+            thread = rows.get_thread(w, chat_id, thread_id)
+            if thread is not None:
+                return thread
+    raise CommsError("not_your_request", f"Thread {thread_id} serves none of your requests; read_state lists the "
+                                         "threads that do. Ask its project with forward_to_project instead.")
 
 
 async def fetch_timeline(t: ToolCall) -> dict[str, Any]:

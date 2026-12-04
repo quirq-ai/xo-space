@@ -11,7 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from services.cowork_agent.storm.chats import ChatRefused, attachments, rows, thread_scope
+from services.cowork_agent.storm.chats import ChatRefused, attachments, requests, rows, thread_scope
 from services.cowork_agent.storm.engine import Writes
 from services.cowork_agent.storm.engine.ports import iso
 from services.cowork_agent.storm.records import leases, ledger, tasks, timers
@@ -358,6 +358,11 @@ def _purge_rows(w: Writes, engine: Any, chat_id: str, ts: str, sessions: list[st
     task = tasks.of_thread(w, chat_id, ts)
     if task is not None and task.state not in tasks.ENDED:
         tasks.move(w, task, state="cancelled", actor=ledger.FOUNDER)     # its timers and leases go with it
+    thread = rows.get_thread(w, chat_id, ts)
+    if thread is not None:                  # the workspace hears of it before its links go
+        requests.for_thread(w, chat_id=chat_id, thread=thread, what="cancelled", cause=f"deleted:{ts}",
+                            note="The owner deleted the thread.", state="cancelled")
+    w.execute("DELETE FROM workspace_request_threads WHERE chat_id = ? AND thread_ts = ?", (chat_id, ts))
     for timer in timers.addressed(w, chat_id=chat_id, role="thread", thread_ts=ts):
         timers.end(w, timer, state="cancelled", reason="its thread was deleted", actor=ledger.FOUNDER)
     for session_id in sessions:

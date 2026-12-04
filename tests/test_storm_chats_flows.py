@@ -91,7 +91,8 @@ class WorkspaceFlowTests(FlowTestCase):
     async def test_workspace_to_project_to_thread_with_every_hop_recorded(self) -> None:
         await self.boot_roles({
             WS: [*start("ws", bind="MID"),
-                 claude.mcp_call("forward_to_project", {"project": "demo", "context_message_ids": ["$MID"]}),
+                 claude.mcp_call("forward_to_project", {"project": "demo", "context_message_ids": ["$MID"],
+                                                        "ack": "Sent to demo."}),
                  *done("ws")],
             PC: [*start("pc", bind="COPY"),
                  claude.mcp_call("create_task", {"message_id": "$COPY", "title": "Dark mode",
@@ -115,7 +116,11 @@ class WorkspaceFlowTests(FlowTestCase):
         self.assertEqual(hops[:2], [
             ("forward", "workspace-coordinator", "project-coordinator", ["workspace"], "delivered"),
             ("brief", "project-coordinator", "thread", ["workspace", "project"], "answered")])   # by its result
-        self.assertEqual([h[:4] for h in hops[2:]], [("status", "thread", "project-coordinator", ["thread"])])
+        # The project's coordinator hears of the result as before; the workspace, of its request, from XO.
+        self.assertEqual([h[:4] for h in hops[2:]], [("status", "thread", "project-coordinator", ["thread"]),
+                                                     ("status", "xo", "workspace-coordinator", ["project", "xo"])])
+        self.assertEqual(self.rows("SELECT state FROM workspace_requests"), [("done",)])
+        self.assertEqual(self.rows("SELECT reason FROM wakes WHERE id LIKE 'wsreq:%'"), [("request-status",)])
         [(ts, state, title)] = self.thread_rows(("ts", "state", "title"))
         self.assertEqual((state, title), ("done", "Dark mode"))
         self.assertEqual(sorted(self.rows("SELECT reason FROM wakes WHERE session_id IN (SELECT id FROM sessions "
