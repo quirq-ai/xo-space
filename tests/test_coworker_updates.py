@@ -42,7 +42,12 @@ class UpdateRouteTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.build_info = self.base / "BUILD_INFO"
         self.build_info.write_text(BUILD_INFO)
+        self.space_dir, self.coworker_dir = self.base / "opt" / "xo-space", self.base / "opt" / "frontend"
+        self.space_dir.mkdir(parents=True)
+        self.coworker_dir.mkdir(parents=True)
         for patch in (mock.patch.object(updates, "BUILD_INFO", self.build_info),
+                      mock.patch.object(updates, "SPACE_DIR", self.space_dir),
+                      mock.patch.object(updates, "COWORKER_DIR", self.coworker_dir),
                       mock.patch.object(updates, "ls_remote_heads", side_effect=self.fake_heads)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -92,7 +97,8 @@ class UpdateRouteTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         body = r.json()
         self.assertEqual(body["space"], {
-            "branch": "main", "installed": {"branch": "main", "commit": SPACE_OLD}, "latest": SPACE_NEW,
+            "branch": "main", "installed": {"branch": "main", "commit": SPACE_OLD, "updated_at": None},
+            "latest": SPACE_NEW,
             "update_available": True, "branches": ["main", "release/2026-12-01"]})
         self.assertEqual(body["coworker"]["latest"], COWORK_OLD)
         self.assertFalse(body["coworker"]["update_available"])
@@ -113,8 +119,25 @@ class UpdateRouteTests(unittest.TestCase):
     def test_status_without_build_info_says_nothing_is_known_installed(self) -> None:
         self.build_info.unlink()
         body = self.client.get("/api/coworker/updates/status").json()
-        self.assertEqual(body["space"]["installed"], {"branch": None, "commit": None})
+        self.assertEqual(body["space"]["installed"], {"branch": None, "commit": None, "updated_at": None})
         self.assertTrue(body["coworker"]["update_available"])
+
+    def test_status_prefers_what_an_update_recorded_in_the_install(self) -> None:
+        """An update records each install's version beside its files; the image's BUILD_INFO is the fallback."""
+        (self.space_dir / ".xo-install").write_text(json.dumps(
+            {"branch": "release-wl-03", "commit": SPACE_NEW, "updated_at": "2026-12-04T16:01:00Z"}))
+        body = self.client.get("/api/coworker/updates/status", params={"space_branch": "main"}).json()
+        self.assertEqual(body["space"]["installed"], {"branch": "release-wl-03", "commit": SPACE_NEW,
+                                                      "updated_at": "2026-12-04T16:01:00Z"})
+        self.assertFalse(body["space"]["update_available"])
+        self.assertEqual(body["coworker"]["installed"]["commit"], COWORK_OLD)
+
+    def test_a_broken_install_record_falls_back_to_build_info(self) -> None:
+        for broken in ("not json", json.dumps(["a"]), json.dumps({"branch": "x"})):
+            with self.subTest(broken=broken):
+                (self.space_dir / ".xo-install").write_text(broken)
+                body = self.client.get("/api/coworker/updates/status").json()
+                self.assertEqual(body["space"]["installed"]["commit"], SPACE_OLD)
 
     def test_status_when_github_cannot_be_reached(self) -> None:
         self.heads = None
@@ -141,6 +164,8 @@ class UpdateRouteTests(unittest.TestCase):
         self.assertEqual(env["XO_UPDATE_SPACE_REPO"], self.updates.SPACE_REPO)
         self.assertEqual(env["XO_UPDATE_COWORK_REPO"], self.updates.COWORKER_REPO)
         self.assertEqual(env["XO_UPDATE_BUILD_INFO"], str(self.build_info))
+        self.assertEqual(env["XO_UPDATE_SPACE_DIR"], str(self.space_dir))
+        self.assertEqual(env["XO_UPDATE_COWORK_DIR"], str(self.coworker_dir))
 
     def test_apply_defaults_to_main(self) -> None:
         self.assertEqual(self.client.post("/api/coworker/updates/apply", json={}).status_code, 202)
@@ -239,6 +264,16 @@ class RunnerScriptTests(unittest.TestCase):
         self.assertIn(f"XO_UPDATE_SPACE_REPO:-{updates.SPACE_REPO}}}", text)
         self.assertIn(f"XO_UPDATE_COWORK_REPO:-{updates.COWORKER_REPO}}}", text)
         self.assertIn(f"XO_UPDATE_BUILD_INFO:-{updates.BUILD_INFO}}}", text)
+        self.assertIn(f"XO_UPDATE_SPACE_DIR:-{updates.SPACE_DIR}}}", text)
+        self.assertIn(f"XO_UPDATE_COWORK_DIR:-{updates.COWORKER_DIR}}}", text)
+        self.assertIn(f"RECORD={updates.RECORD}", text)
+
+    def test_runner_never_writes_build_info(self) -> None:
+        """/opt is root's: only the installs' own folders are writable, so the runner records there."""
+        from services.coworker import updates
+
+        code = [line for line in updates.RUNNER.read_text().splitlines() if not line.lstrip().startswith("#")]
+        self.assertFalse([line for line in code if re.search(r'>\s*"?\$BUILD_INFO', line)])
 
     @unittest.skipUnless(shutil.which("flock"), "flock is not installed")
     def test_a_second_runner_leaves_no_run_folder(self) -> None:
