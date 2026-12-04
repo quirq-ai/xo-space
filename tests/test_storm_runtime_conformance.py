@@ -20,7 +20,7 @@ from services.cowork_agent.storm.comms.tools import server_for
 from services.cowork_agent.storm.engine import load_runtime, runtime_providers
 from services.cowork_agent.storm.engine.engine import _admit
 from services.cowork_agent.storm.presets import Intelligence, PresetContext
-from services.cowork_agent.storm.presets.common import ROLES, thread_mode
+from services.cowork_agent.storm.presets.common import ROLES
 
 #: Every feature storm reads from a runtime's feature list: each runtime lists
 #: each one, as unsupported if it must, never leaves it out.
@@ -58,10 +58,12 @@ class ConformanceTests(unittest.TestCase):
                         report = _admit(runtime, result.spec, result.requires, name)   # raises SpecRefused
                         self.assertIsNotNone(report)
 
-    def test_a_thread_runs_in_auto_or_with_xo_answering_on_every_runtime(self) -> None:
-        for name, runtime in self.runtimes():
-            with self.subTest(runtime=name):
-                self.assertIn(thread_mode(runtime.features()), ("auto", "accept_edits"))
+    def test_a_thread_defaults_to_auto_on_every_runtime(self) -> None:
+        with tempfile.TemporaryDirectory() as cwd:
+            for name, runtime in self.runtimes():
+                with self.subTest(runtime=name):
+                    ctx = PresetContext(preset="thread", agent=name, cwd=cwd, comms=server_for(ROLES["thread"]))
+                    self.assertEqual(presets.build(ctx, runtime.features()).spec.permissions.mode, "auto")
 
     def test_steering_and_interrupting_are_declared_so_a_coordinator_can_rely_on_them(self) -> None:
         for name, runtime in self.runtimes():

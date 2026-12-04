@@ -27,11 +27,9 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 class SupportTests(unittest.TestCase):
-    def test_auto_is_emulated_and_threads_pick_it(self) -> None:
-        from services.cowork_agent.storm.presets.common import thread_mode
+    def test_auto_is_emulated(self) -> None:
         features = support.features("1.4.10", auth_env=())
         self.assertEqual(features.features["permissions.auto"].support, "emulated")
-        self.assertEqual(thread_mode(features), "auto")
         self.assertEqual(features.features["send_while_running"].behaviour, "queued")
         self.assertEqual(features.features["project_config_paths"].values, (".agents/**",))
 

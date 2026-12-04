@@ -202,7 +202,8 @@ class PlacesTests(_Tree):
             for session in (self.thread, coordinator):
                 with self.subTest(command=command, role=session.role):
                     verdict = self.run_command(command, session)
-                    self.assertEqual((verdict.effect, verdict.tier), ("ask", Tier.DESTRUCTIVE), verdict)
+                    effect = "deny" if session is coordinator else "ask"
+                    self.assertEqual((verdict.effect, verdict.tier), (effect, Tier.DESTRUCTIVE), verdict)
         # A folder with no secret place in it, or a read that skips dot folders, reads no credentials.
         self.assertEqual(self.run_command("grep -rn TODO src").effect, "allow")
         self.assertEqual(self.run_command("rg KEY ~").tier, Tier.NOTABLE)
@@ -211,14 +212,14 @@ class PlacesTests(_Tree):
         self.assertEqual(self.run_command("grep -r KEY", coordinator).tier, Tier.DESTRUCTIVE)
         self.assertEqual(self.run_command("grep -r KEY").effect, "allow")
         search = decide(Action(kind="search", tool="Grep", session=coordinator, paths=(str(self.home),)), self.ctx())
-        self.assertEqual((search.effect, search.tier), ("ask", Tier.DESTRUCTIVE))
+        self.assertEqual((search.effect, search.tier), ("deny", Tier.DESTRUCTIVE))
         listing = decide(Action(kind="list", tool="LS", session=coordinator, paths=(str(self.home),)), self.ctx())
         self.assertEqual(listing.effect, "allow")
 
     def test_listing_xo_state_or_a_cli_home_is_notable_not_destructive(self) -> None:
         """A listing shows names and file details, never contents: ``ls -la``
         of XO's state or a CLI's home must not wear "Destructive" (audit H1).
-        It is still asked, by every role, as before: only its class changes.
+        Threads are asked and coordinators are denied.
         A credentials folder stays destructive even listed (the owner's call)."""
         coordinator = SessionRef(id="cse_c", role="coordinator", cwd=self.home)
         state = str(self.places.state_root)
@@ -228,16 +229,17 @@ class PlacesTests(_Tree):
             with self.subTest(command=command):
                 verdict = self.run_command(command)
                 self.assertEqual((verdict.effect, verdict.tier), ("ask", Tier.NOTABLE), verdict)
-                self.assertTrue(any(p.secret_read for p in verdict.assessment.parts))   # auto mode still asks
+                self.assertTrue(any(p.secret_read for p in verdict.assessment.parts))
                 as_coordinator = self.run_command(command, coordinator)
-                self.assertEqual((as_coordinator.effect, as_coordinator.tier), ("ask", Tier.NOTABLE), as_coordinator)
+                self.assertEqual((as_coordinator.effect, as_coordinator.tier), ("deny", Tier.NOTABLE), as_coordinator)
         listed = decide(Action(kind="list", tool="LS", session=self.thread, paths=("~/.claude",)), self.ctx())
         self.assertEqual(listed.tier, Tier.NOTABLE)
         for command in ("ls -la ~/.ssh", "stat ~/.ssh/id_rsa", "du -sh ~/.ssh"):
             for session in (self.thread, coordinator):
                 with self.subTest(command=command, role=session.role):
                     verdict = self.run_command(command, session)
-                    self.assertEqual((verdict.effect, verdict.tier), ("ask", Tier.DESTRUCTIVE), verdict)
+                    effect = "deny" if session is coordinator else "ask"
+                    self.assertEqual((verdict.effect, verdict.tier), (effect, Tier.DESTRUCTIVE), verdict)
         ssh = decide(Action(kind="list", tool="LS", session=self.thread, paths=("~/.ssh",)), self.ctx())
         self.assertEqual(ssh.tier, Tier.DESTRUCTIVE)
 
@@ -259,9 +261,9 @@ class PlacesTests(_Tree):
         self.assertTrue(any(p.secret_read for p in self.run_command("ls ~/.quirq/*").assessment.parts))
         coordinator = SessionRef(id="cse_c", role="coordinator", cwd=self.home)
         mixed = self.run_command("ls ~/.quirq; cat ~/.ssh/id_rsa", coordinator)
-        self.assertEqual((mixed.effect, mixed.tier), ("ask", Tier.DESTRUCTIVE))
+        self.assertEqual((mixed.effect, mixed.tier), ("deny", Tier.DESTRUCTIVE))
         unplaced = self.run_command("ls ~/.quirq; cat $KEY", coordinator)
-        self.assertEqual((unplaced.effect, unplaced.tier), ("ask", Tier.DESTRUCTIVE))
+        self.assertEqual((unplaced.effect, unplaced.tier), ("deny", Tier.DESTRUCTIVE))
 
     def test_a_symlink_to_a_secret_is_a_secret(self) -> None:
         (self.worktree / "notes").symlink_to(self.home / ".ssh" / "id_rsa")
@@ -548,9 +550,12 @@ class CoordinatorTests(_Tree):
                 self.assertEqual(verdict.effect, "deny")
                 self.assertIn("coordinator", verdict.message)
 
-    def test_a_credential_read_is_asked_not_denied(self) -> None:
-        verdict = self.run_command("cat ~/.ssh/id_rsa", session=self.coordinator)
-        self.assertEqual((verdict.effect, verdict.tier), ("ask", Tier.DESTRUCTIVE))
+    def test_coordinator_secret_read_denied_not_asked(self) -> None:
+        for command in ("ls *.md", "cat ~/.ssh/config"):
+            with self.subTest(command=command):
+                verdict = self.run_command(command, session=self.coordinator)
+                self.assertEqual(verdict.effect, "deny")
+                self.assertEqual(verdict.message, policy.DELEGATE)
 
     def test_only_comms_among_mcp_tools(self) -> None:
         def mcp(server: str, tool: str) -> str:
