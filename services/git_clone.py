@@ -21,6 +21,7 @@ Three pieces, none of which knows about projects or staging folders
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections import deque
 from dataclasses import dataclass, field
@@ -211,6 +212,42 @@ async def run_git_clone(
     if result.exception:
         tail.append(f"could not start git: {result.exception}"[:_LINE_KEEP])
     return GitCloneResult(returncode=result.returncode, stderr_tail=list(tail), timed_out=result.timed_out)
+
+
+# ── Options ───────────────────────────────────────────────────────────────
+
+#: Git settings every clone XO starts runs with: https and ssh only, no
+#: hooks, no redirects to another host.
+CLONE_CONFIGS: tuple[str, ...] = (
+    "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+    "-c", "protocol.ssh.allow=always", "-c", "protocol.file.allow=never",
+    "-c", "protocol.ext.allow=never", "-c", "core.hooksPath=/dev/null",
+    "-c", "http.followRedirects=false",
+)
+
+
+async def clone_options(url: str) -> tuple[list[str], dict[str, str], list[str]]:
+    """``(configs, environment, secrets)`` for cloning ``url``: never a
+    prompt, and for a github.com URL the Space's GitHub credential (read
+    only) as an extra header, when one is connected. ``secrets`` are what
+    :func:`failure_detail` must scrub."""
+    environment = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -oBatchMode=yes"}
+    secrets: list[str] = []
+    if url.startswith("https://github.com/"):
+        from services.cowork_agent.xo_projects_sync import github
+        try:
+            credential = await github.resolve_auth(read_only=True)
+            index = int(environment.get("GIT_CONFIG_COUNT", "0"))
+            if index < 0:
+                raise ValueError()
+            header = github._git_extraheader(credential)
+            environment.update({"GIT_CONFIG_COUNT": str(index + 1),
+                                f"GIT_CONFIG_KEY_{index}": "http.https://github.com/.extraheader",
+                                f"GIT_CONFIG_VALUE_{index}": header})
+            secrets += [credential.token, header]
+        except github.AuthMissingError:
+            pass
+    return list(CLONE_CONFIGS), environment, secrets
 
 
 # ── Errors ────────────────────────────────────────────────────────────────

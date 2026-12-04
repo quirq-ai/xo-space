@@ -7,6 +7,8 @@
     │                  person's edit log and the versions it kept
     ├── inbox/         the Inbox; activity/ holds the command log
     ├── agents/        the Space's agents, one <name>.md each (every project sees them)
+    ├── skills/        where installed skills came from (sources.json); previews/
+    │                  holds GitHub previews, deleted after 15 minutes
     ├── connections/   one folder per connection
     ├── scheduler/     saved commands and their run history
     ├── sharing/       shared repos this machine has already seen
@@ -62,6 +64,14 @@ def agents_dir() -> Path:
     one here with the same name. Edited through the project-files code under
     its reserved id (``services.project_files.address.SPACE_ID``)."""
     return quirq_state_dir() / "agents"
+
+
+def skills_dir() -> Path:
+    """``~/.quirq/skills/``: ``sources.json`` (the repo and commit each skill
+    installed from GitHub came from) and ``previews/`` (a GitHub repo's
+    shallow clone between preview and install). Never the skills themselves:
+    those live where the runtimes load them."""
+    return quirq_state_dir() / "skills"
 
 
 def connections_dir() -> Path:

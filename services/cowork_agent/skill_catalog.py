@@ -21,6 +21,13 @@ Catalog entry shape (one of ``command``/``commands`` is required):
                      invalid
     timeout_seconds  optional, default 300 — applies per command
     cwd              optional working directory for every command
+    skills           optional list of the skill folder names the entry installs;
+                     each is linked into every installed runtime afterwards
+    scopes           optional, ``["global"]`` (the default) or
+                     ``["global", "project"]``: a project install runs the
+                     commands in the project's folder, with ``{scope_flag}``
+                     (``-g`` for global) dropped, so ``npx skills add <repo>
+                     --yes {scope_flag}`` serves both
     success_message  optional human-authored line returned as ``summary`` on
                      success (same placeholders as commands are expanded); a
                      default is used when omitted. Failure always returns a
@@ -37,6 +44,7 @@ boot-time skills, declared per agent in
 
 import asyncio
 import json
+import re
 from pathlib import Path
 
 from services.cowork_agent.registry import agent_registry
@@ -47,6 +55,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 CATALOG_PATH = _REPO_ROOT / "config" / "skills" / "catalog.json"
 
 DEFAULT_TIMEOUT_SECONDS = 300
+_SKILL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _OUTPUT_CAP = 10_000  # chars kept per stream per step
 
 # One lock per skill name, guarding against concurrent installs of the same
@@ -61,6 +70,14 @@ class UnknownSkillError(KeyError):
 
 class InstallInProgressError(RuntimeError):
     """An install for this skill name is already running in this process."""
+
+
+class ScopeUnsupportedError(ValueError):
+    """The entry can't install into a project (its ``scopes`` lack ``project``)."""
+
+
+SCOPES = ("global", "project")
+SCOPE_FLAG = "{scope_flag}"
 
 
 def load_catalog() -> dict[str, dict]:
@@ -89,18 +106,26 @@ def load_catalog() -> dict[str, dict]:
     return catalog
 
 
-async def install(name: str, agent: str | None = None) -> dict:
+async def install(name: str, agent: str | None = None, project: Path | None = None) -> dict:
     """Run the catalogued commands for ``name`` sequentially, fail-fast.
 
     Raises ``UnknownSkillError`` for names not in the catalog and
     ``InstallInProgressError`` if this process is already installing ``name``.
     A failing or timed-out command is not an exception — it is reported in the
     returned result (top-level ``ok`` is True only if every step succeeded).
-    Placeholders resolve from ``agent``, else the active agent.
+    Placeholders resolve from ``agent``, else the active agent. With
+    ``project``, the commands run in that folder for a project install (so a
+    tool such as ``npx`` there resolves the project's own ``node_modules`` and
+    ``.npmrc``: a project install trusts the project, as opening it does)
+    (``ScopeUnsupportedError`` when the entry doesn't offer one). After every
+    step succeeds, each of the entry's ``skills`` is linked into every
+    installed runtime; ``links`` says how each runtime came out.
     """
     entry = load_catalog().get(name)
     if entry is None:
         raise UnknownSkillError(name)
+    if project is not None and "project" not in entry["scopes"]:
+        raise ScopeUnsupportedError(name)
 
     lock = _lock_for(name)
     if lock.locked():
@@ -111,7 +136,13 @@ async def install(name: str, agent: str | None = None) -> dict:
         ok = True
         for index, spec in enumerate(entry["specs"]):
             try:
-                rendered = spec.with_argv([_expand_placeholders(token, agent) for token in spec.argv])
+                tokens = [t.replace(SCOPE_FLAG, "" if project is not None else "-g") for t in spec.argv
+                          if not (project is not None and t == SCOPE_FLAG)]
+                rendered = spec.with_argv([_expand_placeholders(token, agent) for token in tokens])
+                if project is not None:
+                    rendered = CommandSpec(argv=rendered.argv, cwd=str(project), env=rendered.env,
+                                           timeout=rendered.timeout, log_path=rendered.log_path,
+                                           log_label=rendered.log_label)
             except Exception as exc:
                 steps.append(_step_result(index, ok=False, exit_code=None, stdout="",
                                           stderr=f"placeholder expansion failed: {exc}",
@@ -136,14 +167,37 @@ async def install(name: str, agent: str | None = None) -> dict:
             if ok
             else f"Failed to install {name!r}."
         )
+        links = await asyncio.to_thread(_link_all, entry["skills"], project) if ok else {}
         return {
             "name": name,
             "ok": ok,
             "summary": summary,
+            "links": links,
             "steps": steps,
             "steps_total": steps_total,
             "steps_run": len(steps),
         }
+
+
+#: When one runtime's links differ between an entry's skills, the one shown is the worst.
+_LINK_ORDER = ("failed", "conflict", "not_linked", "no_home", "linked", "already_installed")
+
+
+def _link_all(skills: list[str], project: Path | None) -> dict[str, str]:
+    """Link each installed skill into every runtime; per runtime, the worst outcome."""
+    from services.cowork_agent import skill_installer
+
+    merged: dict[str, str] = {}
+    for skill in skills:
+        if project is not None:
+            outcomes = skill_installer.link_project_skill(project, skill)
+        else:
+            outcomes = skill_installer.link_global_skill(skill)
+        for runtime, outcome in outcomes.items():
+            seen = merged.get(runtime)
+            if seen is None or _LINK_ORDER.index(outcome) < _LINK_ORDER.index(seen):
+                merged[runtime] = outcome
+    return merged
 
 
 async def install_startup_skills() -> None:
@@ -304,6 +358,12 @@ def _normalize(entry) -> dict | None:
     success_message = entry.get("success_message")
     if success_message is not None and not isinstance(success_message, str):
         return None
+    skills = entry.get("skills", [])
+    if not isinstance(skills, list) or not all(isinstance(x, str) and _SKILL_NAME.match(x) for x in skills):
+        return None
+    scopes = entry.get("scopes", ["global"])
+    if not isinstance(scopes, list) or not scopes or any(x not in SCOPES for x in scopes):
+        return None
 
     return {
         "name": name.strip(),
@@ -313,6 +373,8 @@ def _normalize(entry) -> dict | None:
         "timeout_seconds": specs[0].timeout,
         "cwd": specs[0].cwd,
         "success_message": success_message,
+        "skills": list(skills),
+        "scopes": list(dict.fromkeys(scopes)),
     }
 
 

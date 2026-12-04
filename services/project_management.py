@@ -512,26 +512,7 @@ async def _run_clone(request: CloneRequest, on_progress: Callable[[dict], None] 
                 log.exception("clone progress listener failed")
 
     try:
-        configs = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
-                   "-c", "protocol.ssh.allow=always", "-c", "protocol.file.allow=never",
-                   "-c", "protocol.ext.allow=never", "-c", "core.hooksPath=/dev/null",
-                   "-c", "http.followRedirects=false"]
-        environment = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -oBatchMode=yes"}
-        secrets: list[str] = []
-        if url.startswith("https://github.com/"):
-            from services.cowork_agent.xo_projects_sync import github
-            try:
-                credential = await github.resolve_auth(read_only=True)
-                index = int(environment.get("GIT_CONFIG_COUNT", "0"))
-                if index < 0:
-                    raise ValueError()
-                header = github._git_extraheader(credential)
-                environment.update({"GIT_CONFIG_COUNT": str(index + 1),
-                                    f"GIT_CONFIG_KEY_{index}": "http.https://github.com/.extraheader",
-                                    f"GIT_CONFIG_VALUE_{index}": header})
-                secrets += [credential.token, header]
-            except github.AuthMissingError:
-                pass
+        configs, environment, secrets = await git_clone.clone_options(url)
         report()
         destination = staging / "project"
         result = await run_git_clone(
