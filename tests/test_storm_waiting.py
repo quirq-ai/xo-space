@@ -65,7 +65,7 @@ class WaitValueTests(unittest.TestCase):
 
     def test_the_paid_gate_still_holds_as_before(self) -> None:
         """``Pool.wait`` replaced ``Pool.why``; the gate itself is unchanged."""
-        seen = admission.Seen(RESET, 0.96, None, "test", None)
+        seen = admission.Seen(RESET, 1.0, None, "test", None)
         pool = admission.standing("p", {"weekly": seen}, Paid(),
                                   mode="never", answers={}, readable=False, now_s=0.0)
         self.assertEqual((pool.state, pool.wait().kind, pool.wait().until), ("paid", "paid", RESET))

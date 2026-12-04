@@ -17,16 +17,9 @@ real limits and the founder's intent, and fairness only orders.
 * **The paid gate**, under the founder's ``paid`` mode (``never`` with no
   intent at all; ``ask``; ``always``). It reads the share used, never a
   status, which a vendor may not give. Under ``never`` and ``ask`` an
-  account that can go on to paid usage is held once any current window
-  reaches ``PAID_THRESHOLD``, and always while paid usage is in use; one
-  that can't (``possible`` known false) never meets the gate. An unknown
-  that matters holds it too, with no time limit: an account at the
-  threshold that may go paid (it ends running turns, like a known hold),
-  one that can go paid with no share used known, or one storm knows nothing
-  of yet, while a read can settle it (``readable``: a runtime that can't
-  read is told by its first turn's report). An account known to be well
-  below the threshold runs whatever is unknown about paid usage: one turn
-  can't climb from there into paid. Under ``ask`` each hold is the
+  account that can or may go paid is held once a window reaches 100 %
+  (``PAID_THRESHOLD``), and always while paid usage is in use; below that
+  nothing is held. Under ``ask`` each hold is the
   founder's question (its ``subject``, asked once per window; for an
   account with no window, such as an API key, once per
   ``ALLOWANCE_S``), until they answer, and the answer is for that window
@@ -55,25 +48,8 @@ PoolState = Literal["open", "warn", "closed", "paid"]
 
 #: Later work waits once a window is this far used (or the vendor warns).
 WARN_UTILIZATION = 0.8
-#: The paid gate's threshold: a window at or past this share used holds an
-#: account that can go on to paid usage. Measured on 2026-11-12, read-only,
-#: from Codex's own reports of the weekly window of the account that went
-#: paid on 11-09/10 (~/.codex/sessions: 50 rollouts, 15,741 ``token_count``
-#: reports, 482 turns):
-#: * one report: near the top the account's share rises at most one point
-#:   over its report before (Codex reports whole percents);
-#: * one turn, from the account's share when it started to its share at its
-#:   end: at most 4 points for the 151 turns started at 90 % or more
-#:   (92 → 96; 96 → 100, where the vendor stops counting), 6 for those
-#:   started at 80 % or more (82 → 88).
-#: So a turn admitted just under the threshold ends under 100 % even if
-#: nothing stopped it: 1 − 0.04 (the largest one-turn rise near the top) −
-#: 0.01 (one report's resolution). A runtime that reports as it goes is
-#: stopped sooner, at its first report at the threshold (the threshold
-#: watcher). Claude's recorded events (tests/fixtures/advisory) come only at
-#: its warning thresholds (0.75, 0.9, 1.0), too coarse to measure a step,
-#: and its account can't go paid, so the gate doesn't apply to it.
-PAID_THRESHOLD = 0.95
+#: The paid gate's threshold: an account is held only once a window is used up (100 %).
+PAID_THRESHOLD = 1.0
 #: How long the founder's Continue lasts under ``ask`` for an account with
 #: no usage window (an API key: every token is billed): one question a day.
 ALLOWANCE_S = 24 * 3600.0
@@ -280,6 +256,7 @@ def standing(pool_id: str, windows: Mapping[str, Seen], paid: Paid, *, mode: str
     def pool(state: PoolState, reason: str | None, resets_at: str | None = None, **kw: Any) -> Pool:
         return Pool(pool_id, state, resets_at, reason, dict(windows), **kw)
 
+    continued = False
     if mode != "always" and (possible is not False or in_use is True):
         cause = _paid_cause(windows, possible, in_use, crossing, readable)
         if cause is not None:
@@ -288,14 +265,14 @@ def standing(pool_id: str, windows: Mapping[str, Seen], paid: Paid, *, mode: str
                             unknown=cause == PAID_UNKNOWN, cause=cause)
             question, until = _question(pool_id, crossing, answers, now_s)
             said = answers.get(question)
-            if said != "continue":
+            continued = said == "continue"
+            if not continued:
                 if said in (None, "open"):
                     return pool("paid", PAID_ASKED, until, subject=question if said is None else None,
                                 question=question, unknown=cause == PAID_UNKNOWN, cause=cause)
                 return pool("paid", cause, until, unknown=cause == PAID_UNKNOWN, question=question, cause=cause)
-    # A used-up window ends the account's work unless it goes on to paid usage: under ``always`` unless
-    # that is known impossible (the vendor stops it there if it can't), else unless it is known possible.
-    stops = (possible is False and in_use is not True) if mode == "always" else not can_go_paid
+    # A founder's Continue lets the account go on as under always, for that window.
+    stops = (possible is False and in_use is not True) if mode == "always" or continued else not can_go_paid
     limited = [w for w in windows.values()
                if w.status == "limited" or (stops and (w.utilization or 0.0) >= 1.0)]
     if limited:
@@ -313,19 +290,11 @@ def _crossing(windows: Iterable[Seen]) -> list[Seen]:
 
 def _paid_cause(windows: Mapping[str, Seen], possible: bool | None, in_use: bool | None, crossing: list[Seen],
                 readable: bool) -> str | None:
-    """Why ``never`` holds an account that isn't known unable to go paid,
-    or None when it runs: on paid usage, at the threshold with paid usage
-    possible, or an unknown that matters (at the threshold with paid usage
-    not known; possible with no share used known; nothing known at all),
-    the last two only while a read can tell."""
+    """Hold on paid usage, or at 100 % with paid usage possible or unknown."""
     if in_use is True:
         return PAID_IN_USE
     if crossing:
         return PAID_THRESHOLD_REACHED if possible is True else PAID_UNKNOWN
-    if not readable:
-        return None
-    if not windows or (possible is True and not any(w.utilization is not None for w in windows.values())):
-        return PAID_UNKNOWN
     return None
 
 

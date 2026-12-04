@@ -1,6 +1,6 @@
 """Paid usage under the founder's intent (plan W2b; w2-w3 design §3.4, §5):
-one source of usage facts (the space advisory), the paid gate at
-``PAID_THRESHOLD``, the threshold watcher, the founder's paid mode, and the
+one source of usage facts (the space advisory), the paid gate at 100 %,
+the threshold watcher, the founder's paid mode, and the
 paid question's Continue and Wait, each answered for its window only.
 
 The incident replays use recorded payloads: Codex's own reports of the
@@ -121,8 +121,8 @@ class GateTests(unittest.TestCase):
                          ("paid", admission.PAID_THRESHOLD_REACHED, "2026-11-16T06:52:00Z", True))
         below = self.standing({"weekly": seen(admission.PAID_THRESHOLD - 0.01)}, paid(True))
         self.assertEqual((below.state, below.halts), ("warn", False))          # later work waits, no more
-        # The share used decides, never a status: a vendor may give none, or "ok" at 99 %.
-        self.assertEqual(self.standing({"weekly": seen(0.99, status="ok")}, paid(True)).state, "paid")
+        # The share used decides, never a status: a vendor may give none, or "ok" at 100 %.
+        self.assertEqual(self.standing({"weekly": seen(1.0, status="ok")}, paid(True)).state, "paid")
         # Paid usage in use holds whatever the facts say of the windows.
         self.assertEqual(self.standing({}, paid(False, in_use=True)).reason, admission.PAID_IN_USE)
 
@@ -131,41 +131,36 @@ class GateTests(unittest.TestCase):
         limit = self.standing({"five_hour": seen(1.0, status="limited")}, paid(False))
         self.assertEqual((limit.state, limit.reason, limit.halts), ("closed", admission.LIMIT, False))
 
-    def test_an_unknown_that_matters_holds_with_no_time_limit_and_at_the_top_ends_running_turns(self) -> None:
-        unknown = self.standing({}, paid(True))                 # it can go paid; nothing known of its usage
-        self.assertEqual((unknown.state, unknown.reason, unknown.unknown, unknown.halts),
-                         ("paid", admission.PAID_UNKNOWN, True, False))
-        at_top = self.standing({"weekly": seen(0.97)}, paid(None))      # at the threshold; can it go paid?
-        self.assertEqual((at_top.reason, at_top.unknown, at_top.halts), (admission.PAID_UNKNOWN, True, True))
-        unreadable = self.standing({"weekly": seen(0.97)}, paid(None), readable=False)
-        self.assertEqual((unreadable.reason, unreadable.halts), (admission.PAID_UNKNOWN, True))   # still held
-        self.assertEqual(self.standing({"weekly": seen(0.3)}, paid(None)).state, "open")  # one turn can't reach paid
-        nothing = self.standing({}, paid(None))                  # nothing seen of it yet: its read tells
-        self.assertEqual((nothing.reason, nothing.halts), (admission.PAID_UNKNOWN, False))
-        # A runtime that can't read is told by its first turn's report; a crossing still holds it (above).
-        self.assertEqual(self.standing({}, paid(None), readable=False).state, "open")
+    def test_an_unknown_holds_only_at_100_percent(self) -> None:
+        for possible in (True, None):
+            unknown = self.standing({}, paid(possible))
+            self.assertEqual((unknown.state, unknown.halts), ("open", False))
+        self.assertEqual(self.standing({"weekly": seen(0.97)}, paid(None)).state, "warn")
+        for readable in (True, False):
+            at_top = self.standing({"weekly": seen(1.0)}, paid(None), readable=readable)
+            self.assertEqual((at_top.state, at_top.reason, at_top.unknown, at_top.halts),
+                             ("paid", admission.PAID_UNKNOWN, True, True))
 
     def test_each_mode_in_every_state(self) -> None:
-        """The table the owner approved (paid-modes-plan): for an account that
-        can go paid, or may; ``paid`` holds, anything else runs."""
+        """The owner’s 2026-12-04 paid usage policy."""
         rows = {
             "below 95 %": ({"weekly": seen(0.5)}, paid(True)),
             "at 95 %": ({"weekly": seen(0.96)}, paid(True)),
             "at 100 %": ({"weekly": seen(1.0)}, paid(True)),
             "on paid": ({"weekly": seen(1.0)}, paid(True, in_use=True)),
             "share used unknown": ({"weekly": seen(None, status="ok")}, paid(True)),
-            "paid unknown at the top": ({"weekly": seen(0.97)}, paid(None)),
+            "paid unknown at the top": ({"weekly": seen(1.0)}, paid(None)),
             "nothing known": ({}, paid(None)),
             "paid unknown well below": ({"weekly": seen(0.3)}, paid(None)),
         }
         expected = {                    # never, ask (unanswered), always
             "below 95 %": ("open", "open", "open"),
-            "at 95 %": ("paid", "paid", "warn"),
+            "at 95 %": ("warn", "warn", "warn"),
             "at 100 %": ("paid", "paid", "open"),
             "on paid": ("paid", "paid", "open"),
-            "share used unknown": ("paid", "paid", "open"),
-            "paid unknown at the top": ("paid", "paid", "warn"),
-            "nothing known": ("paid", "paid", "open"),
+            "share used unknown": ("open", "open", "open"),
+            "paid unknown at the top": ("paid", "paid", "open"),
+            "nothing known": ("open", "open", "open"),
             "paid unknown well below": ("open", "open", "open"),
         }
         for row, (windows, facts) in rows.items():
@@ -202,21 +197,22 @@ class GateTests(unittest.TestCase):
 
     def test_under_ask_the_window_is_asked_once_and_continue_lifts_that_window_only(self) -> None:
         subject = "paid:agent_a:acct-1:2026-11-16T06:52:00Z"
-        windows = {"weekly": seen(0.96)}
+        windows = {"weekly": seen(1.0)}
         asking = self.standing(windows, paid(True), mode="ask")
         self.assertEqual((asking.reason, asking.subject, asking.question, asking.halts),
                          (admission.PAID_ASKED, subject, subject, True))
         asked = self.standing(windows, paid(True), mode="ask", answers={subject: "open"})
         self.assertEqual((asked.reason, asked.subject), (admission.PAID_ASKED, None))      # never asked twice
-        self.assertEqual(self.standing(windows, paid(True), mode="ask", answers={subject: "continue"}).state, "warn")
+        self.assertEqual(self.standing(windows, paid(True), mode="ask", answers={subject: "continue"}).state, "open")
+        self.assertEqual(self.standing(windows, paid(None), mode="ask", answers={subject: "continue"}).state, "open")
         self.assertEqual(self.standing(windows, paid(True), mode="ask", answers={subject: "wait"}).reason,
                          admission.PAID_THRESHOLD_REACHED)
-        nxt = {"weekly": seen(0.96, "2026-11-23T06:52:00Z", ends=1_795_416_720.0)}
+        nxt = {"weekly": seen(1.0, "2026-11-23T06:52:00Z", ends=1_795_416_720.0)}
         self.assertEqual(self.standing(nxt, paid(True), mode="ask", answers={subject: "continue"}).subject,
                          "paid:agent_a:acct-1:2026-11-23T06:52:00Z")                      # the next window asks
         self.assertEqual(self.standing(windows, paid(True), mode="never").subject, None)  # never asks nothing
         # Continue lifts the paid gate for its window, never a vendor's limit.
-        limited = {"weekly": seen(0.96), "five_hour": seen(1.0, status="limited")}
+        limited = {"weekly": seen(1.0), "five_hour": seen(1.0, status="limited")}
         self.assertEqual(self.standing(limited, paid(True), mode="ask", answers={subject: "continue"}).state,
                          "closed")
 
@@ -250,7 +246,7 @@ class IncidentTests(EngineCase):
         onto paid credits for hours. Replayed with its recorded reports
         (93 % up to the switch at 100 % and the credits spent after it),
         under the default (no intent: never): the turn is interrupted at the
-        first report at the threshold, 95 %, and nothing new starts."""
+        first report of 100 %, before the first credit is spent (23:57:48)."""
         kit = self.kit
         kit.scenario(LONG_TURN)
         engine = await kit.boot()
@@ -259,27 +255,28 @@ class IncidentTests(EngineCase):
         turn = await kit.recorder.seen("turn.started", session_id=running)
         reset = on_minute(kit.clock.time()) + 4 * 24 * HOUR
         steps = recorded_codex()
-        for snapshot in steps[:2]:                                     # 93 %, 94 %: below the threshold
+        for snapshot in steps[:7]:                                     # 93–99 %
             for event in codex_reports(snapshot, resets_at=reset):
                 engine.advisory.record_usage(*ACCOUNT, event)
         await kit.recorder.seen("pool", state="warn")
         self.assertEqual(kit.recorder.of("session.halted"), [])
-        for event in codex_reports(steps[2], resets_at=reset):        # 95 %, with credits
+        self.assertEqual(engine.pool(*ACCOUNT).state, "warn")
+        for event in codex_reports(steps[7], resets_at=reset):        # First 100 %, before credits are spent.
             engine.advisory.record_usage(*ACCOUNT, event)
         halted = await kit.recorder.seen("session.halted", session_id=running)
         self.assertEqual((halted.data["reason"], halted.data["by"], halted.data["turn"], halted.data["interrupted"]),
                          ("paid_threshold", "engine", turn.turn_id, True))
         pool = kit.recorder.of("pool")[-1].data
         self.assertEqual((pool["state"], pool["reason"], pool["resets_at"]),
-                         ("paid", admission.PAID_THRESHOLD_REACHED, engine.pool(*ACCOUNT).resets_at))
+                         ("paid", admission.PAID_IN_USE, engine.pool(*ACCOUNT).resets_at))
         # Nothing new starts: the next message waits, saying why; the halted turn's note waits too.
         await engine.deliver(waiting, message(2))
         await kit.until(lambda: said(engine, waiting).startswith("pool paid until"))
         view = await engine.get_session(waiting)
         self.assertEqual((view["busy"], view["waiting"]),
                          (False, {"for": "paid", "until": engine.pool(*ACCOUNT).resets_at, "pool": view["pool"],
-                                  "why": admission.SAYS[admission.PAID_THRESHOLD_REACHED]}))
-        for snapshot in steps[3:]:                                     # on to 100 %, credits being spent
+                                  "why": admission.SAYS[admission.PAID_IN_USE]}))
+        for snapshot in steps[8:]:                                     # Credits are being spent.
             for event in codex_reports(snapshot, resets_at=reset):
                 engine.advisory.record_usage(*ACCOUNT, event)
         await asyncio.sleep(0.2)
@@ -291,14 +288,14 @@ class IncidentTests(EngineCase):
         kit.clock.advance(4 * 24 * HOUR + 1)
         await kit.recorder.seen("turn.started", session_id=waiting)
 
-    async def test_a_running_turn_ends_at_the_threshold_when_paid_usage_isnt_known_to_be_off(self) -> None:
+    async def test_a_running_turn_ends_at_100_percent_when_paid_usage_isnt_known_to_be_off(self) -> None:
         kit = self.kit
         kit.scenario(LONG_TURN)
         engine = await kit.boot()
         sid = await kit.session()
         await engine.deliver(sid, message(1))
         turn = await kit.recorder.seen("turn.started", session_id=sid)
-        engine.advisory.record_usage(*ACCOUNT, report(0.97, resets_at=on_minute(kit.clock.time()) + HOUR,
+        engine.advisory.record_usage(*ACCOUNT, report(1.0, resets_at=on_minute(kit.clock.time()) + HOUR,
                                                       possible=None))
         halted = await kit.recorder.seen("session.halted", session_id=sid)
         self.assertEqual((halted.data["reason"], halted.data["turn"]), ("paid_threshold", turn.turn_id))
@@ -399,40 +396,10 @@ class UnknownCase(EngineCase):
                              resets_at=iso(on_minute(self.kit.clock.time()) + HOUR))
 
 
-UNKNOWN_SAYS = f"pool paid: {admission.SAYS[admission.PAID_UNKNOWN]}"
-
-
 class UnknownTests(UnknownCase):
     def unknown(self, engine) -> None:
         """It can go paid, and its share used isn't known (a report with no number)."""
         engine.advisory.record_usage(*self.key, report(None, resets_at=on_minute(self.kit.clock.time()) + HOUR))
-
-    async def test_an_unknown_holds_new_turns_until_a_read_settles_it_with_no_time_limit(self) -> None:
-        kit = self.kit
-        engine = await self.boot()
-        self.unknown(engine)
-        sid = await kit.session()
-        await engine.deliver(sid, message(1))
-        await kit.until(lambda: said(engine, sid) == UNKNOWN_SAYS)
-        self.assertEqual(self.reads, [AGENT])                           # one read asked for
-        kit.clock.advance(10 * 60)                                      # no read lands: it stays held
-        await asyncio.sleep(0.2)
-        self.assertEqual((kit.runs(), engine.pool(*self.key).reason), ([], admission.PAID_UNKNOWN))
-        self.read(engine, self.weekly(0.3))                             # well below the threshold: it runs
-        await kit.recorder.seen("turn.finished", session_id=sid)
-        self.assertFalse(engine.pool(*self.key).unknown)
-
-    async def test_a_read_that_says_nothing_keeps_it_held(self) -> None:
-        kit = self.kit
-        engine = await self.boot()
-        self.unknown(engine)
-        sid = await kit.session()
-        await engine.deliver(sid, message(1))
-        await kit.until(lambda: said(engine, sid) == UNKNOWN_SAYS)
-        self.read(engine, self.weekly(None))         # it lands and can't say how much is used
-        await asyncio.sleep(0.2)
-        self.assertEqual(kit.runs(), [])
-        self.assertTrue(engine.pool(*self.key).unknown)
 
     async def test_a_runtime_that_cant_read_runs_until_its_turns_tell(self) -> None:
         engine = await self.boot(NoUsageRead(claude_home=self.kit.home / ".claude"))
@@ -445,27 +412,13 @@ class UnknownTests(UnknownCase):
 
 
 class BootTests(UnknownCase):
-    """After a restart, or for an account storm hasn't seen, nothing is known
-    of it: an account that can read starts no turn before its first read."""
+    """After a restart, an account storm has yet to see starts with no usage facts."""
 
-    async def test_an_account_at_99_percent_with_credits_starts_nothing_before_or_after_its_first_read(self) -> None:
+    async def test_a_new_account_starts_at_once_without_waiting_for_a_read(self) -> None:
         kit = self.kit
         engine = await self.boot()
         sid = await kit.session()
         await engine.deliver(sid, message(1))
-        await kit.until(lambda: said(engine, sid) == UNKNOWN_SAYS)
-        self.assertEqual((self.reads, kit.runs()), ([AGENT], []))
-        self.read(engine, self.weekly(0.99), paid=c.PaidUsage(possible=True, credits=7211.76))
-        await kit.until(lambda: said(engine, sid).startswith("pool paid until"))
-        self.assertEqual(engine.pool(*self.key).reason, admission.PAID_THRESHOLD_REACHED)
-        self.assertEqual(kit.runs(), [])
-
-    async def test_an_account_whose_first_read_says_it_cant_go_paid_starts_at_once(self) -> None:
-        kit = self.kit
-        engine = await self.boot()
-        sid = await kit.session()
-        await engine.deliver(sid, message(1))
-        await kit.until(lambda: said(engine, sid) == UNKNOWN_SAYS)
         self.read(engine, self.weekly(0.99), paid=c.PaidUsage(possible=False, disabled_reason="org_level_disabled"))
         await kit.recorder.seen("turn.finished", session_id=sid)
         self.assertEqual(engine.pool(*self.key).state, "warn")       # near its limit; its own limit holds it at 100 %
@@ -504,19 +457,19 @@ class AskTests(ReviewTestCase):
         engine = await self.boot()
         asked = await founder.set_paid(engine, "pool", POOL, "ask")
         reset = on_minute(kit.clock.time()) + HOUR
-        self.cross(engine, 0.96, reset)
+        self.cross(engine, 1.0, reset)
         item = await self.item("usage")
         self.assertEqual((item["subject"], item["detail"]["pool"], [o["id"] for o in item["options"]]),
                          (f"paid:{POOL}:{iso(reset)}", POOL, ["continue", "wait"]))
         detail = item["detail"]
         self.assertEqual((detail["resets_at"], detail["cause"], detail["used"], detail["login"]),
-                         (iso(reset), "paid_threshold", 0.96, "subscription"))
+                         (iso(reset), "paid_threshold", 1.0, "subscription"))
         self.assertIn("credits", detail)
         decided = (await self.decide(item["id"], decision="wait")).json()
         self.assertEqual((decided["state"], decided["decision"]["decision"]), ("decided", "wait"))
         self.assertEqual(engine._intents, {("pool", POOL, "paid"): asked.intent})     # the founder's ask stands
         self.assertEqual(kit.rows("SELECT count(*) FROM ledger"), [(1,)])
-        for used in (0.97, 0.99):                                      # the account goes on reporting
+        for used in (1.0, 1.0):                                      # the account goes on reporting
             self.cross(engine, used, reset)
         await asyncio.sleep(0.2)
         self.assertEqual(len(await self.usage_items()), 1)
@@ -527,7 +480,7 @@ class AskTests(ReviewTestCase):
 
         kit.clock.advance(HOUR + 1)                                    # the next window
         nxt = on_minute(kit.clock.time()) + HOUR
-        for used in (0.96, 0.98):
+        for used in (1.0, 1.0):
             self.cross(engine, used, nxt)
         fresh = await self.item("usage", count=2)
         await asyncio.sleep(0.2)
@@ -541,7 +494,7 @@ class AskTests(ReviewTestCase):
         engine = await self.boot()
         await self.ask_on_the_space(engine)
         reset = on_minute(kit.clock.time()) + HOUR
-        self.cross(engine, 0.96, reset)
+        self.cross(engine, 1.0, reset)
         item = await self.item("usage")
         sid = await kit.session()
         await engine.deliver(sid, message(1))
@@ -550,20 +503,20 @@ class AskTests(ReviewTestCase):
         self.assertEqual((decided["state"], decided["decision"]["decision"]), ("decided", "continue"))
         await kit.recorder.seen("turn.finished", session_id=sid)
         self.assertNotIn(("pool", POOL, "paid"), engine._intents)      # Continue sets no intent
-        self.assertEqual(engine.pool(*ACCOUNT).state, "warn")
+        self.assertEqual(engine.pool(*ACCOUNT).state, "open")
         # The next window crosses: asked again, and held until answered.
         kit.clock.advance(HOUR + 1)
-        self.cross(engine, 0.96, on_minute(kit.clock.time()) + HOUR)
+        self.cross(engine, 1.0, on_minute(kit.clock.time()) + HOUR)
         again = await self.item("usage", count=2)
         self.assertEqual(again["state"], "open")
         self.assertEqual(engine.pool(*ACCOUNT).reason, admission.PAID_ASKED)
 
-    async def test_setting_never_past_the_threshold_halts_the_accounts_live_sessions(self) -> None:
+    async def test_setting_never_at_100_percent_halts_the_accounts_live_sessions(self) -> None:
         kit = self.kit
         kit.scenario(LONG_TURN)
         engine = await self.boot()
         await self.ask_on_the_space(engine)
-        self.cross(engine, 0.96, on_minute(kit.clock.time()) + HOUR)
+        self.cross(engine, 1.0, on_minute(kit.clock.time()) + HOUR)
         item = await self.item("usage")
         await self.decide(item["id"], decision="continue")
         sid = await kit.session()
@@ -596,7 +549,7 @@ class SwitchTests(AskTests):
         kit.scenario(self.started(*claude.text_turn(SID, "ok"), claude.idle(SID)))
         engine = await self.boot()
         await self.ask_on_the_space(engine)
-        self.cross(engine, 0.96, on_minute(kit.clock.time()) + HOUR)
+        self.cross(engine, 1.0, on_minute(kit.clock.time()) + HOUR)
         item = await self.item("usage")
         sid = await kit.session()
         await engine.deliver(sid, message(1))
@@ -613,7 +566,7 @@ class SwitchTests(AskTests):
         kit.scenario(self.started(*claude.text_turn(SID, "ok"), claude.idle(SID)))
         engine = await self.boot()
         await self.ask_on_the_space(engine)
-        self.cross(engine, 0.96, on_minute(kit.clock.time()) + HOUR)
+        self.cross(engine, 1.0, on_minute(kit.clock.time()) + HOUR)
         item = await self.item("usage")
         await founder.set_paid(engine, "space", "", "never")
         await kit.until(lambda: kit.rows("SELECT state FROM review_items WHERE id = ?", (item["id"],))
