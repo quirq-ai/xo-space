@@ -193,6 +193,7 @@ CREATE TABLE intelligence (
     routing  TEXT CHECK (routing IS NULL OR json_valid(routing)),   -- a chat's router override
     set_by   TEXT NOT NULL,
     set_at   TEXT NOT NULL,
+    permissions TEXT CHECK (permissions IS NULL OR permissions IN ('auto', 'auto_xo', 'skip')),
     PRIMARY KEY (scope, scope_id)
 );
 

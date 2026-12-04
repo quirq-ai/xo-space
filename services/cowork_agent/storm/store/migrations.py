@@ -305,6 +305,11 @@ ALTER TABLE thread_git ADD COLUMN tree_detail TEXT CHECK (tree_detail IS NULL OR
 CREATE INDEX events_by_chat_type ON events (chat_id, type, seq);
 CREATE INDEX events_by_session_type ON events (session_id, type, seq);
 """,
+    # The saved permission mode (PERMISSION_MODES_PLAN.md Task 8): a chat's, or
+    # a thread's own; NULL is the project's for a thread and Auto for a chat.
+    10: """
+ALTER TABLE intelligence ADD COLUMN permissions TEXT CHECK (permissions IS NULL OR permissions IN ('auto', 'auto_xo', 'skip'));
+""",
 }
 
 

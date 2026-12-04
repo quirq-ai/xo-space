@@ -3,7 +3,7 @@
 -- Its schema must match services/cowork_agent/storm/store/schema.sql exactly:
 -- tests/test_storm_store.py fails until both agree.
 
-PRAGMA user_version = 9;
+PRAGMA user_version = 10;
 BEGIN;
 
 -- Storm's store, schema version 4 (design ch 08 §2, with the columns chapters
@@ -197,6 +197,7 @@ CREATE TABLE intelligence (
     routing  TEXT CHECK (routing IS NULL OR json_valid(routing)),   -- a chat's router override
     set_by   TEXT NOT NULL,
     set_at   TEXT NOT NULL,
+    permissions TEXT CHECK (permissions IS NULL OR permissions IN ('auto', 'auto_xo', 'skip')),
     PRIMARY KEY (scope, scope_id)
 );
 

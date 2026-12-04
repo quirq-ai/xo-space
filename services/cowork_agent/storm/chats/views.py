@@ -15,22 +15,39 @@ where a chat's settings, a thread's view and the person's changes are made.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import logging
 from typing import Any, Mapping
 
 from services.cowork_agent.storm.chats import Chats, ChatRefused, check_pin, memory, projects, router, rows
-from services.cowork_agent.storm.chats import catchup, deletion, live_coordinator, thread_scope
+from services.cowork_agent.storm.chats import catchup, chat_permissions, deletion, live_coordinator, thread_scope
 from services.cowork_agent.storm.engine import Writes
+from services.cowork_agent.storm.presets.common import DEFAULT_SETTING, SETTING_TO_MODE
 from services.cowork_agent.storm.runs.operations import counts as run_counts
+from services.errors import ServiceError
+
+log = logging.getLogger(__name__)
 
 PERSON = "person"
 UNSET = object()
+#: The permission modes as the person sees them.
+PERMISSION_LABELS = {"auto": "Auto", "auto_xo": "Auto + XO", "skip": "Dangerously Skip"}
+PIN_KEYS = ("agent", "model", "effort")
 
 
 def _pin(conn, scope: str, scope_id: str) -> dict[str, Any]:
-    row = conn.execute("SELECT agent, model, effort, set_by, set_at FROM intelligence WHERE scope = ? AND scope_id = ?",
-                       (scope, scope_id)).fetchone()
-    return dict(zip(("agent", "model", "effort", "set_by", "set_at"), row)) if row else {}
+    row = conn.execute("SELECT agent, model, effort, permissions, set_by, set_at FROM intelligence "
+                       "WHERE scope = ? AND scope_id = ?", (scope, scope_id)).fetchone()
+    return dict(zip(("agent", "model", "effort", "permissions", "set_by", "set_at"), row)) if row else {}
+
+
+def _shown_pin(pin: Mapping[str, Any]) -> dict[str, Any]:
+    """A thread's pin as its view shows it: a row that holds only the
+    thread's permission mode pins nothing."""
+    if pin.get("permissions") and not any(pin.get(k) for k in PIN_KEYS):
+        return {}
+    return {k: v for k, v in pin.items() if k in PIN_KEYS}
 
 
 def _set_pin(w: Writes, scope: str, scope_id: str, **fields: Any) -> None:
@@ -49,7 +66,8 @@ def _set_pin(w: Writes, scope: str, scope_id: str, **fields: Any) -> None:
 def _chat(conn, chat: Mapping[str, Any]) -> dict[str, Any]:
     pin = _pin(conn, "chat", chat["id"])
     return {**chat, "routing": router.chat_override(conn, chat["id"]),
-            "pin": {k: pin.get(k) for k in ("agent", "model", "effort")}, "seen": catchup.seen(conn, chat["id"])}
+            "pin": {k: pin.get(k) for k in PIN_KEYS}, "seen": catchup.seen(conn, chat["id"]),
+            "permission_mode": pin.get("permissions") or DEFAULT_SETTING}
 
 
 async def list_chats(chats: Chats) -> list[dict[str, Any]]:
@@ -64,7 +82,7 @@ async def get_chat(chats: Chats, chat_id: str) -> dict[str, Any]:
 
 
 async def update_chat(chats: Chats, chat_id: str, *, routing: Any = UNSET, agent: Any = UNSET, model: Any = UNSET,
-                      effort: Any = UNSET) -> dict[str, Any]:
+                      effort: Any = UNSET, permission_mode: Any = UNSET) -> dict[str, Any]:
     chat = await chats.chat(chat_id)
     chats.writable(chat)
     engine = chats.engine
@@ -83,9 +101,19 @@ async def update_chat(chats: Chats, chat_id: str, *, routing: Any = UNSET, agent
             _set_pin(w, "chat", chat_id, routing=routing)
         if stored:
             _set_pin(w, "chat", chat_id, **stored)
-        w.append("chat", {"id": chat_id, **({"routing": routing} if routing is not UNSET else {}), **stored},
+        if permission_mode is not UNSET:
+            _set_pin(w, "chat", chat_id, permissions=permission_mode)
+        w.append("chat", {"id": chat_id, **({"routing": routing} if routing is not UNSET else {}), **stored,
+                          **({"permission_mode": permission_mode or DEFAULT_SETTING}
+                             if permission_mode is not UNSET else {})},
                  chat_id=chat_id)
-    await engine.write(save)
+    if permission_mode is UNSET:
+        await engine.write(save)
+    else:
+        async with chats.permissions_lock(chat_id):
+            was = await engine.store.read(lambda conn: chat_permissions(conn, chat_id)) or DEFAULT_SETTING
+            await engine.write(save)
+            await _apply_permissions(chats, chat, None, was=was)
     if wanted:
         await _apply_pin(chats, chat, wanted)       # as asked: the engine applies the catalog's meaning too
     return await get_chat(chats, chat_id)
@@ -179,8 +207,12 @@ def _threads(conn, chat_id: str, ts: str | None) -> list[dict[str, Any]]:
     return [{**t, "card": rows.latest_card(conn, chat_id, t["ts"]), "agent_ms": agent_ms.get(t["session_id"], 0),
              "continued_in": continued_in.get(t["ts"]), "continued_from": continued_from.get(t["ts"]),
              "git": git.get(t["ts"]), "can_delete": rows.deletable(conn, chat_id, t["ts"]),
-             "pin": {k: v for k, v in _pin(conn, "thread", thread_scope(chat_id, t["ts"])).items()
-                     if k in ("agent", "model", "effort")}} for t in found]
+             **_thread_pin(conn, chat_id, t["ts"])} for t in found]
+
+
+def _thread_pin(conn, chat_id: str, ts: str) -> dict[str, Any]:
+    pin = _pin(conn, "thread", thread_scope(chat_id, ts))
+    return {"pin": _shown_pin(pin), "permission_mode": pin.get("permissions")}
 
 
 async def list_threads(chats: Chats, chat_id: str, ts: str | None = None) -> list[dict[str, Any]]:
@@ -195,6 +227,50 @@ async def list_threads(chats: Chats, chat_id: str, ts: str | None = None) -> lis
              if t["session_id"] in live else None} for t in found]
 
 
+async def _apply_permissions(chats: Chats, chat: Mapping[str, Any], thread_ts: str | None, *,
+                             was: str | None) -> list[str]:
+    """Give each thread the change covers the saved permission mode, read
+    from the store, live or cold: for the chat (``thread_ts`` None) every
+    thread with no mode of its own, else that thread. Coordinators and Try
+    runs are never targets. One that can't switch says so in its thread and
+    the rest go on. Returns the threads that failed; the caller holds
+    ``permissions_lock`` and gives the setting it replaced (``was``) for the
+    log line."""
+    chat_id = chat["id"]
+
+    def read(conn) -> list[tuple[str, str, str, str]]:
+        project = chat_permissions(conn, chat_id)
+        found = conn.execute(
+            "SELECT t.ts, t.session_id, json_extract(s.spec, '$.permissions.mode'), i.permissions FROM threads t "
+            "JOIN sessions s ON s.id = t.session_id "
+            "LEFT JOIN intelligence i ON i.scope = 'thread' AND i.scope_id = t.chat_id || ':' || t.ts "
+            "WHERE t.chat_id = ? AND (? IS NULL OR t.ts = ?) AND s.retired_at IS NULL AND s.role = 'thread' "
+            "AND s.preset IN ('thread', 'job') ORDER BY t.ts", (chat_id, thread_ts, thread_ts)).fetchall()
+        return [(ts, session_id, old, own or project or DEFAULT_SETTING) for ts, session_id, old, own in found
+                if thread_ts is not None or own is None]
+    targets, now = await chats.engine.store.read(lambda conn: (read(conn), _setting(conn, chat_id, thread_ts)))
+    where = chat_id if thread_ts is None else f"{chat_id} thread {thread_ts}"
+    log.info("storm: chat %s permission mode %s -> %s (%d threads)", where, was, now, len(targets))
+    failed: list[str] = []
+    for ts, session_id, old, setting in targets:
+        try:
+            await chats.engine.update(session_id, permission_mode=SETTING_TO_MODE[setting])
+        except ServiceError as exc:
+            failed.append(ts)
+            log.warning("storm: thread %s kept %s: %s", ts, old, exc.message)
+            said = f"Couldn't switch this thread to {PERMISSION_LABELS[setting]}: {exc.message}"
+            await chats.engine.write(lambda w, ts=ts, said=said: rows.add_message(
+                w, chat_id=chat_id, thread_ts=ts, author_kind="system", author_id="xo", text=said))
+    return failed
+
+
+def _setting(conn, chat_id: str, thread_ts: str | None) -> str | None:
+    """The saved mode the change set: the chat's (Auto when unset), or the thread's own (None: the project's)."""
+    if thread_ts is None:
+        return chat_permissions(conn, chat_id) or DEFAULT_SETTING
+    return _pin(conn, "thread", thread_scope(chat_id, thread_ts)).get("permissions")
+
+
 async def get_thread(chats: Chats, chat_id: str, ts: str) -> dict[str, Any]:
     found = await list_threads(chats, chat_id, ts)
     if not found:
@@ -204,7 +280,8 @@ async def get_thread(chats: Chats, chat_id: str, ts: str) -> dict[str, Any]:
 
 async def update_thread(chats: Chats, chat_id: str, ts: str, *, resolved: bool | None = None,
                         paused: bool | None = None, title: str | None = None, label: Any = UNSET,
-                        intelligence: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                        intelligence: Mapping[str, Any] | None = None,
+                        permission_mode: Any = UNSET) -> dict[str, Any]:
     chats.writable(await chats.chat(chat_id))
     thread = await get_thread(chats, chat_id, ts)
     engine, session_id = chats.engine, thread["session_id"]
@@ -237,6 +314,12 @@ async def update_thread(chats: Chats, chat_id: str, ts: str, *, resolved: bool |
             chats.thread_resolved(w, chat_id, ts)
         if pin:
             _set_pin(w, "thread", thread_scope(chat_id, ts), **pin)
+        if permission_mode is not UNSET:
+            _set_pin(w, "thread", thread_scope(chat_id, ts), permissions=permission_mode)
+            # A row left holding nothing goes, so the thread reads as it did before it had a mode of its own.
+            w.execute("DELETE FROM intelligence WHERE scope = 'thread' AND scope_id = ? AND agent IS NULL AND "
+                      "model IS NULL AND effort IS NULL AND routing IS NULL AND permissions IS NULL",
+                      (thread_scope(chat_id, ts),))
     if pin:
         # Checked against the catalog; from the next turn. The pin records what the session runs: no model
         # for the catalog's default, no effort for a model that takes none.
@@ -245,7 +328,12 @@ async def update_thread(chats: Chats, chat_id: str, ts: str, *, resolved: bool |
             pin["model"] = running["model"]
             if running["effort"] is None:
                 pin["effort"] = None
-    await engine.write(save)
+    async with (chats.permissions_lock(chat_id) if permission_mode is not UNSET else contextlib.nullcontext()):
+        was = await engine.store.read(lambda conn: _setting(conn, chat_id, ts)) \
+            if permission_mode is not UNSET else None
+        await engine.write(save)
+        if permission_mode is not UNSET:
+            await _apply_permissions(chats, await chats.chat(chat_id), ts, was=was)
     if paused is False:
         # The rule for the loop breaker's pause (w2-w3 design §6): the person's explicit resume, as here, or
         # their own message in that thread lifts it; nothing else does.

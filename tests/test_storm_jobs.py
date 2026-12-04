@@ -144,6 +144,19 @@ class RunTests(JobsTestCase):
         self.assertNotIn("review=", text)                                            # the person's own job
         self.assertEqual(self.timer(job["id"]).due_at, iso(FIRE.timestamp() + DAY))
 
+    async def test_new_thread_and_job_take_project_mode(self) -> None:
+        await views.update_chat(self.chats, self.chat["id"], permission_mode="skip")
+        record = await self.fire((await self.agent_job())["id"])
+        [(_ts, _title, job_session)] = self.threads()
+        self.assertEqual(record["thread_ts"], _ts)
+        pc_token = await self.token(await self.coordinator(self.chat))
+        root = await self.owner_message(self.chat, "Fix the login page")
+        thread = await self.call(pc_token, "create_task", message_id=root["id"], title="Fix login",
+                                 instructions="Do it.", **CHOICE)
+        modes = [self.rows("SELECT json_extract(spec, '$.permissions.mode') FROM sessions WHERE id = ?", (sid,))[0][0]
+                 for sid in (job_session, thread["session_id"])]
+        self.assertEqual(modes, ["bypass", "bypass"])
+
     async def test_a_fire_handed_over_twice_opens_one_thread(self) -> None:
         job = await self.agent_job()
         both = await asyncio.gather(*(self.run_fire(job["id"]) for _ in range(2)))
