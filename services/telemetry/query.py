@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sqlite3
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
@@ -72,10 +73,13 @@ class Window:
 class Totals:
     """Some sessions' totals. ``keep``: only these ``(runtime, id)`` (a sub-agent's, its parent's)."""
 
+    @property
+    def db(self) -> sqlite3.Connection:
+        return self.store.reader()  # this thread's connection: a dependency and its endpoint run on different threads
+
     def __init__(self, store: Store, served: list[Runtime], keep: Optional[set] = None, only: Optional[str] = None,
                  *, narrow: bool = False) -> None:
         self.store, self.served, self.keep = store, served, keep
-        self.db = store.reader()
         names = {r.name for r in served}
         # Without identities there is no scope to narrow; an empty keep is a real empty scope.
         self.narrow = only is not None or (narrow and keep is not None)
