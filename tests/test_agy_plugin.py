@@ -5,6 +5,7 @@ answer (the hook refuses).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -57,6 +58,27 @@ class InstallTests(unittest.TestCase):
                              env=env, check=True, timeout=10).stdout.splitlines()
         self.assertEqual([json.loads(line)["id"] for line in out], [1, 2])
         self.assertEqual(json.loads(out[1])["result"]["tools"], [])
+
+
+class HookTests(unittest.IsolatedAsyncioTestCase):
+    async def test_hook_forwards_native_tool_decisions(self) -> None:
+        script = str(install.SOURCE / "xo_agy_hook.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp, "hook.sock"))
+            for decision in ("ask", "auto_approve"):
+                async def answer(reader, writer):
+                    await reader.readline()
+                    writer.write(json.dumps({"decision": decision}).encode() + b"\n")
+                    await writer.drain()
+                    writer.close()
+                    await writer.wait_closed()
+
+                with self.subTest(decision):
+                    async with await asyncio.start_unix_server(answer, path=path):
+                        out = await asyncio.to_thread(
+                            subprocess.run, [sys.executable, "-I", script, "PreToolUse"], input="{}", text=True,
+                            capture_output=True, env={**os.environ, "XO_AGY_SOCKET": path}, check=True, timeout=5)
+                    self.assertEqual(json.loads(out.stdout), {"decision": decision})
 
 
 if __name__ == "__main__":

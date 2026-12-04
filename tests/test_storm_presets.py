@@ -3,8 +3,7 @@ feature list and checked by its runtime, never by its name.
 
 The runtime here is claude's (the one B2 built): its real feature list, its
 ``check()`` with the engine's own ``requires`` rule, and the argv it builds.
-A second, synthetic feature list stands for a runtime without a native auto
-mode (plug and play: the preset switches on the list, ch 10 §5; §0.90).
+A synthetic feature list checks that the thread setting supplies its default.
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ from services.cowork_agent.storm import composio, presets
 from services.cowork_agent.storm.engine import runtime_providers
 from services.cowork_agent.storm.engine.engine import _admit
 from services.cowork_agent.storm.presets import Intelligence, PresetContext, PresetRefused
+from services.cowork_agent.storm.presets.common import thread_mode
 from services.cowork_agent.storm.review import Action, PolicyContext, SessionRef, decide
 from services.cowork_agent.storm.review.paths import Places
 from tests.test_agy_wire import SKIP_FLAGS as AGY_SKIP_FLAGS, argv_for as agy_argv_for
@@ -52,8 +52,7 @@ def acp_line_for(agent: str):
 
 def acp_bypassed(argv: list[str]) -> bool:
     session = json.loads(argv[-1])
-    return any(flag in argv for flag in ACP_SKIP_FLAGS) or any(session["meta"].get(key)
-                                                                for key in ("autoMode", "yoloMode"))
+    return any(flag in argv for flag in ACP_SKIP_FLAGS) or session["meta"].get("yoloMode") is True
 
 
 ARGV = {"claude_code": (argv_for, lambda argv: argv[argv.index("--permission-mode") + 1] == "bypassPermissions"),
@@ -155,15 +154,23 @@ class PresetSpecTests(unittest.TestCase):
                      "Post only when the owner is waiting on it here and has not been told where it is"):
             self.assertIn(kept, text)
 
-    def test_a_thread_keeps_every_tool_and_runs_auto_only_where_the_runtime_offers_it_natively(self) -> None:
+    def test_a_thread_keeps_every_tool_and_defaults_to_auto(self) -> None:
         for name in ("thread", "job"):
             with self.subTest(name):
                 native = build(name).spec
                 self.assertEqual((native.permissions.mode, native.tools, native.orchestration, native.effort),
                                  ("auto", c.ToolPolicy(preset="standard"), "none", "high"))
                 self.assertEqual(native.mcp_servers, (COMMS,))
-                # A runtime without a native auto: XO's policy answers what the CLI asks (§0.90).
-                self.assertEqual(build(name, NO_AUTO).spec.permissions.mode, "accept_edits")
+                self.assertEqual(build(name, NO_AUTO).spec.permissions.mode, "auto")
+
+    def test_thread_mode_from_setting(self) -> None:
+        for setting, mode in ((None, "auto"), ("auto", "auto"), ("auto_xo", "auto_reviewed"), ("skip", "bypass")):
+            with self.subTest(setting=setting):
+                self.assertEqual(thread_mode(setting), mode)
+                self.assertEqual(build("thread", permissions=setting).spec.permissions.mode, mode)
+
+    def test_coordinator_ignores_project_mode(self) -> None:
+        self.assertEqual(build("project_coordinator", permissions="skip").spec.permissions.mode, "deny_unasked")
 
     def test_a_job_run_is_a_thread(self) -> None:
         self.assertEqual(build("job").spec, build("thread").spec)
@@ -172,7 +179,7 @@ class PresetSpecTests(unittest.TestCase):
         plain = build("plain_chat", comms=None).spec
         self.assertEqual((plain.permissions.mode, plain.system_prompt, plain.mcp_servers, plain.effort),
                          ("auto", None, (composio.marker(),), None))
-        for mode in ("ask", "accept_edits", "plan", "deny_unasked"):
+        for mode in ("ask", "accept_edits", "plan", "deny_unasked", "bypass"):
             with self.subTest(mode):
                 self.assertEqual(build("plain_chat", request={"permission_mode": mode}).spec.permissions.mode, mode)
         with_comms = build("plain_chat", request={"comms": True}).spec
@@ -187,15 +194,15 @@ class PresetSpecTests(unittest.TestCase):
                           server.auto_approve, server.terminal_tools),
                          ("composio", "http", None, {}, None, False, ()))
 
-    def test_plain_chat_refuses_bypass_and_modes_the_runtime_lacks(self) -> None:
+    def test_plain_chat_refuses_modes_the_runtime_lacks(self) -> None:
         narrow = dataclasses.replace(CLAUDE, features={**CLAUDE.features, "permissions.mode": c.FeatureSupport(
             support="native", values=("ask",))})
-        for features, mode in ((CLAUDE, "bypass"), (narrow, "auto"), (CLAUDE, "yolo")):
+        for features, mode in ((narrow, "bypass"), (narrow, "auto"), (CLAUDE, "yolo")):
             with self.subTest(mode), self.assertRaises(PresetRefused) as caught:
                 presets.build(ctx("plain_chat", request={"permission_mode": mode} if mode != "auto" else {}),
                               features)
             self.assertEqual(caught.exception.code, "unsupported_permission_mode")
-            self.assertNotIn("bypass", caught.exception.message.split("choose one of:")[1])
+            self.assertNotIn(mode, caught.exception.message.split("choose one of:")[1])
 
     def test_a_role_that_speaks_through_comms_needs_its_server(self) -> None:
         for name in ("workspace_coordinator", "project_coordinator", "thread", "job"):
@@ -219,9 +226,7 @@ class PluggableTests(unittest.TestCase):
                 specs = [build(name, agent=m.name) for m in all_agents()]
                 self.assertTrue(all(r == specs[0] for r in specs))
 
-    def test_presets_skip_approvals_only_for_trusted_codex_auto(self) -> None:
-        """Every preset and plain-chat mode keeps its approval checks, except
-        trusted Codex auto. Explicit bypass requests are still refused."""
+    def test_presets_keep_approval_checks_in_non_bypass_modes(self) -> None:
         self.assertEqual(sorted(ARGV), runtime_providers(), "a runtime without its argv builder here")
         modes = [m for m in CLAUDE.features["permissions.mode"].values if m != "bypass"]
         for runtime, (argv_of, bypassed) in ARGV.items():
@@ -234,9 +239,11 @@ class PluggableTests(unittest.TestCase):
                     self.assertFalse([a for a in argv if any(flag in a for flag in (*SKIP_FLAGS, *CODEX_SKIP_FLAGS,
                                                                                     *AGY_SKIP_FLAGS, *ACP_SKIP_FLAGS))],
                                      argv)
-                    # Codex's trusted auto deliberately uses approvalPolicy never.
-                    # Review modes and coordinators must continue to ask the host.
-                    self.assertEqual(bypassed(argv), runtime == "codex" and spec.permissions.mode == "auto", argv)
+                    self.assertFalse(bypassed(argv), argv)
+                    if runtime == "codex" and spec.permissions.mode == "auto":
+                        params = json.loads(argv[-1])
+                        self.assertEqual((params["approvalPolicy"], params["sandbox"], params["approvalsReviewer"]),
+                                         ("on-request", "workspace-write", "auto_review"))
 
     def test_the_prompts_name_no_cli_and_no_cli_tool(self) -> None:
         agents = [m.name for m in all_agents()]

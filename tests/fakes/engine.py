@@ -106,6 +106,9 @@ class Fake:
         self.record_path = record_path
         self.argv = argv
         self.bound: dict[str, object] = {}
+        if cli == "claude":
+            self.bound["launch_mode"] = argv[argv.index("--permission-mode") + 1] \
+                if "--permission-mode" in argv else "default"
         self.stdin = b""                 # read from stdin, not yet taken as a line
 
     def waiting(self, timeout: float) -> bool:
@@ -211,7 +214,10 @@ class Fake:
 
     def play(self, index: int, step: dict) -> None:
         if "emit" in step:
-            self.out(json.dumps(self.substitute(step["emit"])))
+            response = self.substitute(step["emit"])
+            if step.get("echo_thread_permissions"):
+                response["result"] = {**self.bound["thread_permissions"], **response["result"]}
+            self.out(json.dumps(response))
         elif "emit_raw" in step:
             self.out(step["emit_raw"])
         elif "expect" in step:
@@ -297,6 +303,14 @@ class Fake:
             self.fail(index, f"expected JSON, got {line[:200]!r}")
         if not matches(expected, got):
             self.fail(index, f"expected {json.dumps(expected)}, got {line[:400]}")
+        if step.get("echo_thread_permissions"):
+            params = got.get("params", {})
+            permissions = {key: params[key] for key in ("approvalPolicy", "approvalsReviewer") if key in params}
+            sandbox = {"danger-full-access": "dangerFullAccess", "workspace-write": "workspaceWrite"}.get(
+                params.get("sandbox"))
+            if sandbox is not None:
+                permissions["sandbox"] = {"type": sandbox}
+            self.bound["thread_permissions"] = permissions
         for name, path in step.get("bind", {}).items():
             self.bound[name] = dig(got, path)
         for name, (path, pattern) in step.get("bind_re", {}).items():

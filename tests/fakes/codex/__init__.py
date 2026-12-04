@@ -45,7 +45,12 @@ def call(method: str, result: dict[str, Any], **match: Any) -> list[dict[str, An
     request: dict[str, Any] = {"method": method}
     if match:
         request["params"] = match
-    return [expect(request, id="id"), {"emit": {"id": "$id", "result": result}}]
+    step = expect(request, id="id")
+    response = {"emit": {"id": "$id", "result": result}}
+    if method in ("thread/start", "thread/resume", "thread/fork"):
+        step["echo_thread_permissions"] = True
+        response["echo_thread_permissions"] = True
+    return [step, response]
 
 
 def refuse(method: str, message: str, code: int = -32600) -> list[dict[str, Any]]:
@@ -69,10 +74,10 @@ def thread(thread_id: str, *, parent: str | None = None, status: str = "idle", e
 
 
 def thread_start(thread_id: str, *, method: str = "thread/start", model: str = MODEL,
+                 reply: dict[str, Any] | None = None,
                  **match: Any) -> list[dict[str, Any]]:
     """The thread's start (``thread/resume`` / ``thread/fork`` by ``method``)."""
-    return [*call(method, {"thread": thread(thread_id), "model": model, "approvalPolicy": "untrusted",
-                           "sandbox": {"type": "dangerFullAccess"}}, **match),
+    return [*call(method, {"thread": thread(thread_id), "model": model, **(reply or {})}, **match),
             notify("thread/started", {"thread": thread(thread_id)})]
 
 

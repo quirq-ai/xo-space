@@ -72,7 +72,7 @@ from utils.commands import live_processes
 FEATURE_KEYS = (
     *(f.name for f in fields(c.SessionSpec)),
     "permissions.mode", "permissions.auto", "tools.deny", "send_while_running", "interrupt", "update.model", "update.effort",
-    "update.permission_mode", "runs.list", "runs.read", "runs.stop", "runs.message", "models", "usage",
+    "runs.list", "runs.read", "runs.stop", "runs.message", "models", "usage",
     "oneshot", "project_config_paths", "main_checkout_config_paths", "auth_env", "tool_input_delta",
     "tool_output_delta", "input.images", "context.replace_at",
 )
@@ -267,7 +267,7 @@ VARIANTS: dict[str, Binding] = {
                                transcript=_agy_transcript, catalog=lambda: scenario([], argv=acp.probes()),
                                settings=lambda: mock.patch(
                                    "services.cowork_agent.adapters.antigravity.runtime.config.load",
-                                   return_value={"transport": "acp", "terminal_sandbox": "on"})),
+                                   return_value={"transport": "acp"})),
 }
 
 

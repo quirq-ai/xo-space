@@ -82,10 +82,10 @@ def check(spec: SessionSpec) -> SupportReport:
     sandbox = spec.permissions.sandbox
     if sandbox in ("read_only", "workspace_write") or spec.permissions.network is False:
         items.append(_item("permissions.sandbox", "none", support="refused", enforced_by="none",
-                           note="codex runs with no sandbox here (§0.67; its sandbox can't start in this container)"))
+                           note="codex selects the sandbox and network policy from the permission mode"))
     elif spec.permissions.network or spec.permissions.writable_roots:
         items.append(_item("permissions.sandbox", "none", support="ignored", enforced_by="none",
-                           note="no sandbox runs, so there is nothing to widen"))
+                           note="codex takes no sandbox overrides"))
     if spec.mcp_servers:
         items.append(_item("mcp_servers", "thread/start.config.mcp_servers"))
         if any(s.terminal_tools for s in spec.mcp_servers):
@@ -141,7 +141,9 @@ def check(spec: SessionSpec) -> SupportReport:
 
 def _permission_mode(spec: SessionSpec) -> SupportItem:
     mode = spec.permissions.mode
-    mechanism = f"approvalPolicy {p.approval_policy(mode)} + this runtime's answers"
+    settings = p.thread_permissions(mode)
+    mechanism = (f"approvalPolicy {settings['approvalPolicy']}, sandbox {settings['sandbox']}, "
+                 f"approvalsReviewer {settings['approvalsReviewer']}")
     if spec.orchestration == "coordinator":
         if mode in p.COORDINATOR_REFUSED:
             return _item("permissions.mode", mechanism, support="refused", enforced_by="none",
@@ -149,12 +151,8 @@ def _permission_mode(spec: SessionSpec) -> SupportItem:
         return _item("permissions.mode", mechanism, enforced_by="host",
                      note="every change and command a coordinator asks about reaches the host, which answers "
                           "with core's read-only policy")
-    if mode == "auto":
-        return _item("permissions.mode", mechanism, support="emulated", enforced_by="host",
-                     note="trusted auto uses approvalPolicy never: commands and edits run without host review; "
-                          "MCP requests that still reach the host use XO's policy")
-    if mode == "bypass":
-        return _item("permissions.mode", "approvalPolicy never", note="nothing is checked")
+    if mode in ("auto", "auto_reviewed", "bypass"):
+        return _item("permissions.mode", mechanism)
     return _item("permissions.mode", mechanism, enforced_by="host")
 
 
@@ -181,12 +179,11 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...]) -> FeatureLi
         "effort": f(values=EFFORTS, note="turn/start.effort; codex's ultra has no contract value"),
         "system_prompt": f(values=("append", "replace"), note="developerInstructions / baseInstructions"),
         "tools": f(note="codex's own tools; explicit review modes send approval requests to XO"),
-        "permissions": f(note="no sandbox; auto/bypass use never, explicit review modes use untrusted"),
-        "permissions.mode": f(values=p.MODES, note="this runtime answers codex's approval requests the way "
-                                                   "claude's modes would; a coordinator's reach the host"),
-        "permissions.auto": f(emulated, "trusted auto uses approvalPolicy never for commands and edits; "
-                                        "MCP requests that still reach the host use XO's policy"),
-        "permissions.sandbox": f(unsupported, "codex's sandbox can't start in this container; no session uses it"),
+        "permissions": f(note="the mode selects the approval policy, reviewer and sandbox"),
+        "permissions.mode": f(values=p.MODES, note="auto uses codex's reviewer; auto_reviewed also uses XO policy "
+                                                   "on requests; bypass uses approvalPolicy never"),
+        "permissions.auto": f(note="auto_review on workspace-write"),
+        "permissions.sandbox": f(unsupported, "the mode sets the sandbox; codex takes no sandbox overrides"),
         "tools.deny": f(note="requests declined by this runtime; web search off in codex's config"),
         "orchestration": f(values=("none", "coordinator"), note="read-only by XO's policy; codex's own sub-agents"),
         "mcp_servers": f(note="thread/start.config.mcp_servers; HTTP bearer tokens travel in the env"),
@@ -207,7 +204,6 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...]) -> FeatureLi
         "interrupt": f(note="turn/interrupt; live sub-agents go on in the background (L10)"),
         "update.model": f(note="the next turn/start"),
         "update.effort": f(note="the next turn/start"),
-        "update.permission_mode": f(note="this runtime's answers, at once"),
         "runs.list": f(note="codex's transcript files of the thread's sub-agents"),
         "runs.read": f(note="the sub-agent's transcript file"),
         "runs.stop": f(note="turn/interrupt on the sub-agent, then a system note to the root (§0.69)"),

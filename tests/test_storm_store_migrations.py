@@ -351,7 +351,7 @@ class SchemaThreeTests(_Temp):
                     migrated.execute("UPDATE sessions SET retired_reason = 'tired' WHERE id = 'cse_thread000000'")
 
     async def test_a_store_at_3_passes_the_structure_check_and_reopens(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
         migrated = self.older_store(2)
         for path in (self.db, migrated):
             with self.subTest(path.name):
@@ -480,6 +480,30 @@ class SchemaThreeTests(_Temp):
         await store.write(lambda tx: tx.execute("UPDATE review_items SET state = 'withdrawn' WHERE id = ?", (first,)))
         await item("open", "paid:agent_a:acct-1:2026-11-12T18:00:00Z")
 
+
+
+class SchemaTenTests(_Temp):
+    """Schema 10: the saved permission mode, one nullable column of ``intelligence``."""
+
+    async def test_migration_9_to_10_adds_permissions(self) -> None:
+        path = SchemaThreeTests.older_store(self, 9)
+        conn = sqlite3.connect(path)
+        conn.execute("INSERT INTO intelligence (scope, scope_id, model, set_by, set_at) "
+                     "VALUES ('chat', 'chat_1', 'haiku', 'person', 't')")
+        conn.commit()
+        conn.close()
+        before = row_counts(path)
+        await (await Store.open(path)).close()
+        self.assertEqual(row_counts(path), before)
+        conn = sqlite3.connect(path)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 10)
+        self.assertIsNone(db._structure_difference(conn))
+        self.assertEqual(conn.execute("SELECT model, permissions FROM intelligence WHERE scope_id = 'chat_1'")
+                         .fetchall(), [("haiku", None)])
+        conn.execute("UPDATE intelligence SET permissions = 'auto_xo' WHERE scope_id = 'chat_1'")
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("UPDATE intelligence SET permissions = 'bypass' WHERE scope_id = 'chat_1'")
 
 if __name__ == "__main__":
     unittest.main()

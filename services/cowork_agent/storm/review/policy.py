@@ -12,8 +12,7 @@ The checks run in this order, first answer wins::
 Every simple command of a compound must be allowed on its own for the whole
 to be allowed. A command the parser can't see through is never allowed, only
 denied by a rule or asked. Coordinators pass the deny rules and protected
-paths like everyone, then never reach "ask": anything that isn't read-only is
-denied, except a read that may touch credentials, which is asked (§0.75).
+paths like everyone, then deny any action that writes or could read credentials.
 Grants and allow rules never widen a coordinator, nor cover a write XO can't
 place (it may hit a protected path). The engine fails closed: if it breaks,
 the answer is deny.
@@ -47,6 +46,7 @@ from services.cowork_agent.storm.review.tiers import (
 
 log = logging.getLogger(__name__)
 
+DELEGATE = "A coordinator only reads. Hand this to a thread to do."
 Effect = Literal["allow", "deny", "ask"]
 FILE_KINDS = frozenset({"read", "search", "list", "edit_file", "create_file", "delete_file"})
 #: Kinds whose content defines the action: without the runtime's digest the
@@ -270,5 +270,5 @@ def _coordinator(action: Action, found: Assessment) -> Verdict:
     if secret:
         # A listing of a private place keeps its own tier; any other secret read is destructive.
         tier = found.tier if all(p.lists_secret for p in secret) else Tier.DESTRUCTIVE
-        return Verdict("ask", tier, found.reasons, assessment=found)
+        return Verdict("deny", tier, found.reasons, message=DELEGATE)
     return Verdict("allow", found.tier, found.reasons)

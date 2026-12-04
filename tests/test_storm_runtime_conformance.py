@@ -20,12 +20,12 @@ from services.cowork_agent.storm.comms.tools import server_for
 from services.cowork_agent.storm.engine import load_runtime, runtime_providers
 from services.cowork_agent.storm.engine.engine import _admit
 from services.cowork_agent.storm.presets import Intelligence, PresetContext
-from services.cowork_agent.storm.presets.common import ROLES, thread_mode
+from services.cowork_agent.storm.presets.common import ROLES
 
 #: Every feature storm reads from a runtime's feature list: each runtime lists
 #: each one, as unsupported if it must, never leaves it out.
 READ_FEATURES = ("effort", "interrupt", "runs.read", "runs.stop", "permissions.mode", "permissions.auto",
-                 "mcp_servers", "orchestration", "update.permission_mode", "update.model", "update.effort",
+                 "mcp_servers", "orchestration", "update.model", "update.effort",
                  "send_while_running", "input.images", "project_config_paths", "auth_env", "context.replace_at")
 #: The presets a mixed project starts on any runtime, with their comms role.
 PRESETS = ("thread", "job", "project_coordinator", "workspace_coordinator")
@@ -46,6 +46,11 @@ class ConformanceTests(unittest.TestCase):
                 missing = [k for k in READ_FEATURES if k not in features.features]
                 self.assertEqual(missing, [], f"{name} leaves out features storm reads")
 
+    def test_no_runtime_offers_live_permission_mode_updates(self) -> None:
+        for name, runtime in self.runtimes():
+            with self.subTest(runtime=name):
+                self.assertNotIn("update.permission_mode", runtime.features().features)
+
     def test_each_runtime_can_run_every_role_a_mixed_project_starts(self) -> None:
         with tempfile.TemporaryDirectory() as cwd:
             for name, runtime in self.runtimes():
@@ -58,10 +63,12 @@ class ConformanceTests(unittest.TestCase):
                         report = _admit(runtime, result.spec, result.requires, name)   # raises SpecRefused
                         self.assertIsNotNone(report)
 
-    def test_a_thread_runs_in_auto_or_with_xo_answering_on_every_runtime(self) -> None:
-        for name, runtime in self.runtimes():
-            with self.subTest(runtime=name):
-                self.assertIn(thread_mode(runtime.features()), ("auto", "accept_edits"))
+    def test_a_thread_defaults_to_auto_on_every_runtime(self) -> None:
+        with tempfile.TemporaryDirectory() as cwd:
+            for name, runtime in self.runtimes():
+                with self.subTest(runtime=name):
+                    ctx = PresetContext(preset="thread", agent=name, cwd=cwd, comms=server_for(ROLES["thread"]))
+                    self.assertEqual(presets.build(ctx, runtime.features()).spec.permissions.mode, "auto")
 
     def test_steering_and_interrupting_are_declared_so_a_coordinator_can_rely_on_them(self) -> None:
         for name, runtime in self.runtimes():

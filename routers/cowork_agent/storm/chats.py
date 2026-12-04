@@ -21,6 +21,7 @@ from services.errors import ServiceError
 router = APIRouter()
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
+PermissionSetting = Literal["auto", "auto_xo", "skip"]
 
 
 class Routing(ForbidExtra):
@@ -33,6 +34,7 @@ class ChatUpdate(ForbidExtra):
     agent: Optional[str] = Field(None, max_length=64)
     model: Optional[str] = Field(None, max_length=200)
     effort: Optional[Effort] = None
+    permission_mode: Optional[PermissionSetting] = None     # null clears it: the project runs in Auto
 
 
 class NewMessage(ForbidExtra):
@@ -60,6 +62,7 @@ class ThreadUpdate(ForbidExtra):
     title: Optional[str] = Field(None, min_length=1, max_length=120)
     label: Optional[str] = Field(None, max_length=32)       # null clears it
     intelligence: Optional[ThreadIntelligence] = None
+    permission_mode: Optional[PermissionSetting] = None     # null clears it: the thread follows the project
 
 
 class ThreadDelete(ForbidExtra):

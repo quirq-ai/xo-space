@@ -12,6 +12,7 @@ import unittest
 import unittest.mock
 
 from services.cowork_agent.adapters import contract as c
+from services.cowork_agent.adapters.claude_code.runtime import ClaudeRuntime
 from services.cowork_agent.adapters.codex.runtime.core import CodexRuntime
 from tests.fakes import claude, expect, install, scenario
 from tests.fakes import codex as cx
@@ -122,6 +123,95 @@ class CodexSteerTests(EngineTestCase):
             finished = await kit.recorder.seen("turn.finished", session_id=sid)
         self.assertEqual(finished.turn_id, started.turn_id)
         self.assertEqual(finished.data["wakes"], ["msg:cmsg_1", "msg:cmsg_2"])
+
+
+class PermissionModeChangeTests(EngineTestCase):
+    async def start_auto(self, *, running: bool, fail_resume: bool = False):
+        kit = self.kit
+        steps = [{"sleep": 1.0}] if running else []
+        turn = [claude.user_message(), claude.init(SID), *claude.text_turn(SID, "ok"), claude.idle(SID)]
+        fake = install("claude", kit.root / "bin", {
+            "argv": [claude.version(), claude.auth_status()],
+            "runs": [
+                [*claude.initialize(mode="auto"), *turn[:2], *steps, *turn[2:]],
+                [*claude.initialize(mode="bypassPermissions"), *turn],
+            ],
+        })
+        os.environ["CLAUDE_CLI_PATH"] = str(fake.path)
+        runtime = ClaudeRuntime(claude_home=kit.home / ".claude")
+        original_open = runtime.open
+        opened = []
+
+        async def record_open(spec, host, *, session_id):
+            opened.append(spec)
+            if fail_resume and spec.resume:
+                raise c.RuntimeFailure("session_not_found", "The native session was not found")
+            return await original_open(spec, host, session_id=session_id)
+
+        runtime.open = record_open
+        engine = await kit.boot_with(runtime)
+        sid = await kit.session(permissions=c.PermissionPolicy(mode="auto"))
+        await engine.deliver(sid, message(1))
+        if running:
+            await kit.recorder.seen("turn.started", session_id=sid)
+        else:
+            await kit.recorder.seen("session", session_id=sid, status="warm", count=2)
+        return engine, sid, opened
+
+    async def next_turn(self, engine, sid):
+        await engine.deliver(sid, message(2))
+        async with self.kit.pacing():
+            await self.kit.recorder.seen("turn.finished", session_id=sid, count=2)
+
+    async def test_mode_change_respawns_at_turn_end_same_native_id(self) -> None:
+        engine, sid, opened = await self.start_auto(running=True)
+        live = engine._live[sid]
+        native = live.native_id
+
+        await engine.update(sid, permission_mode="bypass")
+        self.assertIs(engine._live[sid], live)
+        self.assertEqual(live.session._spec.permissions.mode, "auto")
+        self.assertEqual(self.kit.recorder.of("turn.finished", sid), [])
+
+        await self.next_turn(engine, sid)
+        self.assertEqual(len(opened), 2)
+        self.assertEqual((opened[1].permissions.mode, opened[1].resume), ("bypass", native))
+        self.assertEqual((await engine.get_session(sid))["native_id"], native)
+
+    async def test_mode_change_when_idle_applies_next_turn(self) -> None:
+        engine, sid, opened = await self.start_auto(running=False)
+        native = engine._live[sid].native_id
+        await engine.update(sid, permission_mode="bypass")
+        await self.next_turn(engine, sid)
+        self.assertEqual(len(opened), 2)
+        self.assertEqual((opened[1].permissions.mode, opened[1].resume), ("bypass", native))
+
+    async def test_opened_mode_is_the_running_mode(self) -> None:
+        engine, sid, _ = await self.start_auto(running=True)
+        live = engine._live[sid]
+        await engine.update(sid, permission_mode="bypass")
+        self.assertEqual((live.spec.permissions.mode, live.opened_mode), ("bypass", "auto"))
+        await self.next_turn(engine, sid)
+        live = engine._live[sid]
+        self.assertEqual((live.spec.permissions.mode, live.opened_mode), ("bypass", "bypass"))
+
+    async def test_update_to_bypass_allowed(self) -> None:
+        engine = await self.kit.boot()
+        sid = await self.kit.session(permissions=c.PermissionPolicy(mode="auto"))
+        view = await engine.update(sid, permission_mode="bypass")
+        self.assertEqual(view["permission_mode"], "bypass")
+
+    async def test_mode_change_resume_failure_is_reported(self) -> None:
+        engine, sid, opened = await self.start_auto(running=False, fail_resume=True)
+        native = engine._live[sid].native_id
+        await engine.update(sid, permission_mode="bypass")
+        await engine.deliver(sid, message(2))
+        async with self.kit.pacing():
+            failed = await self.kit.recorder.seen("session", session_id=sid, reason="open_failed")
+        self.assertEqual(failed.data["error"], "The native session was not found")
+        self.assertFalse(failed.data["retryable"])
+        self.assertEqual([spec.resume for spec in opened], [None, native])
+        self.assertEqual((await engine.get_session(sid))["native_id"], native)
 
 
 class IdleTests(EngineTestCase):

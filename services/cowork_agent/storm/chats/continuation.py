@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from services.cowork_agent.storm import personas
-from services.cowork_agent.storm.chats import rows
+from services.cowork_agent.storm.chats import rows, thread_scope
 from services.cowork_agent.storm.chats.envelope import escape_text
 from services.cowork_agent.storm.engine import Wake, Writes
 from services.cowork_agent.storm.presets import Intelligence
@@ -164,8 +164,11 @@ async def _continue(chats: Any, chat: Mapping[str, Any], old: Mapping[str, Any],
                                                runtime_note, w.now)))
         return {"thread_id": new_ts, "from_thread_id": old["ts"], "session_id": session_id, "agent": target,
                 "wip": wip["sha"] if wip else None, **({"note": note} if note else {})}
+    own = await engine.store.read(lambda conn: conn.execute(
+        "SELECT permissions FROM intelligence WHERE scope = 'thread' AND scope_id = ?",
+        (thread_scope(chat["id"], old["ts"]),)).fetchone())
     return await chats.start_thread(chat, new_ts, title, Intelligence(model, effort), also, agent=target,
-                                    root=root, chosen_by=by, persona=persona)
+                                    root=root, chosen_by=by, persona=persona, permissions=own[0] if own else None)
 
 
 async def _persona(chat: Mapping[str, Any], root: Mapping[str, Any] | None

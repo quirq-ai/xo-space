@@ -46,6 +46,9 @@ ROLES: Mapping[str, str] = {
 SHARED: Mapping[str, Any] = {"isolation": "user", "thinking": "summary", "runs_detail": "steps", "persist": True,
                              "fork": False, "strict": False}
 
+DEFAULT_SETTING = "auto"
+SETTING_TO_MODE: Mapping[str, PermissionMode] = {"auto": "auto", "auto_xo": "auto_reviewed", "skip": "bypass"}
+
 
 @dataclass(frozen=True)
 class Intelligence:
@@ -71,6 +74,7 @@ class PresetContext:
     comms: McpServer | None = None
     request: Mapping[str, Any] = field(default_factory=dict)   # plain chat's /api/chat/prompt settings
     persona: Persona | None = None          # the agent the run works as (``storm.personas``), already resolved
+    permissions: str | None = None
 
 
 @dataclass(frozen=True)
@@ -92,14 +96,9 @@ def offered(features: FeatureList, key: str) -> FeatureSupport:
     return features.features.get(key, FeatureSupport(support="unsupported"))
 
 
-def thread_mode(features: FeatureList) -> PermissionMode:
-    """A thread (and a job run) runs in ``auto`` where the runtime offers it:
-    natively (the CLI's own safety check decides), or emulated (XO's policy
-    decides without asking the person, §0.122); elsewhere in
-    ``accept_edits``, where XO's policy answers what the CLI asks (§0.90,
-    superseding ch 10 §5 for threads). Read from the feature list, so a
-    runtime that gains an auto switches by itself."""
-    return "auto" if offered(features, "permissions.auto").support in ("native", "emulated") else "accept_edits"
+def thread_mode(setting: str | None) -> PermissionMode:
+    """Resolve the saved setting for a thread or job run."""
+    return SETTING_TO_MODE[DEFAULT_SETTING if setting is None else setting]
 
 
 def default_effort(features: FeatureList, wanted: Effort) -> Effort | None:

@@ -47,7 +47,6 @@ from services.cowork_agent.adapters.contract import (
     Host,
     Notice,
     PermissionDecision,
-    PermissionMode,
     PermissionRequest,
     PermissionRequested,
     PermissionResolved,
@@ -203,14 +202,12 @@ class ClaudeSession:
                                               "or open the session with a folder that exists")
 
     def _initialize_notices(self, reply: dict[str, Any]) -> list[Out]:
-        """``initialize`` answers with the starting mode and the models; a
-        mismatch with the spec is reported, not fatal."""
+        """Require the reported mode to match the spec and report an unknown model."""
         outs: list[Out] = []
         expected = command.permission_mode(self._spec)
         actual = reply.get("current_permission_mode")
         if isinstance(actual, str) and actual != expected:
-            outs.append(Out(Notice, {"code": "permission_mode_mismatch",
-                                     "message": f"claude started in {actual}, the spec asked for {expected}"}))
+            raise RuntimeFailure("spec_refused", f"claude started in {actual}, the spec asked for {expected}")
         models = reply.get("models")
         if self._spec.model and isinstance(models, list):
             known = {str(m.get(k)) for m in models if isinstance(m, dict) for k in ("value", "resolvedModel")}
@@ -647,25 +644,11 @@ class ClaudeSession:
             await handle.terminate(KILL_GRACE_S)
             await self._await_end(handle)
 
-    async def update(self, *, model: str | None = None, effort: Effort | None = None,
-                     permission_mode: PermissionMode | None = None) -> SupportReport:
+    async def update(self, *, model: str | None = None, effort: Effort | None = None) -> SupportReport:
         self._require_live()
         items: list[SupportItem] = []
         if model is not None:
             items.append(await self._live_change("update.model", "set_model", {"model": model}))
-        if permission_mode is not None:
-            if permission_mode == "bypass" and self._spec.permissions.mode != "bypass":
-                items.append(SupportItem(feature="update.permission_mode", support="refused",
-                                         mechanism="set_permission_mode", enforced_by="none",
-                                         note="bypass only for a session whose spec asked for it"))
-            elif self._spec.orchestration == "coordinator" and permission_mode in command.COORDINATOR_REFUSED:
-                items.append(SupportItem(feature="update.permission_mode", support="refused",
-                                         mechanism="set_permission_mode", enforced_by="none",
-                                         note=f"{permission_mode} would let a coordinator's workers act unasked"))
-            else:
-                mode = command.claude_mode(permission_mode, coordinator=self._spec.orchestration == "coordinator")
-                items.append(await self._live_change("update.permission_mode", "set_permission_mode",
-                                                     {"mode": mode}))
         if effort is not None:
             items.append(await self._change_effort(effort))
         return SupportReport(items=tuple(items))

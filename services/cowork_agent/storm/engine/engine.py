@@ -534,7 +534,7 @@ class Engine:
 
     async def create_session(self, spec: c.SessionSpec, *, agent: str, role: str, preset: str,
                              chat_id: str | None = None, thread_ts: str | None = None,
-                             requires: Iterable[str] = (), allow_bypass: bool = False,
+                             requires: Iterable[str] = (),
                              also: Callable[[Writes, str], None] | None = None) -> str:
         """A new cold session on ``agent`` for life (ch 10 §3.1). ``spec``
         comes ready from the caller's preset; ``requires`` lists features that
@@ -546,8 +546,6 @@ class Engine:
         runtime = self._runtimes(agent)
         if runtime is None:
             raise SessionRefused("no_runtime", f"{agent} has no storm runtime, so storm can't run its sessions.")
-        if spec.permissions.mode == "bypass" and not allow_bypass:
-            raise SessionRefused("spec_refused", "Only a preset that declares it may run a session in bypass mode.")
         requires = tuple(requires)
         try:
             report = _admit(runtime, spec, requires, agent)
@@ -775,12 +773,12 @@ class Engine:
         kept. The catalog's default model means no model override, and a
         model that takes no effort drops the session's effort; a live
         process can't clear an override, so it is released between turns
-        and the next turn starts (resumed) without it."""
+        and the next turn starts (resumed) without it. A change of permission
+        mode also releases the process between turns."""
         meta = await self.meta(session_id)
         runtime = self._runtime_or_refuse(meta.agent)
         features = runtime.features().features
-        for key, value in (("update.model", model), ("update.effort", effort),
-                           ("update.permission_mode", permission_mode)):
+        for key, value in (("update.model", model), ("update.effort", effort)):
             if value is not None and not native(features, key):
                 raise Unsupported(key, f"{meta.agent} can't change {key.split('.')[1].replace('_', ' ')} "
                                        "on a session.")
@@ -806,7 +804,7 @@ class Engine:
         refused: list[c.SupportItem] = []
         async with (live.lock if live else contextlib.nullcontext()):
             if live is not None and live.session is not None and not live.ended:
-                now = {k: v for k, v in changes.items() if k != "effort" and v is not None}
+                now = {"model": changes["model"]} if changes.get("model") is not None else {}
                 if changes.get("effort") is not None:
                     if live.idle:
                         now["effort"] = changes["effort"]
@@ -816,6 +814,8 @@ class Engine:
                     # The contract has no live "clear the override": the process is released between
                     # turns, and the next one starts (resumed) on the new spec.
                     live.pending_effort = None
+                    live.respawn = True
+                if permission_mode is not None and permission_mode != live.spec.permissions.mode:
                     live.respawn = True
                 if now:
                     try:
@@ -1499,6 +1499,8 @@ class Engine:
             # that change admits again (`_admitted` kicks a new pass).
             if live.ended or live.between_turns or (live.facts.turn.id if live.facts.turn else None) != steering:
                 return
+            if live.idle and (live.respawn or live.recycle):
+                return                  # closing this process admits the queued input again
             if self.held(live.meta) is not None or self._compute(live.pool).state in admission.HOLDS:
                 # The founder stopped or paused it, or its pool came to a hold, during the awaits above:
                 # nothing is sent, and a process started for this input is released, as a halt would.
@@ -2199,8 +2201,6 @@ class Engine:
             if mode not in modes:
                 raise SessionRefused("unsupported_permission_mode", f"{mode} isn't a mode of {runtime.name}: "
                                                                     f"{', '.join(modes)}.")
-            if mode == "bypass" and spec.permissions.mode != "bypass":
-                raise SessionRefused("mode_refused", "Only a session created in bypass mode may use it.")
         return catalog
 
     def _view(self, row: tuple, decision_items: list[str] | None = None,

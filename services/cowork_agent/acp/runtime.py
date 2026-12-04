@@ -25,7 +25,7 @@ def _answered(result):
 
 class AcpRuntime:
     contract_version = c.CONTRACT_VERSION
-    modes = ("ask", "accept_edits", "auto", "deny_unasked")
+    modes = ("ask", "accept_edits", "deny_unasked", "auto", "auto_reviewed", "bypass")
     efforts = ()
     extra_env = ()
     auth_env = ()
@@ -115,7 +115,7 @@ class AcpRuntime:
             *(field.name for field in fields(c.SessionSpec)), "tool_input_delta", "tool_output_delta",
             "tools.deny", "runs.message", "runs.list", "models", "oneshot", "usage",
             "runs.read", "runs.stop", "orchestration", "context.replace_at", "send_while_running",
-            "update.permission_mode", "update.effort", "update.model", "usage_read", "permissions.auto")}
+            "update.effort", "update.model", "usage_read", "permissions.auto")}
         features["send_while_running"] = (
             c.FeatureSupport(support="native", behaviour="steered", note="a message sent mid-turn joins the turn")
             if self.steer else c.FeatureSupport(support="unsupported", behaviour="queued",
@@ -125,7 +125,7 @@ class AcpRuntime:
             features[key] = c.FeatureSupport(support="native")
         features["orchestration"] = c.FeatureSupport(support="emulated", note="Requires active read-only CLI hook")
         features["tools.deny"] = c.FeatureSupport(support="emulated", note="Coordinator tool restrictions")
-        features["permissions.auto"] = c.FeatureSupport(support="emulated", note="Storm policy checks native tool hooks")
+        features["permissions.auto"] = c.FeatureSupport(support="native", note="The CLI's own permission mode")
         features["permissions.mode"] = c.FeatureSupport(support="emulated", values=self.modes)
         features["system_prompt"] = c.FeatureSupport(support="emulated", note="Appended session context")
         features["effort"] = c.FeatureSupport(support="native" if self.efforts else "unsupported", values=self.efforts)
@@ -141,10 +141,18 @@ class AcpRuntime:
             items.append(c.SupportItem(feature=key, support="native" if supported else "refused",
                                        enforced_by="cli" if supported else "none", mechanism=mechanism))
         coordinator = spec.orchestration == "coordinator"
-        mode_supported = (spec.permissions.mode in self.modes and
-                          ((spec.permissions.mode == "deny_unasked") == coordinator))
-        items.append(c.SupportItem(feature="permissions.mode", support="emulated" if mode_supported else "refused",
-                                   enforced_by="hook" if mode_supported else "none", mechanism="Session tool hook"))
+        mode = spec.permissions.mode
+        native_mode_note = "CLI accepted the mode without echoing it"
+        if mode not in self.modes or (coordinator and mode != "deny_unasked"):
+            items.append(c.SupportItem(feature="permissions.mode", support="refused", enforced_by="none",
+                                       mechanism="Unsupported permission mode"))
+        elif mode not in c.REVIEWED_BY_HOST:
+            items.append(c.SupportItem(feature="permissions.mode", support="native", enforced_by="cli",
+                                       mechanism="ACP session metadata", note=native_mode_note))
+        else:
+            items.append(c.SupportItem(feature="permissions.mode", support="emulated", enforced_by="hook",
+                                       mechanism="Session tool hook",
+                                       note=native_mode_note if mode == "auto_reviewed" else ""))
         if spec.mcp_servers:
             report("mcp_servers", True, "ACP session MCP servers")
         if coordinator:

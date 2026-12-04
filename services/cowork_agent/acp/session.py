@@ -226,6 +226,8 @@ class AcpSession:
         key = event.get("tool_use_id") or event.get("toolUseId")
         if not isinstance(name, str) or not isinstance(args, dict):
             return False
+        if self.spec.permissions.mode not in c.REVIEWED_BY_HOST:
+            return True
         req = self._permission(name, key, args)
         if req.kind == "ask":
             return True              # its question tool: the question itself reaches the person (``ask``)

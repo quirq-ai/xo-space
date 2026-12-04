@@ -54,7 +54,8 @@ class GrokRuntime(AcpRuntime):
                                for event, cmd in (("SessionStart", ready), ("PreToolUse", review))}
 
     def session_meta(self, spec):
-        meta = {"autoMode": False, "yoloMode": False}
+        mode = spec.permissions.mode
+        meta = {"autoMode": mode in ("auto", "auto_reviewed"), "yoloMode": mode == "bypass"}
         if spec.system_prompt and not spec.resume:
             meta["rules"] = spec.system_prompt.text
         return meta

@@ -32,7 +32,7 @@ from services.cowork_agent.storm.engine import Engine, EngineUnavailable, Intent
 from services.cowork_agent.storm.engine.catalog import Catalog
 from services.cowork_agent.storm.engine.specs import spec_from_json
 from services.cowork_agent.storm.presets import Intelligence, PresetContext
-from services.cowork_agent.storm.presets.common import persona_record
+from services.cowork_agent.storm.presets.common import DEFAULT_SETTING, persona_record
 from services.cowork_agent.storm.worktrees import place
 from services.errors import ServiceError
 from services.periodic import run_forever
@@ -50,12 +50,28 @@ _PROJECT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 DESCRIPTION_MAX = 300
 README_LINES = 12
 
+#: How many times a thread's start is built again when the permission mode
+#: changes under it, before it is refused.
+PERMISSION_RETRIES = 3
+
 _chats: "Chats | None" = None
 
 
 class ChatRefused(ServiceError):
     def __init__(self, code: str, message: str, status: int = 400) -> None:
         super().__init__(code, message, status=status)
+
+
+class _SettingMoved(Exception):
+    """The saved permission mode changed while a thread's start was built:
+    its transaction rolls back and the start is built again."""
+
+
+def chat_permissions(conn, chat_id: str) -> str | None:
+    """The project's saved permission mode, None when unset (Auto)."""
+    row = conn.execute("SELECT permissions FROM intelligence WHERE scope = 'chat' AND scope_id = ?",
+                       (chat_id,)).fetchone()
+    return row[0] if row else None
 
 
 def live_coordinator(conn, chat_id: str) -> str | None:
@@ -224,6 +240,7 @@ class Chats:
         engine.held_pauses.add(PAUSE_REASON)    # a deleted thread runs again only through its restore
         self._locks: dict[str, asyncio.Lock] = {}
         self._memory_locks: dict[str, asyncio.Lock] = {}
+        self._permissions_locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task] = set()
         self._stopped = False
         self._catalog_reads: dict[str, asyncio.Task] = {}   # per agent, the bounded readers' one shared read
@@ -522,7 +539,7 @@ class Chats:
                            also: Callable[[Writes, str, str | None], T], *, must_choose: bool = False,
                            unchosen: str | None = None, agent: str | None = None, preset: str = "thread",
                            root: Callable[[Writes], None] | None = None, chosen_by: str = "router",
-                           persona: personas.Persona | None = None) -> T:
+                           persona: personas.Persona | None = None, permissions: str | None = None) -> T:
         """A thread rooted on the timeline message ``ts`` and its session, in
         one transaction with ``also(w, thread session, note)`` (ch 11 §7.1).
         Its folder is its worktree, or the project folder when the project
@@ -543,20 +560,53 @@ class Chats:
         A run with an agent (``persona``) works as it: its runtime,
         model and effort are the defaults ``agent`` and ``chosen`` override,
         and its root message keeps ``extra.persona`` in the same transaction
-        (continuation copies it)."""
+        (continuation copies it).
+
+        ``permissions`` is the thread's own permission mode (a continuation
+        keeps it); without it the thread follows the project's. The mode is
+        checked again inside the creating transaction: if it changed after
+        the spec was built, nothing is written and the start is built again,
+        up to ``PERMISSION_RETRIES`` times."""
         if persona is not None:
             agent = agent or persona.runtime
             chosen = Intelligence(chosen.model or persona.model, chosen.effort or persona.effort, chosen.takes_effort)
         where = await asyncio.to_thread(place, self.folder(chat), ts)
         agent, runtime, runtime_note = await self.choose_runtime(chat, agent, THREAD_PURPOSE)
         intelligence, note = await routed_intelligence(runtime, chosen, must_choose=must_choose, unchosen=unchosen)
+
+        def effective(conn) -> str:
+            return permissions or chat_permissions(conn, chat["id"]) or DEFAULT_SETTING
+        for _attempt in range(1 + PERMISSION_RETRIES):
+            setting = await self.engine.store.read(effective)
+            try:
+                return await self._create_thread(chat, ts, title, also, agent=agent, runtime=runtime, where=where,
+                                                 preset=preset, intelligence=intelligence, note=note,
+                                                 runtime_note=runtime_note, root=root, chosen_by=chosen_by,
+                                                 persona=persona, permissions=permissions, setting=setting,
+                                                 effective=effective)
+            except _SettingMoved:
+                continue
+        raise ChatRefused("permissions_changed", "The project's permission mode kept changing while this thread "
+                                                 "started, so it wasn't started. Start it again.", status=409)
+
+    async def _create_thread(self, chat: Mapping[str, Any], ts: str, title: str,
+                             also: Callable[[Writes, str, str | None], T], *, agent: str, runtime: c.Runtime,
+                             where: Any, preset: str, intelligence: Intelligence, note: str | None,
+                             runtime_note: str | None, root: Callable[[Writes], None] | None, chosen_by: str,
+                             persona: personas.Persona | None, permissions: str | None, setting: str,
+                             effective: Callable[[Any], str]) -> T:
+        """``start_thread``'s session and rows, built for the permission mode
+        ``setting``; ``_SettingMoved`` (all rolled back) when the saved mode
+        is no longer that one when the transaction runs."""
         result = presets.build(PresetContext(preset=preset, agent=agent, cwd=where.cwd, project=chat["project"],
                                              intelligence=intelligence, comms=server_for("thread"),
-                                             persona=persona),
+                                             persona=persona, permissions=setting),
                                runtime.features())
         out: list[T] = []
 
         def create(w: Writes, session_id: str) -> None:
+            if effective(w) != setting:
+                raise _SettingMoved()
             if root is not None:
                 root(w)
             if persona is not None:
@@ -570,11 +620,13 @@ class Chats:
                 if said:
                     rows.add_message(w, chat_id=chat["id"], thread_ts=ts, author_kind="system", author_id="xo",
                                      text=said)
-            if intelligence.model or intelligence.effort:
-                w.execute("INSERT INTO intelligence (scope, scope_id, agent, model, effort, set_by, set_at) "
-                          "VALUES ('thread', ?, ?, ?, ?, ?, ?)",
-                          (thread_scope(chat["id"], ts), agent, intelligence.model, intelligence.effort, chosen_by,
-                           w.now))
+            pinned = bool(intelligence.model or intelligence.effort)
+            if pinned or permissions:
+                # A row holding only the thread's own mode pins no agent, model or effort.
+                w.execute("INSERT INTO intelligence (scope, scope_id, agent, model, effort, permissions, set_by, "
+                          "set_at) VALUES ('thread', ?, ?, ?, ?, ?, ?, ?)",
+                          (thread_scope(chat["id"], ts), agent if pinned else None, intelligence.model,
+                           intelligence.effort, permissions, chosen_by, w.now))
             out.append(also(w, session_id, note))
         await self.engine.create_session(result.spec, agent=agent, role=result.role, preset=preset,
                                          chat_id=chat["id"], thread_ts=ts, requires=result.requires, also=create)
@@ -718,6 +770,11 @@ class Chats:
         """One memory write per chat at a time: the file and its stored
         version move together."""
         return self._memory_locks.setdefault(chat_id, asyncio.Lock())
+
+    def permissions_lock(self, chat_id: str) -> asyncio.Lock:
+        """One permission mode change per chat at a time, from its write
+        until every thread it covers has the saved mode."""
+        return self._permissions_locks.setdefault(chat_id, asyncio.Lock())
 
 
 def thread_scope(chat_id: str, ts: str) -> str:

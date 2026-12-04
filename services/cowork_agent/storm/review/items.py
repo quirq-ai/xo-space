@@ -100,7 +100,7 @@ def expiry(now: str) -> str:
     return iso(parse_ts(now) + EXPIRY)
 
 
-def permission_options(*, kind: str, tier: Tier, assessment: Assessment | None, revoked: frozenset[str],
+def permission_options(*, kind: str, tier: Tier | None, assessment: Assessment | None, revoked: frozenset[str],
                        coordinator: bool, thread_ts: str | None, project_pid: str | None,
                        project_name: str | None) -> list[dict[str, Any]]:
     """Allow once; for this thread; the rules it may become; deny.
@@ -112,6 +112,8 @@ def permission_options(*, kind: str, tier: Tier, assessment: Assessment | None, 
     carries a secret (ch 16 §3) in its match or sentence: a rule (a
     thread's too) would keep it for good. The once option says why.
     """
+    if tier is None:
+        return fixed_options("permission")
     options = [dict(_ALLOW_ONCE)]
     withheld = False
     part = None if coordinator else _the_asked_part(assessment, revoked)

@@ -88,10 +88,10 @@ from services.cowork_agent.adapters.contract import (
     Host,
     Notice,
     PermissionDecision,
-    PermissionMode,
     PermissionRequest,
     PermissionRequested,
     PermissionResolved,
+    REVIEWED_BY_HOST,
     ProcessHandle,
     Question,
     QuestionAnswered,
@@ -140,6 +140,7 @@ STDERR_KEEP_LINES = 40
 
 HOST_ERROR = "host error"
 DEFAULT_DENY = "Denied by XO."
+DEFER = {"decision": "ask"}
 PROTECTED = ("XO refuses this write: {pattern} is a protected path (XO's own state, git's, or an agent's project "
              "config, which runs code). Leave it alone, or ask the person.")
 UNPLACED = "XO can't tell which file this write changes, so it is refused. Name the file's path."
@@ -307,10 +308,8 @@ class AgySession:
 
     async def _launch(self, resume: str | None) -> None:
         """One agy process on the conversation (``resume``), up to its
-        ``init``. XO's plugin is put back first if anything changed it (a
-        session in trusted auto could have, with a shell command). Anything
-        failing after the spawn ends that process, and the session goes on
-        without one."""
+        ``init``. XO restores its plugin first if anything changed it. A
+        failure after spawning ends that process."""
         spec = self._spec
         if self._prepare is not None:
             await self._prepare()
@@ -839,6 +838,9 @@ class AgySession:
             return await self._question(call_id, run, args)
         if call.kind == "mcp":
             return await self._mcp_call(call_id, run, call, args)
+        native = self._native_answer()
+        if native is not None:
+            return native
         if call.kind in ("read", "list", "search") and call.paths and \
                 await asyncio.to_thread(self._own_files, call.paths, artifacts):
             return approve
@@ -859,8 +861,8 @@ class AgySession:
             return await self._ask(call_id, run, call, args)
         if self._mode == "plan" and call.kind in WRITES:
             return self._deny(call_id, PLAN_ONLY)
-        if self._mode in ("auto", "bypass"):
-            return self._trusted_answer()
+        if self._mode == "auto_reviewed":
+            return dict(DEFER)
         if self._mode == "accept_edits" and call.kind in WRITES and \
                 await asyncio.to_thread(own_edit, call.paths, self._spec.cwd):
             return approve
@@ -871,9 +873,15 @@ class AgySession:
         ``<conversation>:<step index>`` on stream-json."""
         return f"{conv}:{payload.get('stepIdx')}"
 
-    def _trusted_answer(self) -> dict[str, Any]:
-        """``auto`` and ``bypass``, once XO's own checks have passed: the call runs."""
-        return {"decision": "auto_approve"}
+    def _native_answer(self) -> dict[str, Any] | None:
+        """Let the CLI decide in native Auto or approve in native Skip."""
+        if self._coordinator or self._mode in REVIEWED_BY_HOST:
+            return None
+        if self._mode == "auto":
+            return dict(DEFER)
+        if self._mode == "bypass":
+            return {"decision": "auto_approve"}
+        return None
 
     def _denied_ref(self, call: Call) -> bool:
         """The spec's ``shell:<prefix>`` and ``mcp:<server>/<tool|*>`` denies."""
@@ -913,6 +921,9 @@ class AgySession:
             return self._deny(call_id, SUBAGENT_COMMS.format(server=agy_name))
         if server is not None and server.auto_approve:
             return {"decision": "auto_approve"}
+        native = self._native_answer()
+        if native is not None:
+            return native
         neutral = replace(call, mcp=(server.name if server else agy_name, call.mcp[1] if call.mcp else ""))
         return await self._ask(call_id, run, neutral, args)
 
@@ -1167,11 +1178,8 @@ class AgySession:
             self._handle = None
             self._process_done.set()
 
-    async def update(self, *, model: str | None = None, effort: Effort | None = None,
-                     permission_mode: PermissionMode | None = None) -> SupportReport:
-        """A new model or effort, or leaving or entering plan mode, starts agy
-        again on the same conversation (once its turn is over); any other
-        mode change applies to XO's answers at once."""
+    async def update(self, *, model: str | None = None, effort: Effort | None = None) -> SupportReport:
+        """A new model or effort restarts agy on the same conversation after the turn."""
         self._require_live()
         items: list[SupportItem] = []
         if model is not None and model != self.model:
@@ -1183,21 +1191,6 @@ class AgySession:
             self._effort = effort
             self._restart = True
             items.append(_item("update.effort", "a restart on the same conversation", "emulated"))
-        if permission_mode is not None:
-            if permission_mode == "bypass" and self._spec.permissions.mode != "bypass":
-                items.append(SupportItem(feature="update.permission_mode", support="refused", mechanism="XO's hook",
-                                         enforced_by="none", note="bypass only for a session whose spec asked "
-                                                                  "for it"))
-            elif self._coordinator and permission_mode in a.COORDINATOR_REFUSED:
-                items.append(SupportItem(feature="update.permission_mode", support="refused", mechanism="XO's hook",
-                                         enforced_by="none",
-                                         note=f"{permission_mode} would let a coordinator's workers act unasked"))
-            else:
-                if (permission_mode == "plan") != (self._mode == "plan"):
-                    self._restart = True
-                self._mode = permission_mode
-                items.append(SupportItem(feature="update.permission_mode", support="native", mechanism="XO's hook",
-                                         enforced_by="hook"))
         return SupportReport(items=tuple(items))
 
     async def stop_run(self, run_id: str) -> None:

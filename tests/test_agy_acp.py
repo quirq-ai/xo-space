@@ -1,6 +1,6 @@
 """The agy runtime on ``agy acp`` (the Agent Client Protocol, agy 1.5.15+)
 against its fake: the transport choice, a turn's stream, XO's hook in agy's
-Auto, agy's own asks, the sandbox fallback, interrupt, live updates, resume,
+ Auto, agy's own asks, interrupt, live updates, resume,
 sub-agents and plans.
 """
 
@@ -51,14 +51,14 @@ class TransportTests(unittest.TestCase):
                 self.assertEqual(core.transport_for("1.5.15"), "acp")
                 self.assertEqual(core.transport_for("1.4.10"), "print")
 
-    def test_the_shipped_settings_choose_acp_and_check_the_sandbox(self) -> None:
-        self.assertEqual((config.transport(), config.terminal_sandbox()), ("acp", "auto"))
+    def test_the_shipped_settings_choose_acp(self) -> None:
+        self.assertEqual(config.transport(), "acp")
 
     def test_features_keep_their_keys_on_either_transport(self) -> None:
         printed = support.features("1.5.15", auth_env=core.AUTH_VARS, transport="print")
         spoken = support.features("1.5.15", auth_env=core.AUTH_VARS, transport="acp")
         self.assertEqual(set(printed.features), set(spoken.features))
-        self.assertEqual(spoken.features["permissions.auto"].support, "emulated")    # threads still pick auto
+        self.assertEqual(spoken.features["permissions.auto"].support, "native")
         self.assertEqual(spoken.features["interrupt"].behaviour, "stops_runs")
         self.assertEqual(spoken.features["update.model"].support, "native")
 
@@ -125,16 +125,15 @@ class AcpCase(unittest.IsolatedAsyncioTestCase):
         self._tmp.cleanup()
 
     async def run_session(self, steps: list | None = None, *, runs: list | None = None, spec: dict | None = None,
-                          host: ScriptedHost | None = None, drive=None, runtime: AgyRuntime | None = None,
-                          sandbox: str = "on"):
+                          host: ScriptedHost | None = None, drive=None):
         body = {"runs": runs, "argv": acp.probes()} if runs is not None else scenario(steps or [], argv=acp.probes())
         fake = install_fake("agy", self.root / "bin", body)
         host = host or ScriptedHost(decide=lambda req: c.PermissionDecision(allow=True))
         env = {"AGY_CLI_PATH": str(fake.path), "HOME": str(self.home), "QUIRQ_STATE_ROOT": str(self.root / "state")}
         events: list[c.Event] = []
-        with mock.patch.dict(os.environ, env), settings(transport="acp", terminal_sandbox=sandbox):
-            session = await (runtime or AgyRuntime()).open(c.SessionSpec(cwd=str(self.work), **(spec or {})), host,
-                                                           session_id="cse_agy_acp")
+        with mock.patch.dict(os.environ, env), settings(transport="acp"):
+            session = await AgyRuntime().open(c.SessionSpec(cwd=str(self.work), **(spec or {})), host,
+                                              session_id="cse_agy_acp")
 
             async def consume() -> None:
                 async for ev in session.events():
@@ -266,9 +265,46 @@ class TurnTests(AcpCase):
 
 
 class AutoTests(AcpCase):
-    async def test_in_agys_auto_xos_checks_come_first_and_agy_decides_the_rest(self) -> None:
+    async def test_agy_acp_auto_sets_native_auto(self) -> None:
+        async def drive(session, events) -> None:
+            self.assertEqual(session._agy["mode"], wanted)          # agy said so before the session opened
+            await session.send(c.UserInput(text="hello"))
+            await wait_for(events, c.SessionIdle)
+            self.assertEqual(session._agy["mode"], wanted)
+
+        for mode, prior, wanted in (("auto", "default", "auto"), ("auto_reviewed", "default", "auto"),
+                                    ("bypass", "auto", "default")):
+            with self.subTest(mode):
+                _, _, fake = await self.run_session([
+                    *acp.started(mode=prior), *acp.set_mode(wanted, {}, sessionId=SID), acp.prompt(),
+                    *acp.say("done"), acp.stop(), acp.done()],
+                    spec={"permissions": c.PermissionPolicy(mode=mode)}, drive=drive)
+                run = fake.invocations()[-1]
+                sent = [msg["params"]["modeId"] for msg in run["stdin"] if msg.get("method") == "session/set_mode"]
+                self.assertEqual(sent, [wanted])
+
+    async def test_agy_mode_mismatch_refuses(self) -> None:
+        """set_mode acknowledged, but agy reports another mode: it never runs in it."""
+        with mock.patch.object(acp_session, "MODE_CONFIRM_S", 0.5), self.assertRaises(c.RuntimeFailure) as caught:
+            await self.run_session([*acp.started(mode="default"),
+                                    *acp.call("session/set_mode", None, sessionId=SID, modeId="auto"),
+                                    acp.update("current_mode_update", currentModeId="default")],
+                                   spec={"permissions": c.PermissionPolicy(mode="auto")})
+        self.assertEqual(caught.exception.code, "spec_refused")
+        self.assertEqual(caught.exception.message, "agy is in default, the spec asked for auto")
+
+    async def test_agy_refused_set_mode_refuses(self) -> None:
+        with self.assertRaises(c.RuntimeFailure) as caught:
+            await self.run_session([*acp.started(mode="default"),
+                                    *acp.refuse("session/set_mode", "mode unavailable")],
+                                   spec={"permissions": c.PermissionPolicy(mode="auto")})
+        self.assertEqual(caught.exception.code, "spec_refused")
+        self.assertIn("default", caught.exception.message)
+        self.assertIn("auto", caught.exception.message)
+
+    async def test_agy_hook_reviews_in_auto_reviewed(self) -> None:
         events, host, _ = await self.run_session([
-            *acp.started(), *acp.call("session/set_mode", None, sessionId=SID, modeId="auto"),
+            *acp.started(), *acp.set_mode("auto", sessionId=SID),
             acp.prompt(),
             *acp.tool("call-1", "write_file", {"Path": str(self.work / "a.txt"), "Content": "x"},
                       decision="ask"),
@@ -277,7 +313,7 @@ class AutoTests(AcpCase):
             acp.pre_tool("call-3", "write_file", {"Path": str(self.home / ".gemini/settings.json"),
                                                      "Content": "{}"}, decision="deny"),
             *acp.say("done"), acp.stop(), acp.done()],
-            spec={"permissions": c.PermissionPolicy(mode="auto")})
+            spec={"permissions": c.PermissionPolicy(mode="auto_reviewed")})
         self.assertEqual(host.permission_requests, [])
         self.assertEqual({e.call_id: e.status for e in of(events, c.ToolFinished)},
                          {"call-1": "ok", "call-2": "denied"})
@@ -289,7 +325,7 @@ class AutoTests(AcpCase):
         def decide(req: c.PermissionRequest) -> c.PermissionDecision:
             return c.PermissionDecision(allow=req.command != "rm -rf build", message="not that")
         events, host, _ = await self.run_session([
-            *acp.started(), *acp.call("session/set_mode", None, modeId="auto"), acp.prompt(),
+            *acp.started(), *acp.set_mode("auto"), acp.prompt(),
             acp.tool_call("call-1", "run_command", {"CommandLine": "ls /etc"}, kind="execute"),
             acp.pre_tool("call-1", "run_command", {"CommandLine": "ls /etc"}, decision="ask"),
             *acp.ask("call-1", "run_command", {"CommandLine": "ls /etc"}, rid="perm-1", chosen="allow"),
@@ -304,87 +340,6 @@ class AutoTests(AcpCase):
         self.assertEqual([(r.call_id, r.command) for r in host.permission_requests],
                          [("call-1", "ls /etc"), ("call-2", "rm -rf build")])
         self.assertEqual({e.call_id: e.status for e in of(events, c.ToolFinished)}, {"call-1": "ok", "call-2": "denied"})
-
-    async def test_a_sandbox_that_cant_start_hands_auto_back_to_xo(self) -> None:
-        runtime = AgyRuntime()
-        failed = "Command failed to run: connecting to sandbox server: dial unix: no such file"
-
-        async def drive(session, events) -> None:
-            await session.send(c.UserInput(text="hello"))
-            await wait_for(events, c.SessionIdle)
-            notes = [e.code for e in of(events, c.Notice)]
-            self.assertEqual(notes.count("agy_sandbox_unavailable"), 1)
-            await session.send(c.UserInput(text="again"))
-            await wait_for(events, c.SessionIdle, count=2)
-        events, host, _ = await self.run_session([
-            *acp.started(), *acp.call("session/set_mode", None, modeId="auto"), acp.prompt("hello"),
-            acp.tool_call("call-1", "run_command", {"CommandLine": "ls"}, kind="execute"),
-            acp.pre_tool("call-1", "run_command", {"CommandLine": "ls"}, decision="ask"),
-            acp.tool_done("call-1", "run_command", {"CommandLine": "ls"}, status="failed", output=failed,
-                          kind="execute"),
-            *acp.call("session/set_mode", None, modeId="default"),           # XO's trusted auto from here on
-            acp.pre_tool("call-2", "run_command", {"CommandLine": "ls"}, step=3),
-            *acp.say("ok"), acp.stop(), acp.done(),
-            acp.prompt("again"), acp.pre_tool("call-3", "run_command", {"CommandLine": "ls"}, step=5),
-            *acp.say("ok"), acp.stop(), acp.done()],
-            spec={"permissions": c.PermissionPolicy(mode="auto")}, drive=drive, runtime=runtime)
-        self.assertEqual(host.permission_requests, [])
-        self.assertTrue(runtime._sandbox.broken)                               # every later session knows it
-        self.assertIn("sandbox", runtime._auto_probe())
-
-    async def test_where_the_sandbox_cant_start_xo_decides_from_the_first_command(self) -> None:
-        runtime = AgyRuntime()
-        events, host, _ = await self.run_session([
-            *acp.started(), acp.prompt("hello"),                                # agy stays in its default mode
-            acp.pre_tool("call-1", "run_command", {"CommandLine": "ls"}),       # XO's trusted auto runs it
-            *acp.say("ok"), acp.stop(), acp.done()],
-            spec={"permissions": c.PermissionPolicy(mode="auto")}, runtime=runtime, sandbox="off")
-        self.assertEqual(host.permission_requests, [])
-        self.assertEqual([e.code for e in of(events, c.Notice)], [])            # nothing failed, nothing to say
-        self.assertTrue(runtime._sandbox.broken)
-        self.assertIn("sandbox", runtime._auto_probe())
-
-
-class SandboxCheckTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.bin = Path(self._tmp.name)
-
-    def tearDown(self) -> None:
-        self._tmp.cleanup()
-
-    def unshare(self, code: int) -> dict[str, str]:
-        exe = self.bin / "unshare"
-        exe.write_text(f"#!/bin/sh\nexit {code}\n")
-        exe.chmod(0o755)
-        return {"PATH": str(self.bin)}
-
-    async def test_the_setting_wins(self) -> None:
-        for value, want in (("on", True), ("off", False)):
-            with mock.patch.dict(os.environ, self.unshare(1)), settings(terminal_sandbox=value):
-                self.assertIs(await acp_session.sandbox_can_start(), want)
-
-    async def test_a_refused_mount_means_no_sandbox(self) -> None:
-        with mock.patch.dict(os.environ, self.unshare(1)), settings(terminal_sandbox="auto"), \
-                mock.patch.object(acp_session.sys, "platform", "linux"):
-            self.assertIs(await acp_session.sandbox_can_start(), False)
-            state = acp_session.SandboxState()
-            await state.check()
-            self.assertTrue(state.broken)
-        with mock.patch.dict(os.environ, self.unshare(0)), settings(), \
-                mock.patch.object(acp_session.sys, "platform", "linux"):
-            self.assertIs(await acp_session.sandbox_can_start(), True)
-
-    async def test_no_telling_leaves_it_to_the_first_command(self) -> None:
-        with mock.patch.dict(os.environ, {"PATH": str(self.bin)}), settings(), \
-                mock.patch.object(acp_session.sys, "platform", "linux"):
-            self.assertIsNone(await acp_session.sandbox_can_start())           # no unshare
-        with settings(), mock.patch.object(acp_session.sys, "platform", "darwin"):
-            self.assertIsNone(await acp_session.sandbox_can_start())
-            state = acp_session.SandboxState()
-            await state.check()
-            self.assertFalse(state.broken)
-
 
 class ControlTests(AcpCase):
     async def test_an_interrupt_cancels_the_turn_and_agy_stays_up(self) -> None:
@@ -437,11 +392,11 @@ class ControlTests(AcpCase):
             acp.done("cancelled")], drive=drive)
         self.assertEqual(kept, [f"{acp_session.UNREAD}\n\n[wake]\n\ntwo"])
 
-    async def test_model_effort_and_mode_change_without_a_restart(self) -> None:
+    async def test_model_and_effort_change_without_a_restart(self) -> None:
         async def drive(session, events) -> None:
             await session.send(c.UserInput(text="one"))
             await wait_for(events, c.SessionIdle)
-            report = await session.update(model="claude-sonnet-4-6", effort="medium", permission_mode="accept_edits")
+            report = await session.update(model="claude-sonnet-4-6", effort="medium")
             self.assertEqual({i.support for i in report.items}, {"native"})
             await session.send(c.UserInput(text="two"))
             await wait_for(events, c.SessionIdle, count=2)
@@ -530,7 +485,7 @@ class PlanTests(AcpCase):
             await session.send(c.UserInput(text="plan it"))
             await wait_for(events, c.SessionIdle)
         events, host, fake = await self.run_session([
-            *acp.started(), *acp.call("session/set_mode", None, modeId="plan"), acp.prompt("plan it"),
+            *acp.started(), *acp.set_mode("plan"), acp.prompt("plan it"),
             acp.pre_tool("call-1", "write_file", {"Path": f"/nowhere/brain/{SID}/plan.md",
                                                      "Content": plan,
                                                      "ArtifactMetadata": {"RequestFeedback": True}}),

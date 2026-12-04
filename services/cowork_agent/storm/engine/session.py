@@ -67,7 +67,6 @@ from services.cowork_agent.storm.review import (
     Grant,
     PolicyContext,
     SessionRef,
-    Tier,
     Verdict,
     action_sha256,
     decide,
@@ -221,6 +220,7 @@ class LiveSession:
         self.meta = meta
         self.runtime = runtime
         self.spec = spec
+        self.opened_mode: c.PermissionMode | None = None
         self.epoch = epoch
         self.native_id = native_id
         self._native_input_possible = True   # legacy/imported ids have no proof of an empty native session
@@ -234,7 +234,7 @@ class LiveSession:
         self.attached_at = engine.clock.monotonic()
         self.close_reason: str | None = None
         self.recycle = False
-        self.respawn = False                 # an update cleared an override: release at idle, restart on the new spec
+        self.respawn = False                 # release at idle, restart on the updated spec
         self.pending_effort: c.Effort | None = None
         self.interrupting = False
         self.interrupted_turn: str | None = None    # the turn "send now" interrupted
@@ -361,6 +361,7 @@ class LiveSession:
             empty = bool(self.native_id and spec.persist and await self.engine.store.read(
                 lambda conn: records.native_never_submitted(conn, self.meta.id, self.native_id)))
             try:
+                self.opened_mode = spec.permissions.mode
                 self.session = await self.runtime.open(spec, EngineHost(self), session_id=self.meta.id)
             except c.RuntimeFailure as exc:
                 if exc.code != "session_not_found" or not empty or not spec.resume or spec.fork:
@@ -368,6 +369,7 @@ class LiveSession:
                 # open() has disposed of the failed process. Only an allocated
                 # id with no send attempt may be replaced; the queued wakes stay.
                 spec = replace(spec, resume=None, fork=False, fork_at=None)
+                self.opened_mode = spec.permissions.mode
                 self.session = await self.runtime.open(spec, EngineHost(self), session_id=self.meta.id)
         except BaseException:
             await self._released()          # no pump will run
@@ -1166,22 +1168,21 @@ class EngineHost:
 
     async def decide_permission(self, req: c.PermissionRequest) -> c.PermissionDecision:
         live = self.live
-        try:
-            ctx, ref = await live.policy_context()
-            verdict = decide(Action.from_request(req, ref), ctx)
-            if verdict.effect == "allow":
-                if not await self._spend(verdict):
-                    return c.PermissionDecision(allow=False, message="That one-time permission was already used; "
-                                                                     "ask again.")
-                return c.PermissionDecision(allow=True)
-        except Exception:  # noqa: BLE001 - fail closed: any failure here is a deny
-            log.exception("storm: deciding a %s check for session %s failed", req.kind, live.meta.id)
-            return c.PermissionDecision(allow=False, message=HOST_ERROR)
-        if verdict.effect == "deny":
-            return c.PermissionDecision(allow=False, message=verdict.message)
-        answered = emulated_auto(verdict, live.spec, live.features())
-        if answered is not None:
-            return answered
+        verdict = None
+        if live.opened_mode in c.REVIEWED_BY_HOST:
+            try:
+                ctx, ref = await live.policy_context()
+                verdict = decide(Action.from_request(req, ref), ctx)
+                if verdict.effect == "allow":
+                    if not await self._spend(verdict):
+                        return c.PermissionDecision(allow=False, message="That one-time permission was already used; "
+                                                                         "ask again.")
+                    return c.PermissionDecision(allow=True)
+                if verdict.effect == "deny":
+                    return c.PermissionDecision(allow=False, message=verdict.message)
+            except Exception:  # noqa: BLE001 - fail closed: any failure here is a deny
+                log.exception("storm: deciding a %s check for session %s failed", req.kind, live.meta.id)
+                return c.PermissionDecision(allow=False, message=HOST_ERROR)
         call = CallRef(session_id=live.meta.id, epoch=live.epoch, kind="permission", tool=req.tool,
                        input_sha256=request_sha256(req), summary=_what(req))
         answer = await self._hold("permission", req.request_id, call, Ask(
@@ -1290,27 +1291,6 @@ def _what(req: c.PermissionRequest) -> str:
     """What the person is asked about, in one phrase: the exact command where
     there is one (ch 15 §6.2: "approval of `npm install p-retry@6`")."""
     return f"`{req.command}`" if req.command else req.summary
-
-
-def emulated_auto(verdict: Verdict, spec: c.SessionSpec, features: Mapping[str, c.FeatureSupport]
-                  ) -> c.PermissionDecision | None:
-    """``auto`` on a runtime whose CLI can't decide for itself (feature
-    ``permissions.auto`` emulated) is decided by XO's policy (§0.80,
-    §0.122), as a CLI's own auto would: what the policy would ask about runs
-    unasked if it is routine or notable. What still asks the person, as on
-    claude (whose auto sends what its classifier won't allow to XO): a
-    destructive action, a read that may touch credentials, and anything XO
-    can't see through. None: ask as usual."""
-    entry = features.get("permissions.auto")
-    if spec.permissions.mode != "auto" or spec.orchestration == "coordinator" or entry is None \
-            or entry.support != "emulated":
-        return None
-    judged = verdict.assessment
-    if judged is None or judged.refused or any(p.secret_read or p.unverifiable or p.protected for p in judged.parts):
-        return None
-    if verdict.tier >= Tier.DESTRUCTIVE:
-        return None
-    return c.PermissionDecision(allow=True)
 
 
 def native(features: Mapping[str, c.FeatureSupport], key: str) -> bool:

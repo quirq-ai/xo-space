@@ -56,9 +56,12 @@ class FakeCli:
         self.sent.append(msg)
         method = msg.get("method")
         if method == "initialize":
-            self.reply(msg["id"], {"protocolVersion": 1, "authMethods": [{"id": "login"}]})
+            self.reply(msg["id"], {"protocolVersion": 1, "authMethods": [{"id": "login"}],
+                                   "agentCapabilities": {"loadSession": True}})
         elif method == "session/new":
             self.reply(msg["id"], {"sessionId": SID, **({"models": self.models} if self.models else {})})
+        elif method == "session/load":
+            self.reply(msg["id"], {})
         elif method == "session/prompt":
             self.prompt_id = msg["id"]
         elif method == "_x.ai/interject":
@@ -107,12 +110,13 @@ class FakeHost:
 
 
 class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
-    async def open(self, agent=None, *, host=None, models=None, interject=None):
+    async def open(self, agent=None, *, host=None, models=None, interject=None, mode="ask", resume=None):
         cli = FakeCli(models=models, interject=interject)
         dialect = load_runtime(agent) if agent else None
-        session = AcpSession("cse_1", c.SessionSpec(cwd="/work"), host or FakeHost(), None, cli, dialect=dialect)
+        spec = c.SessionSpec(cwd="/work", permissions=c.PermissionPolicy(mode=mode), resume=resume)
+        session = AcpSession("cse_1", spec, host or FakeHost(), None, cli, dialect=dialect)
         self.addAsyncCleanup(session.close, 1)
-        await session.start("1.0", {}, identity="login")
+        await session.start("1.0", dialect.session_meta(spec) if dialect else {}, identity="login")
         return cli, session
 
     async def events(self, session, until):
@@ -152,6 +156,31 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
                                                                 "new_string": "b"}}))
         self.assertTrue(await session.tool_hook({"tool_name": "ask_user_question", "tool_input": {"questions": []}}))
         self.assertEqual([(r.kind, r.paths) for r in host.requests], [("edit_file", ("/work/a.py",))])
+
+    async def test_acp_hook_defers_in_auto_and_bypass(self):
+        for mode in ("auto", "bypass"):
+            with self.subTest(mode):
+                host = FakeHost(decision=c.PermissionDecision(allow=False))
+                _cli, session = await self.open("grok_build", host=host, mode=mode)
+                await session.send(c.UserInput(text="go"))
+                self.assertTrue(await session.tool_hook({"tool_name": "search_replace", "tool_use_id": "t1",
+                                                         "tool_input": {"file_path": "/work/a.py"}}))
+                self.assertEqual(host.requests, [])
+
+    async def test_acp_hook_reviews_in_auto_reviewed(self):
+        host = FakeHost(decision=c.PermissionDecision(allow=False))
+        _cli, session = await self.open("grok_build", host=host, mode="auto_reviewed")
+        await session.send(c.UserInput(text="go"))
+        self.assertFalse(await session.tool_hook({"tool_name": "search_replace", "tool_use_id": "t1",
+                                                  "tool_input": {"file_path": "/work/a.py"}}))
+        self.assertEqual([(r.kind, r.paths) for r in host.requests], [("edit_file", ("/work/a.py",))])
+
+    async def test_grok_meta_sent_on_resume(self):
+        cli, session = await self.open("grok_build", mode="bypass", resume=SID)
+        params = [msg["params"] for msg in cli.sent if msg.get("method") == "session/load"]
+        self.assertEqual(params, [{"cwd": "/work", "mcpServers": [], "sessionId": SID,
+                                   "_meta": {"autoMode": False, "yoloMode": True}}])
+        self.assertEqual(session.native_id, SID)
 
     async def test_grok_s_question_is_put_to_the_person_and_answered_with_its_own_labels(self):
         host = FakeHost(answer={"0": "Blue"})
