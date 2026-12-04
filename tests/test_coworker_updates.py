@@ -1,7 +1,8 @@
 """Settings > Updates (``services/coworker/updates``): checking the installed
 xo-space and xo-coworker against a branch, starting the runner, and reading
-its progress. GitHub and the spawn are faked; the runner itself is proven
-end to end by hand (it restarts the live servers)."""
+its progress. GitHub and the spawn are faked in the route tests; the file
+comparison runs for real against a local repository; the runner itself is
+proven end to end by hand (it restarts the live servers)."""
 
 from __future__ import annotations
 
@@ -9,7 +10,6 @@ import asyncio
 import fcntl
 import json
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -25,7 +25,6 @@ from utils.commands import CommandResult
 
 SPACE_OLD, SPACE_NEW = "a" * 40, "b" * 40
 COWORK_OLD = "c" * 40
-BUILD_INFO = f"[xo-space]\nbranch=main\ncommit={SPACE_OLD}\n\n[xo-coworker]\nbranch=main\ncommit={COWORK_OLD}\n"
 
 
 class UpdateRouteTests(unittest.TestCase):
@@ -40,21 +39,22 @@ class UpdateRouteTests(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"QUIRQ_STATE_ROOT": str(self.base / "state")})
         env.start()
         self.addCleanup(env.stop)
-        self.build_info = self.base / "BUILD_INFO"
-        self.build_info.write_text(BUILD_INFO)
         self.space_dir, self.coworker_dir = self.base / "opt" / "xo-space", self.base / "opt" / "frontend"
         self.space_dir.mkdir(parents=True)
         self.coworker_dir.mkdir(parents=True)
-        for patch in (mock.patch.object(updates, "BUILD_INFO", self.build_info),
-                      mock.patch.object(updates, "SPACE_DIR", self.space_dir),
+        for patch in (mock.patch.object(updates, "SPACE_DIR", self.space_dir),
                       mock.patch.object(updates, "COWORKER_DIR", self.coworker_dir),
-                      mock.patch.object(updates, "ls_remote_heads", side_effect=self.fake_heads)):
+                      mock.patch.object(updates, "ls_remote_heads", side_effect=self.fake_heads),
+                      mock.patch.object(updates, "files_differ_from", side_effect=self.fake_differ)):
             patch.start()
             self.addCleanup(patch.stop)
         self.heads = {
             updates.SPACE_REPO: {"main": SPACE_NEW, "release/2026-12-01": "d" * 40},
             updates.COWORKER_REPO: {"main": COWORK_OLD},
         }
+        #: What each install folder lacks of the branch it is compared with.
+        self.changed = {self.space_dir: ["server.py", "services/new.py"], self.coworker_dir: []}
+        self.compared: list[tuple[str, str, Path]] = []
         self.spawned: list[tuple[list[str], dict]] = []
         spawn = mock.patch.object(updates, "spawn_detached", side_effect=self.fake_spawn)
         spawn.start()
@@ -70,6 +70,13 @@ class UpdateRouteTests(unittest.TestCase):
                             CommandResult(argv=["git"], returncode=128, output="Could not resolve host: github.com",
                                           duration_seconds=0.1))
         return self.heads[url]
+
+    async def fake_differ(self, url: str, branch: str, folder: Path) -> tuple[str, list[str]]:
+        if self.heads is None:
+            raise GitFailed("fetch", CommandResult(argv=["git"], returncode=128, output="Could not resolve host",
+                                                   duration_seconds=0.1))
+        self.compared.append((url, branch, folder))
+        return self.heads[url][branch], self.changed[folder]
 
     def fake_spawn(self, argv, *, cwd=None, env=None) -> CommandResult:
         self.spawned.append((list(argv), dict(env or {})))
@@ -92,52 +99,38 @@ class UpdateRouteTests(unittest.TestCase):
 
     # --- status ----------------------------------------------------------------
 
-    def test_status_compares_the_installed_commits_with_the_branch_heads(self) -> None:
+    def test_status_measures_each_install_against_the_branch_head(self) -> None:
         r = self.client.get("/api/coworker/updates/status")
         self.assertEqual(r.status_code, 200, r.text)
         body = r.json()
-        self.assertEqual(body["space"], {
-            "branch": "main", "installed": {"branch": "main", "commit": SPACE_OLD, "updated_at": None},
-            "latest": SPACE_NEW,
-            "update_available": True, "branches": ["main", "release/2026-12-01"]})
-        self.assertEqual(body["coworker"]["latest"], COWORK_OLD)
-        self.assertFalse(body["coworker"]["update_available"])
+        self.assertEqual(body["space"], {"branch": "main", "latest": SPACE_NEW, "changed_files": 2,
+                                         "update_available": True, "branches": ["main", "release/2026-12-01"]})
+        self.assertEqual(body["coworker"], {"branch": "main", "latest": COWORK_OLD, "changed_files": 0,
+                                            "update_available": False, "branches": ["main"]})
         self.assertTrue(body["update_available"])
         self.assertFalse(body["running"])
+        self.assertEqual(sorted(self.compared, key=str), sorted([
+            (self.updates.SPACE_REPO, "main", self.space_dir),
+            (self.updates.COWORKER_REPO, "main", self.coworker_dir)], key=str))
+
+    def test_an_install_that_holds_the_branch_is_up_to_date(self) -> None:
+        self.changed[self.space_dir] = []
+        body = self.client.get("/api/coworker/updates/status").json()
+        self.assertFalse(body["space"]["update_available"])
+        self.assertFalse(body["update_available"])
 
     def test_status_of_another_branch(self) -> None:
         body = self.client.get("/api/coworker/updates/status",
                                params={"space_branch": "release/2026-12-01"}).json()
         self.assertEqual(body["space"]["latest"], "d" * 40)
         self.assertEqual(body["space"]["branch"], "release/2026-12-01")
+        self.assertIn((self.updates.SPACE_REPO, "release/2026-12-01", self.space_dir), self.compared)
 
     def test_status_of_a_branch_that_does_not_exist(self) -> None:
         body = self.client.get("/api/coworker/updates/status", params={"coworker_branch": "nope"}).json()
-        self.assertIsNone(body["coworker"]["latest"])
+        self.assertEqual((body["coworker"]["latest"], body["coworker"]["changed_files"]), (None, 0))
         self.assertFalse(body["coworker"]["update_available"])
-
-    def test_status_without_build_info_says_nothing_is_known_installed(self) -> None:
-        self.build_info.unlink()
-        body = self.client.get("/api/coworker/updates/status").json()
-        self.assertEqual(body["space"]["installed"], {"branch": None, "commit": None, "updated_at": None})
-        self.assertTrue(body["coworker"]["update_available"])
-
-    def test_status_prefers_what_an_update_recorded_in_the_install(self) -> None:
-        """An update records each install's version beside its files; the image's BUILD_INFO is the fallback."""
-        (self.space_dir / ".xo-install").write_text(json.dumps(
-            {"branch": "release-wl-03", "commit": SPACE_NEW, "updated_at": "2026-12-04T16:01:00Z"}))
-        body = self.client.get("/api/coworker/updates/status", params={"space_branch": "main"}).json()
-        self.assertEqual(body["space"]["installed"], {"branch": "release-wl-03", "commit": SPACE_NEW,
-                                                      "updated_at": "2026-12-04T16:01:00Z"})
-        self.assertFalse(body["space"]["update_available"])
-        self.assertEqual(body["coworker"]["installed"]["commit"], COWORK_OLD)
-
-    def test_a_broken_install_record_falls_back_to_build_info(self) -> None:
-        for broken in ("not json", json.dumps(["a"]), json.dumps({"branch": "x"})):
-            with self.subTest(broken=broken):
-                (self.space_dir / ".xo-install").write_text(broken)
-                body = self.client.get("/api/coworker/updates/status").json()
-                self.assertEqual(body["space"]["installed"]["commit"], SPACE_OLD)
+        self.assertNotIn(self.updates.COWORKER_REPO, [url for url, _, _ in self.compared])
 
     def test_status_when_github_cannot_be_reached(self) -> None:
         self.heads = None
@@ -163,7 +156,7 @@ class UpdateRouteTests(unittest.TestCase):
         self.assertTrue(self.runs().is_dir())
         self.assertEqual(env["XO_UPDATE_SPACE_REPO"], self.updates.SPACE_REPO)
         self.assertEqual(env["XO_UPDATE_COWORK_REPO"], self.updates.COWORKER_REPO)
-        self.assertEqual(env["XO_UPDATE_BUILD_INFO"], str(self.build_info))
+        self.assertNotIn("XO_UPDATE_BUILD_INFO", env)
         self.assertEqual(env["XO_UPDATE_SPACE_DIR"], str(self.space_dir))
         self.assertEqual(env["XO_UPDATE_COWORK_DIR"], str(self.coworker_dir))
 
@@ -257,23 +250,22 @@ class RunnerScriptTests(unittest.TestCase):
         subprocess.run(["bash", "-n", str(RUNNER)], check=True)
 
     def test_runner_defaults_match_the_service(self) -> None:
-        """Run by hand, the runner updates the same repos and BUILD_INFO the service names."""
+        """Run by hand, the runner updates the same repos and folders the service names."""
         from services.coworker import updates
 
         text = updates.RUNNER.read_text()
         self.assertIn(f"XO_UPDATE_SPACE_REPO:-{updates.SPACE_REPO}}}", text)
         self.assertIn(f"XO_UPDATE_COWORK_REPO:-{updates.COWORKER_REPO}}}", text)
-        self.assertIn(f"XO_UPDATE_BUILD_INFO:-{updates.BUILD_INFO}}}", text)
         self.assertIn(f"XO_UPDATE_SPACE_DIR:-{updates.SPACE_DIR}}}", text)
         self.assertIn(f"XO_UPDATE_COWORK_DIR:-{updates.COWORKER_DIR}}}", text)
-        self.assertIn(f"RECORD={updates.RECORD}", text)
 
-    def test_runner_never_writes_build_info(self) -> None:
-        """/opt is root's: only the installs' own folders are writable, so the runner records there."""
+    def test_runner_records_nothing_about_an_install(self) -> None:
+        """What an install runs is measured from its files, never written down beside them or in /opt."""
         from services.coworker import updates
 
-        code = [line for line in updates.RUNNER.read_text().splitlines() if not line.lstrip().startswith("#")]
-        self.assertFalse([line for line in code if re.search(r'>\s*"?\$BUILD_INFO', line)])
+        text = updates.RUNNER.read_text()
+        for gone in ("BUILD_INFO", ".xo-install", "RECORD"):
+            self.assertNotIn(gone, text)
 
     @unittest.skipUnless(shutil.which("flock"), "flock is not installed")
     def test_a_second_runner_leaves_no_run_folder(self) -> None:
@@ -336,6 +328,86 @@ class LsRemoteHeadsTests(unittest.TestCase):
 
         with mock.patch.object(git_safe, "run", side_effect=fake_run), self.assertRaises(GitFailed):
             asyncio.run(git_safe.ls_remote_heads("https://github.com/quirq-ai/xo-space.git"))
+
+
+@unittest.skipUnless(shutil.which("git"), "git is not installed")
+class FilesDifferTests(unittest.TestCase):
+    """``git_safe.differences`` against a real local commit."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        src = self.base / "src"
+        (src / "pkg").mkdir(parents=True)
+        (src / "server.py").write_text("print('v2')\n")
+        (src / "pkg" / "mod.py").write_text("x = 1\n")
+        (src / "run.sh").write_text("#!/bin/sh\n")
+        (src / "run.sh").chmod(0o755)
+        (src / ".gitignore").write_text("venv/\n")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(src)]
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "v2"]):
+            subprocess.run(git + args, check=True, capture_output=True)
+        self.repo = src / ".git"
+        self.commit = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True,
+                                     text=True).stdout.strip()
+        self.install = self.base / "install"
+        shutil.copytree(src, self.install, ignore=shutil.ignore_patterns(".git"))
+
+    def differences(self) -> list[str]:
+        from services.git_safe import differences
+
+        return asyncio.run(differences(self.repo, self.commit, self.install, self.base / "index"))
+
+    def test_an_exact_copy_has_no_differences(self) -> None:
+        self.assertEqual(self.differences(), [])
+
+    def test_files_the_commit_does_not_track_do_not_count(self) -> None:
+        (self.install / "venv").mkdir()
+        (self.install / "venv" / "python").write_text("binary")
+        (self.install / "notes.txt").write_text("local")
+        self.assertEqual(self.differences(), [])
+
+    def test_changed_missing_and_mode_changed_files_differ(self) -> None:
+        (self.install / "server.py").write_text("print('v1')\n")
+        (self.install / "pkg" / "mod.py").unlink()
+        (self.install / "run.sh").chmod(0o644)
+        self.assertEqual(sorted(self.differences()), ["pkg/mod.py", "run.sh", "server.py"])
+
+    def test_same_size_and_time_but_other_content_differs(self) -> None:
+        """A fresh index has no stat data to trust, so content is always hashed."""
+        path = self.install / "server.py"
+        stat = path.stat()
+        path.write_text("print('v9')\n")
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual(self.differences(), ["server.py"])
+
+    def test_refuses_anything_but_https(self) -> None:
+        from services.git_safe import files_differ_from
+
+        for url in ("file:///tmp/x", "ssh://git@github.com/a/b", "-uhttps://x"):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                asyncio.run(files_differ_from(url, "main", self.install))
+
+    def test_fetches_only_trees_hardened_and_raises_when_it_cannot(self) -> None:
+        from services import git_safe
+
+        seen = []
+
+        async def fake_run(argv, **kwargs):
+            seen.append((argv, kwargs["env"]))
+            ok = "fetch" not in argv
+            return CommandResult(argv=argv, returncode=0 if ok else 128, output="" if ok else "fatal: unable",
+                                 duration_seconds=0.0)
+
+        with mock.patch.object(git_safe, "run", side_effect=fake_run), self.assertRaises(GitFailed):
+            asyncio.run(git_safe.files_differ_from("https://github.com/quirq-ai/xo-space.git", "main", self.install))
+        argv, env = seen[-1]
+        self.assertIn("--filter=blob:none", argv)
+        self.assertEqual(argv[-3:], ["--", "https://github.com/quirq-ai/xo-space.git", "refs/heads/main"])
+        self.assertIn("core.hooksPath=/dev/null", argv)
+        self.assertEqual((env["GIT_ALLOW_PROTOCOL"], env["GIT_CONFIG_GLOBAL"], env["GIT_CONFIG_NOSYSTEM"]),
+                         ("https", os.devnull, "1"))
 
 
 if __name__ == "__main__":
