@@ -34,11 +34,15 @@ if TYPE_CHECKING:
     from services.cowork_agent.storm.engine.session import Meta
 
 #: The roles told: a project coordinator is the one whose threads report to it.
-TOLD_ROLES = ("project-coordinator",)
+TOLD_ROLES = ("project-coordinator", "workspace-coordinator")
 #: How many lines a block holds, the latest kept; the rest are counted.
 LISTED = 30
 INTRO = ("What happened in this project since your last turn, from XO's records. Results, failures and quiet "
          "threads wake you on their own; none of this did. read_state has the whole picture.")
+#: The workspace coordinator's: only the work its forwards of the owner's requests started.
+WORKSPACE_INTRO = ("What the work on the owner's requests you forwarded did since your last turn, from XO's records. "
+                   "Results, failures and quiet threads wake you on their own; none of this did. read_state lists "
+                   "your requests.")
 OWNER_IN_THREAD = ("The owner's messages in a thread are their own instructions for that thread: never contradict "
                    "them.")
 
@@ -57,8 +61,9 @@ class SinceLastTurn:
         kept = lines[-LISTED:]
         earlier = [f"{len(lines) - len(kept)} earlier, in read_state."] if len(lines) > len(kept) else []
         owner = [OWNER_IN_THREAD] if any(kind == "owner" for _at, kind, _text in kept) else []
+        intro = WORKSPACE_INTRO if meta.role == "workspace-coordinator" else INTRO
         body = "\n".join(escape_text(line) for line in
-                         (INTRO, *earlier, *(f"- {text}" for _at, _kind, text in kept), *owner))
+                         (intro, *earlier, *(f"- {text}" for _at, _kind, text in kept), *owner))
         return (f'<since-last-turn current-time="{escape_attr(iso(engine.clock.time()))}">\n{body}\n'
                 "</since-last-turn>")
 
@@ -73,6 +78,8 @@ def _lines(conn: sqlite3.Connection, chat_id: str, role: str, since: str) -> lis
     last = conn.execute("SELECT max(t.started_at) FROM turns t JOIN sessions s ON s.id = t.session_id "
                         "WHERE s.chat_id = ? AND s.role = ?", (chat_id, role)).fetchone()[0]
     bound = last or since
+    if role == "workspace-coordinator":
+        return _workspace_lines(conn, chat_id, bound)
     found: list[tuple[str, str, str]] = []
     # Every report since then, not only each task's newest: a thread may report several times between turns.
     for ts, title, report, at in conn.execute(
@@ -103,6 +110,23 @@ def _lines(conn: sqlite3.Connection, chat_id: str, role: str, since: str) -> lis
                                                                        change["after"], at)):
             found.append((at, "runtime", line))
     return sorted(found, key=lambda entry: entry[0])
+
+
+def _workspace_lines(conn: sqlite3.Connection, chat_id: str, bound: str) -> list[tuple[str, str, str]]:
+    """The reports of the threads that serve the workspace's requests still
+    open, each named with its project and request. Outcomes wake it; the
+    owner's words in a project and runtime changes are the project's."""
+    found: list[tuple[str, str, str]] = []
+    for request, project, ts, title, report, at in conn.execute(
+            "SELECT q.id, coalesce(c.project_name, c.project_pid, q.project_chat), t.thread_ts, th.title, r.text, "
+            "r.at FROM workspace_requests q JOIN workspace_request_threads l ON l.request_id = q.id "
+            "JOIN chats c ON c.id = l.chat_id JOIN tasks t ON t.chat_id = l.chat_id AND t.thread_ts = l.thread_ts "
+            "JOIN task_reports r ON r.task_id = t.id JOIN threads th ON th.chat_id = t.chat_id AND th.ts = t.thread_ts "
+            "WHERE q.workspace_chat = ? AND q.state IN ('open', 'stopped') AND r.at >= ? ORDER BY r.seq",
+            (chat_id, bound)):
+        found.append((at, "report", f"Project “{project}”, thread {_named(title, ts)} (request {request}) reported "
+                                    f"at {at}: {report}"))
+    return found
 
 
 def _named(title: Any, ts: str) -> str:

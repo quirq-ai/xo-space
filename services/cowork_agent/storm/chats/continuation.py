@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from services.cowork_agent.storm import personas
-from services.cowork_agent.storm.chats import rows
+from services.cowork_agent.storm.chats import requests, rows
 from services.cowork_agent.storm.chats.envelope import escape_text
 from services.cowork_agent.storm.engine import Wake, Writes
 from services.cowork_agent.storm.presets import Intelligence
@@ -157,6 +157,7 @@ async def _continue(chats: Any, chat: Mapping[str, Any], old: Mapping[str, Any],
                          text=f"Continued in [{title}](#{new_ts}) on {target}: {reason}. This thread is frozen; "
                               "write here to pick it back up with its own memory.",
                          extra={"continued_in": new_ts})
+        requests.copy_links(w, chat["id"], old["ts"], new_ts)      # it serves what its predecessor served
         if lost:
             rows.add_message(w, chat_id=chat["id"], thread_ts=new_ts, author_kind="system", author_id="xo", text=lost)
         w.wake(session_id, Wake(id=f"continue:{old['ts']}", priority="now", reason="continue", origin="system",

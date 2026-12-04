@@ -43,7 +43,7 @@ from functools import partial
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.storm.chats import cards, envelope, router, rows
+from services.cowork_agent.storm.chats import cards, envelope, requests, router, rows
 from services.cowork_agent.storm.chats import live_coordinator
 from services.cowork_agent.storm.comms import tools
 from services.cowork_agent.storm.engine import Wake, Writes
@@ -57,6 +57,10 @@ GATE_REASON = "reply-gate"
 GATE_TEXT = ("[xo-reply-gate] Your last turn ended without a terminal xo_comms tool call, so nothing reached anyone: "
              "plain text is not delivered. Call the right xo_comms tool now ({tools}), or no_reply_needed if no "
              "reply is warranted.")
+#: The reply gate's words for a forward of the owner's request that told the owner nothing.
+ACK_TEXT = ("[xo-reply-gate] You forwarded the owner's request to a project but told the owner nothing: your plain "
+            "text is not delivered. Tell them now with post_message, in a few lines: where it went, what you asked "
+            "for, and what happens next.")
 #: Turn ends that mean the input was not the agent's to answer. A turn the
 #: engine cut after the agent's own ``no_reply_needed`` (stopped by
 #: ``TURN_ENDED``) is the agent ending it: read as finished.
@@ -149,7 +153,9 @@ class Lifecycle:
                                      waiting=any(_hands_on(c) for c in found["calls"]),
                                      turn_id=last)
         else:
-            await engine.write(lambda w: (_ended(w, found), _decisions(w, found), _settle_asks(w, found)))
+            await engine.write(lambda w: (_ended(w, found), _decisions(w, found), _settle_asks(w, found),
+                                          _requests(w, found, failed=failed or stopped),
+                                          self._unacked(w, found, last, failed=failed or stopped)))
             if not found["retired"]:
                 await self.chats.recycle_if_due(await self.chats.chat(found["chat_id"]))
 
@@ -157,6 +163,24 @@ class Lifecycle:
     def _gate(w: Writes, found: Mapping[str, Any], turn_id: str) -> None:
         text = GATE_TEXT.format(tools=", ".join(tools.terminal_tools(found["role"])))
         w.wake(found["session_id"], Wake(id=f"gate:{turn_id}", text=text, priority="now", reason=GATE_REASON,
+                                         origin="system"))
+
+    @staticmethod
+    def _unacked(w: Writes, found: Mapping[str, Any], turn_id: str, *, failed: bool) -> None:
+        """The workspace coordinator forwarded the owner's request and said
+        nothing to the owner (no ``ack``, no post): ask it once to, as the
+        reply gate does (its explanations are otherwise plain text, never
+        delivered)."""
+        if found["role"] != "workspace-coordinator" or failed or found["retired"] or GATE_REASON in found["reasons"]:
+            return
+        made = [c.get("hop_id") for c in found["calls"]
+                if c.get("ok") and c.get("tool") == "forward_to_project" and c.get("hop_id")]
+        if not made or not any(requests.get(w, hop_id) for hop_id in made):
+            return
+        if w.execute("SELECT 1 FROM messages WHERE author_session_id = ? AND chat_id = ? AND seq > ? AND seq <= ? "
+                     "LIMIT 1", (found["session_id"], found["chat_id"], found["since"], found["through"])).fetchone():
+            return
+        w.wake(found["session_id"], Wake(id=f"gate:{turn_id}", text=ACK_TEXT, priority="now", reason=GATE_REASON,
                                          origin="system"))
 
     async def _thread_input(self, found: Mapping[str, Any], *, failed: bool, stopped: bool, waiting: bool,
@@ -253,13 +277,23 @@ def _input(conn, session_id: str, *, unheard: bool = False) -> dict[str, Any] | 
         f"SELECT data FROM events WHERE session_id = ? AND type = 'comms.call' AND turn_id IN ({marks}) ORDER BY seq",
         (session_id, *ids))]
     taken = conn.execute(f"SELECT id, reason FROM wakes WHERE turn_id IN ({marks})", ids).fetchall()
+    # The forwards an input that only met the reply gate took: the gate's own input answers them.
+    gated: list[str] = []
+    if any(r == GATE_REASON for _w, r in taken):
+        before = conn.execute("SELECT json_extract(data, '$.turns') FROM events WHERE session_id = ? AND "
+                              "type = 'input.ended' ORDER BY seq DESC LIMIT 1", (session_id,)).fetchone()
+        earlier = json.loads(before[0]) if before and before[0] else []
+        if earlier:
+            gated = [w.removeprefix("deleg:") for (w,) in conn.execute(
+                f"SELECT id FROM wakes WHERE turn_id IN ({', '.join('?' * len(earlier))}) AND id LIKE 'deleg:%'",
+                earlier)]
     replies = [text for (text,) in conn.execute(
         "SELECT text FROM messages WHERE author_session_id = ? AND author_kind = 'agent' AND thread_ts IS ? "
         "AND seq > ? AND seq <= ? ORDER BY seq", (session_id, thread_ts, since, through))] if role == "thread" else []
     return {"session_id": session_id, "role": role, "chat_id": chat_id, "thread_ts": thread_ts, "retired": retired,
-            "through": through, "turns": turns, "calls": calls, "reasons": {r for _w, r in taken},
+            "since": since, "through": through, "turns": turns, "calls": calls, "reasons": {r for _w, r in taken},
             "replies": replies, "messages": [w.removeprefix("msg:") for w, _r in taken if w.startswith("msg:")],
-            "hops": [w.removeprefix("deleg:") for w, _r in taken if w.startswith("deleg:")],
+            "hops": [w.removeprefix("deleg:") for w, _r in taken if w.startswith("deleg:")], "gated_hops": gated,
             "decided": [w.split(":")[1] for w, r in taken if r == "review-answered"],
             "errors": [t["error"] for t in turns if t["error"]], "answered": any(_answers(c) for c in calls),
             "unanswered": False, "stopped": stopped}
@@ -303,6 +337,49 @@ def _settle_asks(w: Writes, found: Mapping[str, Any]) -> None:
                                "AND to_role = 'workspace-coordinator' AND state <> 'answered'",
                                found["hops"]).fetchall():
         rows.set_hop_state(w, hop_id, "answered")
+
+
+#: The calls that give a forward's work to a thread.
+THREAD_CALLS = ("create_task", "message_thread", "continue_thread")
+
+
+def _requests(w: Writes, found: Mapping[str, Any], *, failed: bool) -> None:
+    """What a project coordinator's input did with the workspace requests it
+    took (``chats/requests.py``): the threads it briefed or messaged since
+    the forward serve it, unless it linked them already; with none, a post
+    and no thread call answered it directly, and a failed or stopped input
+    failed it. Anything else leaves it open (it asked the workspace, say)."""
+    if found["role"] != "project-coordinator":
+        return
+    taken = requests.taken(w, [*found["hops"], *found.get("gated_hops", ())])
+    done = [c for c in found["calls"] if c.get("ok")]
+    threaded = any(c.get("tool") in THREAD_CALLS for c in done)
+    for request in taken:
+        if requests.threads(w, request["id"]):
+            continue
+        sent = w.execute("SELECT seq FROM hops WHERE id = ?", (request["id"],)).fetchone()
+        after = sent[0] if sent else 0
+        briefed = [ts for (ts,) in w.execute(
+            "SELECT DISTINCT thread_ts FROM hops WHERE from_session = ? AND to_role = 'thread' AND kind IN "
+            "('brief', 'relay', 'answer') AND thread_ts IS NOT NULL AND seq > ? AND seq <= ? ORDER BY seq",
+            (found["session_id"], after, found["through"]))]
+        for ts in briefed:
+            requests.link(w, request["id"], found["chat_id"], ts)
+        if briefed:
+            continue
+        cause = found["turns"][-1]["id"]
+        if failed:
+            why = found["errors"][-1] if found["errors"] else "its turn was stopped or ended without an answer"
+            requests.tell_workspace(w, request, what="failed", cause=cause, state="failed",
+                                    note=f"The project's coordinator could not take it: {why}")
+            continue
+        if threaded or not any(c.get("tool") == "post_message" for c in done):
+            continue
+        posted = w.execute("SELECT text FROM messages WHERE author_session_id = ? AND chat_id = ? AND thread_ts IS "
+                           "NULL AND seq > ? AND seq <= ? ORDER BY seq DESC LIMIT 1",
+                           (found["session_id"], found["chat_id"], after, found["through"])).fetchone()
+        if posted:
+            requests.tell_workspace(w, request, what="answered", cause=cause, state="answered", note=posted[0])
 
 
 def _answers(call: Mapping[str, Any]) -> bool:
@@ -350,6 +427,8 @@ def _status(w: Writes, found: Mapping[str, Any], thread: Mapping[str, Any], card
                      wake_id=f"status:{thread['ts']}:{turn_id}", reason="delegation-status", cause=turn_id,
                      note=f"Thread “{thread['title']}” is {card['state']}: {card['happened']}", cited=asked,
                      notes=notes)
+    requests.for_thread(w, chat_id=found["chat_id"], thread=thread, what="failed", cause=turn_id,
+                        note=f"{card['state']}: {card['happened']}", states=("open",))
 
 
 def _idle(w: Writes, found: Mapping[str, Any]) -> None:
@@ -367,6 +446,8 @@ def _idle(w: Writes, found: Mapping[str, Any]) -> None:
     wake_coordinator(w, chat_id=found["chat_id"], thread=thread, session_id=found["session_id"],
                      wake_id=f"idle:{started[0]}", reason="delegation-idle", cause=started[0],
                      note=f"Thread “{thread['title']}” went quiet with its task open. Its last reply: {last}")
+    requests.for_thread(w, chat_id=found["chat_id"], thread=thread, what="idle", cause=started[0],
+                        note=f"It went quiet with its task open. Its last reply: {last}", states=("open",))
 
 
 def _decided(w: Writes, item_id: str) -> str:

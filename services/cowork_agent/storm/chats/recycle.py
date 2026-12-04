@@ -42,7 +42,7 @@ import asyncio
 import json
 from typing import TYPE_CHECKING, Any, Mapping
 
-from services.cowork_agent.storm.chats import envelope, memory, rows
+from services.cowork_agent.storm.chats import envelope, memory, requests, rows
 from services.cowork_agent.storm.engine import Writes
 from services.cowork_agent.storm.engine.ports import iso
 from services.cowork_agent.storm.records import goals, results, tasks, timers
@@ -205,6 +205,18 @@ def keep_note(w: Writes, *, session_id: str, chat_id: str, sections: Mapping[str
     w.append(NOTE_EVENT, {"sections": dict(sections)}, session_id=session_id, chat_id=chat_id)
 
 
+def _requests(conn, chat_id: str, since: str) -> list[dict[str, Any]]:
+    """The workspace's requests live or changed since ``since`` (``chats/requests.py``)."""
+    out = []
+    for r in requests.of_workspace(conn, chat_id, since=since, limit=-1):
+        chat = conn.execute("SELECT project_name, project_pid FROM chats WHERE id = ?", (r["project_chat"],)).fetchone()
+        out.append({"id": r["id"], "project": (chat[0] or chat[1]) if chat else r["project_chat"],
+                    "state": r["state"], "message": r["message_id"], "asked": r["excerpt"],
+                    "outcome": r["outcome"], "threads": " ".join(ts for _c, ts in requests.threads(conn, r["id"]))
+                    or None})
+    return out
+
+
 def facts(conn, chat_id: str, role: str, *, since: str) -> dict[str, list[dict[str, Any]]]:
     """What the chat's coordinator must know is open, from the store as it
     is now: the goals not ended; the tasks open, and those that closed since
@@ -240,6 +252,7 @@ def facts(conn, chat_id: str, role: str, *, since: str) -> dict[str, list[dict[s
         "founder": [rows.message_view(r) for r in conn.execute(
             f"SELECT {rows.MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND author_kind = 'owner' "
             "AND created_at >= ? ORDER BY seq", (chat_id, since))],
+        **({"requests": _requests(conn, chat_id, since)} if role == "workspace-coordinator" else {}),
     }
 
 

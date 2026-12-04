@@ -286,4 +286,8 @@ def _facts(chat: Mapping[str, Any], facts: Mapping[str, Sequence[Mapping[str, An
                                          ("every-s", t["every_s"]), ("on", t["on"]), ("goal", t["goal"])], t["note"])
                           for t in facts["timers"]]),
         _block("founder-messages", said, [("count", len(said))]),
+        *([_block("requests", [_tag("request", [("id", r["id"]), ("project", r["project"]), ("state", r["state"]),
+                                                ("message", r["message"]), ("threads", r["threads"]),
+                                                ("outcome", r["outcome"])], r["asked"])
+                               for r in facts["requests"]])] if "requests" in facts else []),
     ]
