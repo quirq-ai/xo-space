@@ -132,6 +132,17 @@ class ReaderTests(_Sandbox):
         doc = json.loads((project_layout.workspace_sessions_dir() / "sessionslist.json").read_text(encoding="utf-8"))
         self.assertEqual(doc[ROOT_KEY]["sessionId"], SID)
 
+    def test_usage_links_reuse_the_watcher_read_and_keep_project_membership(self) -> None:
+        self.make_project("one")
+        self.make_project("two")
+        for project in ("one", "two"):
+            sessions_io.write_session_row(project, "same-key", _row(project))
+        workspace_sessionslist.apply()
+        with patch.object(sessions_io, "read_session_index", side_effect=AssertionError("repeat read")):
+            for project in ("one", "two"):
+                row = workspace_sessionslist.usage_rows(project)["same-key"]
+                self.assertEqual((row["_project_id"], row["sessionId"]), (project, project))
+
 
 if __name__ == "__main__":
     unittest.main()

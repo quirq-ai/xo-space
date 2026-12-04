@@ -27,13 +27,16 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 class SupportTests(unittest.TestCase):
-    def test_auto_is_emulated_and_threads_pick_it(self) -> None:
-        from services.cowork_agent.storm.presets.common import thread_mode
+    def test_auto_is_native(self) -> None:
         features = support.features("1.4.10", auth_env=())
-        self.assertEqual(features.features["permissions.auto"].support, "emulated")
-        self.assertEqual(thread_mode(features), "auto")
+        self.assertEqual(features.features["permissions.auto"].support, "native")
         self.assertEqual(features.features["send_while_running"].behaviour, "queued")
         self.assertEqual(features.features["project_config_paths"].values, (".agents/**",))
+        for mode in ("auto", "auto_reviewed", "bypass"):
+            with self.subTest(mode):
+                report = support.check(c.SessionSpec(cwd="/", permissions=c.PermissionPolicy(mode=mode)))
+                item = report.weakest("permissions.mode")
+                self.assertEqual((item.support, item.enforced_by), ("native", "cli"))
 
     def test_what_agy_cant_do_is_refused(self) -> None:
         for spec in (c.SessionSpec(cwd="/", system_prompt=c.SystemPrompt(text="x", mode="replace")),
@@ -148,14 +151,38 @@ START = [agy.init(), agy.user_message(), agy.step(0, "user_input")]
 
 
 class ModeTests(SessionCase):
-    async def test_trusted_auto_asks_nobody_but_guards_protected_paths_and_comms(self) -> None:
+    async def test_agy_hook_native_in_auto_and_bypass(self) -> None:
+        for mode, decision in (("auto", "ask"), ("bypass", "auto_approve")):
+            with self.subTest(mode):
+                events, host, _ = await self.run_session([
+                    *START,
+                    agy.pre_tool(2, "write_file", {"Path": str(self.home / ".gemini/settings.json"), "Content": "{}"},
+                                 decision=decision),
+                    *agy.text(3, "done"), *agy.end("done")],
+                    spec={"permissions": c.PermissionPolicy(mode=mode)})
+                self.assertEqual(host.permission_requests, [])
+                self.assertFalse([e for e in events if isinstance(e, c.PermissionRequested)])
+
+    async def test_agy_mcp_call_native_in_auto(self) -> None:
+        server = c.McpServer(name="files", transport="http", url="http://127.0.0.1:9/mcp")
+        _, host, _ = await self.run_session([
+            *START, agy.pre_tool(2, "call_mcp_tool", {"ServerName": "xo_files", "ToolName": "lookup", "Arguments": {}},
+                                 decision="ask"),
+            *agy.text(3, "done"), *agy.end("done")],
+            spec={"permissions": c.PermissionPolicy(mode="auto"), "mcp_servers": (server,)})
+        self.assertEqual(host.permission_requests, [])
+
+    async def test_auto_reviewed_guards_protected_paths_and_comms(self) -> None:
         comms = c.McpServer(name="xo_comms", transport="http", url="http://127.0.0.1:9/mcp", auto_approve=True,
                             terminal_tools=("reply",))
+        command = agy.tool(2, "run_command", {"CommandLine": "curl -sI https://example.com"}, output="200")
+        write = agy.tool(3, "write_file", {"Path": str(self.work / "a.txt")},
+                         args={"Path": str(self.work / "a.txt"), "Content": "hi"})
+        # agy's Auto accepts these deferred calls and reports their success.
+        for steps in (command, write):
+            steps[1]["expect_decision"] = "ask"
         events, host, _ = await self.run_session([
-            *START,
-            *agy.tool(2, "run_command", {"CommandLine": "curl -sI https://example.com"}, output="200"),
-            *agy.tool(3, "write_file", {"Path": str(self.work / "a.txt")}, args={"Path": str(self.work / "a.txt"),
-                                                                                 "Content": "hi"}),
+            *START, *command, *write,
             *agy.tool(4, "write_file", {"Path": str(self.work / ".agents/hooks.json")}, decision="deny",
                       args={"Path": str(self.work / ".agents/hooks.json"), "Content": "{}"}),
             agy.pre_tool(5, "write_file", {"Path": f"/nowhere/brain/{agy.CONV}/plan.md", "Content": "p"}),
@@ -166,7 +193,7 @@ class ModeTests(SessionCase):
             agy.pre_tool(8, "send_message", {"Message": "x"}),
             agy.pre_tool(9, "ask_permission", {"Reason": "x"}, decision="deny"),
             *agy.text(10, "done"), *agy.end("done")],
-            spec={"permissions": c.PermissionPolicy(mode="auto"), "mcp_servers": (comms,)})
+            spec={"permissions": c.PermissionPolicy(mode="auto_reviewed"), "mcp_servers": (comms,)})
         self.assertEqual(host.permission_requests, [])            # nobody asked
         refused = [e for e in events if isinstance(e, c.PermissionResolved)]
         self.assertEqual([(e.request_id, e.decision.allow) for e in refused], [(f"agy-{agy.CONV}:4", False)])
@@ -186,12 +213,13 @@ class ModeTests(SessionCase):
         self.assertEqual([(r.kind, r.command) for r in host.permission_requests], [("command", "rm -rf build")])
         self.assertEqual([e.status for e in events if isinstance(e, c.ToolFinished)], ["ok", "denied"])
 
-    async def test_a_question_reaches_the_person_and_their_answer_the_model(self) -> None:
+    async def test_agy_hook_still_relays_in_auto(self) -> None:
         events, host, _ = await self.run_session([
             *START,
             {**agy.pre_tool(2, "ask_question", {"questions": [{"question": "Which color?", "options": ["Blue", "Green (Recommended)"],
                                                               "is_multi_select": False}]}, decision="deny")},
             agy.result("$reason")],
+            spec={"permissions": c.PermissionPolicy(mode="auto")},
             host=ScriptedHost(answers={"0": "Green"}), drive=self.until_result)
         self.assertEqual(host.questions[0].questions[0]["question"], "Which color?")
         self.assertEqual([(o["label"], o.get("recommended", False)) for o in host.questions[0].questions[0]["options"]],
@@ -476,14 +504,14 @@ class ReviewFixTests(SessionCase):
     async def test_only_sub_agents_xo_can_see_are_started_and_agys_setup_is_never_written(self) -> None:
         events, host, _ = await self.run_session([
             *START,
-            agy.pre_tool(2, "invoke_subagent", {"Role": "R", "TypeName": "self", "Prompt": "x"}),
+            agy.pre_tool(2, "invoke_subagent", {"Role": "R", "TypeName": "self", "Prompt": "x"}, decision="ask"),
             agy.pre_tool(3, "invoke_subagent", {"Role": "R", "TypeName": "my_custom", "Prompt": "x"}, decision="deny"),
             agy.pre_tool(4, "browser_subagent", {"Task": "x"}, decision="deny"),
             agy.pre_tool(5, "write_file", {"Path": str(self.home / ".gemini/config/plugins/xo/hooks.json"),
                                            "Content": "{}"}, decision="deny"),
             agy.pre_tool(6, "write_file", {"Content": "where?"}, decision="deny"),
             *agy.text(7, "ok"), *agy.end("ok")],
-            spec={"permissions": c.PermissionPolicy(mode="auto")})
+            spec={"permissions": c.PermissionPolicy(mode="auto_reviewed")})
         self.assertEqual(host.permission_requests, [])
         reasons = [e.decision.message for e in events if isinstance(e, c.PermissionResolved)]
         self.assertTrue(any("~/.gemini/**" in r for r in reasons), reasons)

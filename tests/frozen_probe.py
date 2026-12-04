@@ -45,7 +45,7 @@ FAKE_SECRETS = [{"key": "FROZEN_ONE", "value": "fake-value-one"}, {"key": "FROZE
 
 #: Every route under these prefixes is frozen; the set is compared per agent.
 FROZEN_PREFIXES = ("/connect/", "/claude/setup-token", "/codex/setup", "/providers/", "/channels/", "/space/server/",
-                   "/health", "/api/usage", "/openclaw/usage/", "/api/config/providers/",
+                   "/health", "/api/usage", "/api/config/providers/",
                    "/api/config/hermes/providers/", "/api/secrets", "/api/remote-control/", "/api/sessions",
                    "/api/messages/")
 
@@ -112,20 +112,20 @@ def _routes(app) -> list[str]:
 def _gets(client) -> dict[str, Any]:
     paths = ["/health", "/space/server/status",
              "/api/usage/sessions", f"/api/usage/sessions/{NATIVE}", f"/api/usage/analytics?{WINDOW}",
-             f"/api/usage/summary?{WINDOW}", "/openclaw/usage/sessions", f"/openclaw/usage/sessions/{NATIVE}",
-             f"/openclaw/usage/analytics?{WINDOW}", f"/openclaw/usage/summary?{WINDOW}",
+             f"/api/usage/summary?{WINDOW}",
              "/api/sessions", "/api/sessions/search?q=hello", f"/api/sessions/{XO_SESSION}",
              f"/api/sessions/{XO_SESSION}/transcript", f"/api/sessions/{XO_SESSION}/todos",
              f"/api/sessions/{XO_SESSION}/files", f"/api/sessions/{XO_SESSION}/otel",
              f"/api/messages/{XO_SESSION}", f"/api/messages/{NATIVE}", "/api/messages/no-such-session",
              "/api/remote-control/status"]
     from services.cowork_agent.adapters import usage_common
+    from services.telemetry import query
 
     class Today(datetime):
         @classmethod
         def now(cls, tz=None):
             return USAGE_TODAY.astimezone(tz) if tz else USAGE_TODAY.astimezone().replace(tzinfo=None)
-    with mock.patch.object(usage_common, "datetime", Today):
+    with mock.patch.object(usage_common, "datetime", Today), mock.patch.object(query, "datetime", Today):
         out = {path: _answer(client.get(path)) for path in paths}
     out["/health"]["body"]["timestamp"] = "<now>"
     for key in ("pid", "instance_id"):

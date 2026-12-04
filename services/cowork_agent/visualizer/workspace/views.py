@@ -32,7 +32,7 @@ _last_build = 0.0  # monotonic; a clock jump must not pin the views stale
 
 # ── Single-flight ─────────────────────────────────────────────────────────────
 # A rebuild is a full workspace walk plus a ``git log`` per project plus an
-# Argus SQLite scan.
+# aggregate session telemetry query.
 _flight_lock = threading.Lock()
 _in_flight: dict[str, "_Flight"] = {}
 

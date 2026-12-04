@@ -1,9 +1,7 @@
 """Antigravity (agy) visualizer source — tails the agy transcripts of
 xo-project sessions and emits normalised activity events.
 
-Loaded by ``services.cowork_agent.visualizer.source_loader.load_source_module``
-when ``AGENT_NAME=antigravity``. The class name ``Source`` is the loader
-contract; ``name`` must equal the adapter directory name.
+The watcher discovers this Source through the visualizer_source capability.
 
 Discovery mirrors claude_code's adapter-row path: every ``antigravity`` row in a
 project's ``sessionslist.json`` names a ``nativeSessionId`` (agy conversation

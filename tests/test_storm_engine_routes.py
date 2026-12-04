@@ -90,8 +90,9 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(unsupported.status_code, 501)
         self.assertEqual(unsupported.json()["detail"]["code"], "unsupported")
         self.assertEqual(unsupported.json()["detail"]["feature"], "update.effort")
-        refused = await self.client.patch(f"/api/chat/sessions/{sid}", json={"permission_mode": "bypass"})
-        self.assertEqual((refused.status_code, refused.json()["detail"]["code"]), (400, "mode_refused"))
+        changed_mode = await self.client.patch(f"/api/chat/sessions/{sid}", json={"permission_mode": "bypass"})
+        self.assertEqual(changed_mode.status_code, 200)
+        self.assertEqual((await kit.engine.get_session(sid))["permission_mode"], "bypass")
         extra = await self.client.patch(f"/api/chat/sessions/{sid}", json={"model": "haiku", "cwd": "/"})
         self.assertEqual(extra.status_code, 422)
 

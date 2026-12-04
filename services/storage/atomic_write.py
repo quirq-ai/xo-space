@@ -186,7 +186,7 @@ _MISSING = object()
 # ── Volatile-path handling ────────────────────────────────────────────────────
 # ``volatile`` entries are dotted paths, because the timestamp that must not
 # count as a change is not always at the top level: ``sessions.json`` stamps it
-# at ``meta.generated_at`` (``visualizer/session_telemetry.py:271``).
+# at ``meta.generated_at`` (``visualizer/session_telemetry.py``).
 
 
 def _build_mask(volatile: Iterable[str]) -> dict[str, Any]:

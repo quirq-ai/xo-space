@@ -6,9 +6,8 @@ from .history import read_page
 
 
 class Observations:
-    def __init__(self, history, *, chunks=False):
+    def __init__(self, history):
         self.history = history
-        self.chunks = chunks
 
     def resolve_native_file(self, meta, session_id):
         native = meta.get("nativeSessionId") or session_id
@@ -43,11 +42,11 @@ class Observations:
                              time_end=item.ts)
                 previous = item.type
                 continue
-            if not messages or role != messages[-1]["data"]["role"] or (role == "user" and not self.chunks):
+            if not messages or role != messages[-1]["data"]["role"]:
                 messages.append(dict(id=item.id, session_id=session_id, time_created=item.ts,
                                      data={"role": role}, parts=[]))
             message = messages[-1]
-            if self.chunks and previous == item.type and item.type in ("input", "text", "thinking"):
+            if previous == item.type and item.type in ("input", "text", "thinking"):
                 message["parts"][-1]["data"]["text"] += item.text or ""
                 continue
             if item.type == "tool_call":
@@ -71,7 +70,7 @@ class Observations:
         previous = None
         for item in self._items(session_id, path):
             if item.type == "input":
-                if previous != "input" or not self.chunks:
+                if previous != "input":
                     total += 1
                     prompts.append(dict(turn=total, timestamp=item.ts, text="", truncated=False,
                                         responses=0, tool_uses=0))
@@ -80,7 +79,7 @@ class Observations:
                 remaining = 4000 - len(prompt["text"])
                 prompt["text"] += text[:remaining]
                 prompt["truncated"] |= len(text) > remaining
-            elif prompts and item.type == "text" and (previous != "text" or not self.chunks):
+            elif prompts and item.type == "text" and previous != "text":
                 prompts[-1]["responses"] += 1
             elif prompts and item.type == "tool_call":
                 prompts[-1]["tool_uses"] += 1

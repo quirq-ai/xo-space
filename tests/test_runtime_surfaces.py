@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from fastapi import FastAPI
@@ -15,8 +18,9 @@ from routers.status import providers
 from services import xo_manifest
 from services.advisory import RuntimeFacts
 from services.cowork_agent.adapters.claude_code import remote_control as claude_rc
-from services.cowork_agent.adapters.codex import remote_control as codex_rc, usage as codex_usage
+from services.cowork_agent.adapters.codex import remote_control as codex_rc
 from services.cowork_agent.registry import agent_registry as reg
+from services.runtime_lifecycle import registry as lifecycle_registry
 
 SPACE_RC = "/api/remote-control"
 UNKNOWN = {"detail": {"code": "unknown_runtime",
@@ -25,8 +29,7 @@ UNKNOWN = {"detail": {"code": "unknown_runtime",
 
 def _installed(*names: str):
     """Only ``names``' CLIs count as installed for the per-runtime routes."""
-    binaries = {reg.runtime(name).binary for name in names}
-    return mock.patch.object(runtime_scope, "installed", side_effect=binaries.__contains__)
+    return mock.patch.object(runtime_scope, "cli_installed", side_effect=lambda manifest: manifest.name in names)
 
 
 def _client() -> TestClient:
@@ -86,6 +89,22 @@ class RemoteControlTests(unittest.TestCase):
             response = self.client.get("/api/chat/runtimes/codex/remote-control/status")
         self.assertEqual((response.status_code, response.json()["detail"]["code"]), (409, "not_installed"))
 
+    def test_a_cli_its_installer_put_off_path_is_installed(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            cli = Path(home, ".local", "bin", "codex")
+            cli.parent.mkdir(parents=True)
+            cli.write_text("#!/bin/sh\n")
+            cli.chmod(0o755)
+            with mock.patch.dict(os.environ, {"HOME": home, "PATH": str(Path(home, "empty"))}), \
+                    mock.patch.object(codex_rc, "status", mock.AsyncMock(return_value={"running": False})):
+                os.environ.pop("CODEX_HOME", None)          # restored with the rest of the environment
+                os.environ.pop("CODEX_CLI_PATH", None)
+                self.assertEqual(self._answer(self.client.get("/api/chat/runtimes/codex/remote-control/status")),
+                                 (200, {"running": False}))
+                cli.unlink()
+                response = self.client.get("/api/chat/runtimes/codex/remote-control/status")
+        self.assertEqual((response.status_code, response.json()["detail"]["code"]), (409, "not_installed"))
+
     @staticmethod
     def _answer(response) -> tuple[int, object]:
         return response.status_code, response.json()
@@ -95,18 +114,25 @@ class UsageTests(unittest.TestCase):
     def setUp(self) -> None:
         self.client = _client()
 
-    def test_a_named_runtime_answers_with_its_own_usage_module(self) -> None:
-        with _installed("codex"), mock.patch.object(codex_usage, "list_sessions", return_value=[{"id": "c"}]):
+    def test_a_named_runtime_answers_with_its_own_usage(self) -> None:
+        views = mock.Mock(**{"list_sessions.return_value": [{"id": "c"}]})
+        with _installed("codex"), mock.patch.object(usage.telemetry, "runtime_views", return_value=views) as chosen:
             self.assertEqual(self.client.get("/api/chat/runtimes/codex/usage/sessions").json(), [{"id": "c"}])
+        chosen.assert_called_once_with("codex", session_id=None)
 
-    def test_the_old_route_answers_for_the_space_agent(self) -> None:
-        with mock.patch.object(usage, "load_usage_module", return_value=codex_usage), \
-                mock.patch.object(codex_usage, "list_sessions", return_value=[{"id": "space"}]):
+    def test_native_usage_views_keep_the_adapter_response(self) -> None:
+        for name in ("hermes", "openclaw"):
+            provider = usage.telemetry.runtime(name)
+            with self.subTest(name=name):
+                self.assertIs(usage.telemetry.runtime_views(name), provider.module)
+
+    def test_the_space_route_answers_every_runtime(self) -> None:
+        views = mock.Mock(**{"list_sessions.return_value": [{"id": "space"}]})
+        with mock.patch.object(usage.telemetry, "usage", return_value=views) as chosen:
             self.assertEqual(self.client.get("/api/usage/sessions").json(), [{"id": "space"}])
+        chosen.assert_called_once_with()
 
-    def test_a_runtime_without_usage_is_501_and_an_unknown_name_404(self) -> None:
-        with _installed("cursor"):
-            self.assertEqual(self.client.get("/api/chat/runtimes/cursor/usage/sessions").status_code, 501)
+    def test_a_runtime_not_installed_is_409_and_an_unknown_name_404(self) -> None:
         with _installed():
             self.assertEqual(self.client.get("/api/chat/runtimes/codex/usage/sessions").status_code, 409)
         response = self.client.get("/api/chat/runtimes/nope/usage")
@@ -164,15 +190,15 @@ class LocalAgentsTests(unittest.TestCase):
     def test_the_named_agent_first_then_each_other_installed_runtime(self) -> None:
         ranked = [m.name for m in reg.runtimes()]
         with mock.patch.object(reg, "named_agent", return_value=ranked[1]), \
-                mock.patch.object(reg, "installed", return_value=True):
+                mock.patch.object(lifecycle_registry, "cli_installed", return_value=True):
             self.assertEqual(reg.local_agents(), [ranked[1], ranked[0], *ranked[2:]])
         with mock.patch.object(reg, "named_agent", return_value="openclaw"), \
-                mock.patch.object(reg, "installed", return_value=False):
+                mock.patch.object(lifecycle_registry, "cli_installed", return_value=False):
             self.assertEqual(reg.local_agents(), ["openclaw"])
 
     def test_nothing_named_and_nothing_installed_sets_up_nothing(self) -> None:
         with mock.patch.object(reg, "named_agent", return_value=None), \
-                mock.patch.object(reg, "installed", return_value=False):
+                mock.patch.object(lifecycle_registry, "cli_installed", return_value=False):
             self.assertEqual(reg.local_agents(), [])
 
 

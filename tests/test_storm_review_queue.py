@@ -149,7 +149,7 @@ class UsageTests(ReviewTestCase):
 
     def cross(self, engine, resets_at: float) -> None:
         engine.advisory.record_usage(AGENT, None, c.RateLimit(
-            session="s", ts="t", seq=1, status="ok", window="weekly", resets_at=iso(resets_at), utilization=0.96,
+            session="s", ts="t", seq=1, status="ok", window="weekly", resets_at=iso(resets_at), utilization=1.0,
             paid=c.PaidUsage(possible=True)))
 
     async def asked(self, resets_at: float):

@@ -36,6 +36,7 @@ class _Plain:
     """The runtime hooks of a CLI that adds nothing to ACP (``AcpRuntime`` has the same)."""
 
     tool_kinds: dict = {}
+    internal_tools = frozenset()
     steer = None
 
     def requests(self):
@@ -43,6 +44,9 @@ class _Plain:
 
     def tool_name(self, call):
         return call.get("name")
+
+    def invoked(self, name, args):
+        return name, args
 
 
 def _target(kind, args):
@@ -147,7 +151,7 @@ class AcpSession:
             if isinstance(item, c.SessionClosed):
                 break
 
-    async def start(self, auth_method, mode, version, meta, *, identity):
+    async def start(self, version, meta, *, identity):
         init = await self._rpc.call("initialize", dict(protocolVersion=1, clientCapabilities={},
                                                         clientInfo=dict(name="xo_space", version="1")))
         if init.get("protocolVersion") != 1:
@@ -162,14 +166,10 @@ class AcpSession:
             if not init.get("agentCapabilities", {}).get("loadSession"):
                 raise c.RuntimeFailure("unsupported", "ACP session loading unavailable")
             params["sessionId"] = self.spec.resume
-        if auth_method:
-            await self._rpc.call("authenticate", {"methodId": auth_method})
         result = await self._rpc.call("session/load" if self.spec.resume else "session/new", params, timeout=60)
         self.native_id = self.spec.resume or result.get("sessionId")
         if not isinstance(self.native_id, str) or not self.native_id:
             raise c.RuntimeFailure("protocol", "ACP returned no session ID")
-        if mode:
-            await self._rpc.call("session/set_mode", dict(sessionId=self.native_id, modeId=mode))
         self.state = "idle"
         current = (result.get("models") or {}).get("currentModelId") if isinstance(result, dict) else None
         self._emit(c.SessionStarted, model=self.spec.model or (current if isinstance(current, str) else None),
@@ -184,15 +184,22 @@ class AcpSession:
         if self.state not in ("running", "waiting_host") or params.get("sessionId") != self.native_id:
             return CANCELLED
         given = params.get("toolCall") or {}
-        # A CLI may name the call and leave out its input (cursor-agent gives no rawInput): what its own
-        # tool_call said fills what the request leaves out, so the review sees the real command or path.
+        # A CLI may name the call and leave out its input: what its own tool_call said fills that in, so the
+        # review sees the real command or path.
         call = {**self._calls.get(given.get("toolCallId"), {}), **{k: v for k, v in given.items() if v}}
-        req = self._permission(call.get("name") or call.get("title") or "tool", call.get("toolCallId"),
-                               call.get("rawInput") or {}, self._tool_kind(call))
+        tool, args = call.get("name") or call.get("title") or "tool", call.get("rawInput") or {}
+        if self._internal(tool, args):
+            return self._option(params, "allow_once")
+        req = self._permission(tool, call.get("toolCallId"), args, self._tool_kind(call))
         decision = await self._decide(req)
         if decision is None:
             return CANCELLED
-        kind = "allow_once" if decision.allow and not decision.updated_input and not decision.stop_turn else "reject_once"
+        allowed = decision.allow and not decision.updated_input and not decision.stop_turn
+        return self._option(params, "allow_once" if allowed else "reject_once")
+
+    @staticmethod
+    def _option(params, kind):
+        """The answer to a ``session/request_permission``: the CLI's option of ``kind``, else cancelled."""
         for option in params.get("options", []):
             if option.get("kind") == kind:
                 return {"outcome": {"outcome": "selected", "optionId": option["optionId"]}}
@@ -204,15 +211,33 @@ class AcpSession:
         name = tool.lower()
         return self._dialect.tool_kinds.get(name) or TOOL_KINDS.get(name) or kind
 
-    def _permission(self, tool, key, args, kind="other"):
-        kind = self._kind_of(tool, kind)
-        mcp = None
+    def _mcp_of(self, tool):
+        """``(server, tool)`` when ``tool`` is one of the session's MCP tools (``server__tool``, with or
+        without an ``mcp__`` prefix), else None."""
         qualified = tool.removeprefix("mcp__")
         for server in self.spec.mcp_servers:
-            if qualified.startswith(server.name + "__"):
-                mcp = (server.name, qualified[len(server.name)+2:])
-                kind = "mcp"
-                break
+            if qualified.startswith(server.name + "__") and len(qualified) > len(server.name) + 2:
+                return server.name, qualified[len(server.name)+2:]
+        return None
+
+    def _internal(self, tool, args):
+        """Whether the call runs one of its CLI's own tools that act on nothing outside the session
+        (``AcpRuntime.internal_tools``), directly or through a wrapper."""
+        inner, _args = self._dialect.invoked(tool, args if isinstance(args, dict) else {})
+        return inner.lower() in self._dialect.internal_tools
+
+    def _invoked(self, tool, args, kind):
+        """The tool a call runs, its input and the kind XO reviews it as. A CLI that calls tools through
+        one of its own (``AcpRuntime.invoked``) is reviewed as the tool it calls;
+        the CLI's kind for the call then describes only the wrapper, so it is not used."""
+        inner, inner_args = self._dialect.invoked(tool, args)
+        if inner != tool:
+            tool, args, kind = inner, inner_args if isinstance(inner_args, dict) else {}, "other"
+        mcp = self._mcp_of(tool)
+        return tool, args, ("mcp" if mcp else self._kind_of(tool, kind)), mcp
+
+    def _permission(self, tool, key, args, kind="other"):
+        tool, args, kind, mcp = self._invoked(tool, args, kind)
         path = next((args[k] for k in PATH_KEYS if isinstance(args.get(k), str)), None)
         if kind in ("edit_file", "create_file", "delete_file", "read") and not isinstance(path, str):
             kind = "other"
@@ -230,6 +255,8 @@ class AcpSession:
         key = event.get("tool_use_id") or event.get("toolUseId")
         if not isinstance(name, str) or not isinstance(args, dict):
             return False
+        if self.spec.permissions.mode not in c.REVIEWED_BY_HOST or self._internal(name, args):
+            return True
         req = self._permission(name, key, args)
         if req.kind == "ask":
             return True              # its question tool: the question itself reaches the person (``ask``)
@@ -337,11 +364,13 @@ class AcpSession:
         is only the tool's machine name (``machine``), as some CLIs send it before their own title."""
         name = call.get("name") or "tool"
         args = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
-        kind = self._kind_of(name, self._tool_kind(call))
-        target = _target(kind, args)
+        invoked, invoked_args, kind, _mcp = self._invoked(name, args, self._tool_kind(call))
+        target = _target(kind, invoked_args)
         title = call.get("title")
         if (not title or title == machine) and target and kind in TITLES:
             title = TITLES[kind].format(target)
+        elif (not title or title == machine) and invoked != name:
+            title = invoked                         # a wrapper's card names the tool it calls
         self._open_tools.add(key)
         self._emit(c.ToolStarted, call_id=key, tool=name, title=title or "Tool call", kind=kind, target=target,
                    input=args)

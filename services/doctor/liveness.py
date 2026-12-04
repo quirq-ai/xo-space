@@ -665,6 +665,25 @@ def xo_failure(status: object, offline: object) -> str:
 
 
 def usage(ctx: Context) -> list[Finding]:
+    from services.telemetry import failed_files
+
+    findings = [Finding("usage.source_unreadable", WARN, name, ctx.display(Path(path)),
+                        "Telemetry skipped this usage file during its last collection.", "",
+                        title="Usage source could not be read",
+                        consequence="Usage reports can omit activity from this file.",
+                        self_repair="The collector retries on its next pass.",
+                        next_step="Check that the file is readable and in the expected runtime format.",
+                        problem_key=f"usage.source_unreadable:{path}") for name, path in failed_files()]
+    from services.telemetry import pricing
+    for path, error in pricing.failures():
+        findings.append(Finding("usage.pricing_invalid", WARN, "model pricing", str(path),
+                                error, "", title="Model prices could not be loaded",
+                                consequence="Usage is counted but estimated costs are unknown.",
+                                next_step="Correct the model pricing configuration."))
+    return findings + _usage_report(ctx)
+
+
+def _usage_report(ctx: Context) -> list[Finding]:
     """Usage reporting that stopped (daily probe gone stale), was refused, or
     couldn't verify its key because XO errored or couldn't be reached."""
     if not _usage_token_present():

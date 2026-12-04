@@ -6,7 +6,7 @@ claude's ``cli_env()`` feeds the providers probe, and remote control keeps its
 own env. Storm's runtimes build their own env and must never change any of
 these. The rest of the frozen list (H2, ch 17 §5) is read through the app by
 ``tests/frozen_probe.py``: the frozen routes' set, ``/health``,
-``/space/server/status``, usage and its legacy aliases, the daily usage
+``/space/server/status``, usage, the daily usage
 report's payload, the provider-key and secrets routes, remote control's
 status, and observation (``/api/sessions*``, ``/api/messages/*``) over a chat
 left in today's ``/api/chat`` shape. Each agent is probed in a sealed sandbox
@@ -26,6 +26,7 @@ import unittest
 from pathlib import Path
 
 from tests.frozen_sandbox import Sandbox, scrub_env
+from tests.frozen_probe import NATIVE, WINDOW
 
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "golden" / "frozen-surfaces.json"
 
@@ -80,6 +81,7 @@ def observe() -> dict[str, object]:
         return {
             "surfaces": box.probe(SURFACES),
             "routes": routes,
+            "usage_views": shared_usage_views(routes),
             "usage_report": one_usage_report(routes),
             "claude_env": {case: {name: scrub_env(env) for name, env in envs.items()}
                            for case, envs in claude_env.items()},
@@ -87,6 +89,18 @@ def observe() -> dict[str, object]:
         }
     finally:
         box.cleanup()
+
+
+def shared_usage_views(routes: dict[str, dict]) -> dict:
+    """Check every active-agent setting before saving one copy."""
+    views = {}
+    for agent, parts in routes.items():
+        for view in ("sessions", f"sessions/{NATIVE}", f"analytics?{WINDOW}", f"summary?{WINDOW}"):
+            path = "/api/usage/" + view
+            answer = parts["gets"].pop(path)
+            if views.setdefault(view, answer) != answer:
+                raise AssertionError(f"{agent} {path} differs from the shared usage answer")
+    return views
 
 
 def one_usage_report(routes: dict[str, dict]) -> object:
@@ -139,6 +153,9 @@ class FrozenSurfaceTests(unittest.TestCase):
 
     def test_the_usage_report_is_sent_as_before(self) -> None:
         self.assertEqual(self.observed["usage_report"], self.golden["usage_report"])
+
+    def test_shared_usage_views(self) -> None:
+        self.assertEqual(self.observed["usage_views"], self.golden["usage_views"])
 
     def test_the_sandbox_leaked_nothing_in(self) -> None:
         self.assertEqual(leaked(self.observed), [])

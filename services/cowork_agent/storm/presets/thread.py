@@ -53,7 +53,7 @@ def build(ctx: PresetContext, features: FeatureList) -> PresetResult:
     trying = ctx.preset == "try"
     tools = ToolPolicy(preset="read_only", allow=(*coordinators.READ_SET, f"mcp:{ctx.comms.name}/*"),
                        deny=coordinators.DENY) if trying else ToolPolicy(preset="standard")
-    mode: PermissionMode = "deny_unasked" if trying else thread_mode(features)
+    mode: PermissionMode = "deny_unasked" if trying else thread_mode(ctx.permissions)
     spec = with_persona(SessionSpec(
         cwd=ctx.cwd,
         model=ctx.intelligence.model,

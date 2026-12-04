@@ -1,7 +1,7 @@
 """The shared ACP session with each CLI's additions, against the wire shapes
-grok and cursor-agent sent on 11-27 (sealed probe sessions on their own
-logins): permission requests filled from their tool call, titles made from a
-machine name, Stop answering what is open, questions, steering and usage."""
+grok sent on 11-27 (a sealed probe session on its own login): permission
+requests filled from their tool call, titles made from a machine name, Stop
+answering what is open, questions, steering and usage."""
 
 from __future__ import annotations
 
@@ -56,9 +56,12 @@ class FakeCli:
         self.sent.append(msg)
         method = msg.get("method")
         if method == "initialize":
-            self.reply(msg["id"], {"protocolVersion": 1, "authMethods": [{"id": "login"}]})
+            self.reply(msg["id"], {"protocolVersion": 1, "authMethods": [{"id": "login"}],
+                                   "agentCapabilities": {"loadSession": True}})
         elif method == "session/new":
             self.reply(msg["id"], {"sessionId": SID, **({"models": self.models} if self.models else {})})
+        elif method == "session/load":
+            self.reply(msg["id"], {})
         elif method == "session/prompt":
             self.prompt_id = msg["id"]
         elif method == "_x.ai/interject":
@@ -107,12 +110,13 @@ class FakeHost:
 
 
 class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
-    async def open(self, agent=None, *, host=None, models=None, interject=None):
+    async def open(self, agent=None, *, host=None, models=None, interject=None, mode="ask", resume=None):
         cli = FakeCli(models=models, interject=interject)
         dialect = load_runtime(agent) if agent else None
-        session = AcpSession("cse_1", c.SessionSpec(cwd="/work"), host or FakeHost(), None, cli, dialect=dialect)
+        spec = c.SessionSpec(cwd="/work", permissions=c.PermissionPolicy(mode=mode), resume=resume)
+        session = AcpSession("cse_1", spec, host or FakeHost(), None, cli, dialect=dialect)
         self.addAsyncCleanup(session.close, 1)
-        await session.start(None, None, "1.0", {}, identity="login")
+        await session.start("1.0", dialect.session_meta(spec) if dialect else {}, identity="login")
         return cli, session
 
     async def events(self, session, until):
@@ -127,21 +131,6 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
     async def settle(self):
         for _ in range(20):
             await asyncio.sleep(0)
-
-    async def test_a_permission_request_without_its_input_is_filled_from_its_tool_call(self):
-        host = FakeHost(decision=c.PermissionDecision(allow=False, message="no"))
-        cli, session = await self.open("cursor", host=host)
-        await session.send(c.UserInput(text="go"))
-        call = "call-1\nfc_1"
-        cli.update({"sessionUpdate": "tool_call", "toolCallId": call, "title": "`rm -rf .claude`",
-                    "kind": "execute", "status": "pending", "rawInput": {"command": "rm -rf .claude"}})
-        answer = cli.request("session/request_permission", {
-            "sessionId": SID, "toolCall": {"toolCallId": call, "title": "`rm -rf .claude`", "kind": "execute",
-                                           "status": "pending", "content": []},
-            "options": [{"optionId": "a", "kind": "allow_once"}, {"optionId": "r", "kind": "reject_once"}]})
-        reply = await asyncio.wait_for(answer, 5)
-        self.assertEqual(reply["result"], {"outcome": {"outcome": "selected", "optionId": "r"}})
-        self.assertEqual((host.requests[0].kind, host.requests[0].command), ("command", "rm -rf .claude"))
 
     async def test_a_tool_titled_by_its_machine_name_gets_a_plain_title_and_target(self):
         cli, session = await self.open("grok_build")
@@ -168,20 +157,30 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await session.tool_hook({"tool_name": "ask_user_question", "tool_input": {"questions": []}}))
         self.assertEqual([(r.kind, r.paths) for r in host.requests], [("edit_file", ("/work/a.py",))])
 
-    async def test_stop_answers_an_open_permission_request_cancelled(self):
-        cli, session = await self.open("cursor")
+    async def test_acp_hook_defers_in_auto_and_bypass(self):
+        for mode in ("auto", "bypass"):
+            with self.subTest(mode):
+                host = FakeHost(decision=c.PermissionDecision(allow=False))
+                _cli, session = await self.open("grok_build", host=host, mode=mode)
+                await session.send(c.UserInput(text="go"))
+                self.assertTrue(await session.tool_hook({"tool_name": "search_replace", "tool_use_id": "t1",
+                                                         "tool_input": {"file_path": "/work/a.py"}}))
+                self.assertEqual(host.requests, [])
+
+    async def test_acp_hook_reviews_in_auto_reviewed(self):
+        host = FakeHost(decision=c.PermissionDecision(allow=False))
+        _cli, session = await self.open("grok_build", host=host, mode="auto_reviewed")
         await session.send(c.UserInput(text="go"))
-        answer = cli.request("session/request_permission", {
-            "sessionId": SID, "toolCall": {"toolCallId": "t1", "kind": "execute", "rawInput": {"command": "ls"}},
-            "options": [{"optionId": "a", "kind": "allow_once"}]})
-        await self.settle()
-        self.assertEqual(session.state, "waiting_host")
-        stopping = asyncio.create_task(session.interrupt(grace_s=5))
-        reply = await asyncio.wait_for(answer, 5)          # answered before the CLI ends its turn
-        self.assertEqual(reply["result"], {"outcome": {"outcome": "cancelled"}})
-        cli.reply(cli.prompt_id, {"stopReason": "cancelled"})
-        await stopping
-        self.assertEqual(session.state, "idle")
+        self.assertFalse(await session.tool_hook({"tool_name": "search_replace", "tool_use_id": "t1",
+                                                  "tool_input": {"file_path": "/work/a.py"}}))
+        self.assertEqual([(r.kind, r.paths) for r in host.requests], [("edit_file", ("/work/a.py",))])
+
+    async def test_grok_meta_sent_on_resume(self):
+        cli, session = await self.open("grok_build", mode="bypass", resume=SID)
+        params = [msg["params"] for msg in cli.sent if msg.get("method") == "session/load"]
+        self.assertEqual(params, [{"cwd": "/work", "mcpServers": [], "sessionId": SID,
+                                   "_meta": {"autoMode": False, "yoloMode": True}}])
+        self.assertEqual(session.native_id, SID)
 
     async def test_grok_s_question_is_put_to_the_person_and_answered_with_its_own_labels(self):
         host = FakeHost(answer={"0": "Blue"})
@@ -204,25 +203,12 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
             "sessionId": SID, "questions": [{"question": "Which?", "options": [{"label": "A"}]}]}), 5)
         self.assertEqual(reply["result"], {"outcome": "cancelled"})
 
-    async def test_a_method_no_runtime_declares_is_still_refused(self):
-        cli, session = await self.open("cursor")
-        await session.send(c.UserInput(text="go"))
-        reply = await asyncio.wait_for(cli.request("_x.ai/ask_user_question", {"questions": []}), 5)
-        self.assertEqual(reply["error"]["code"], -32601)
-        reply = await asyncio.wait_for(cli.request("cursor/ask_question", {"questions": []}), 5)
-        self.assertEqual(reply["error"]["code"], -32601)
-
     async def test_a_message_sent_mid_turn_joins_it_where_the_cli_takes_one(self):
         cli, session = await self.open("grok_build")
         turn = await session.send(c.UserInput(text="go"))
         self.assertEqual(await session.send(c.UserInput(text="also this", context="[wake]")), turn)
         self.assertEqual(cli.calls[0]["params"], {"sessionId": SID, "text": "[wake]\n\nalso this"})
-        cursor_cli, cursor = await self.open("cursor")
-        await cursor.send(c.UserInput(text="go"))
-        with self.assertRaises(c.RuntimeFailure):
-            await cursor.send(c.UserInput(text="also this"))
         self.assertEqual(load_runtime("grok_build").features().features["send_while_running"].behaviour, "steered")
-        self.assertEqual(load_runtime("cursor").features().features["send_while_running"].behaviour, "queued")
 
     async def test_a_message_the_cli_doesnt_take_mid_turn_fails_as_retryable_and_leaves_the_turn_running(self):
         """Round 6: a refused steer raised a non-retryable failure the engine held for the person's next
@@ -248,6 +234,120 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(grok, agy)
         self.assertEqual((grok.input, grok.cache_read, grok.cache_write, grok.reasoning), (300, 600, 100, 30))
         self.assertIsNone(usage_of({"totalTokens": 5}))
+
+
+class PolicyHost(FakeHost):
+    """The host as a coordinator's: each request decided by core's own policy (``review.policy.decide``)."""
+
+    def __init__(self):
+        super().__init__()
+        from pathlib import Path
+        from services.cowork_agent.storm.review.paths import Places
+        from services.cowork_agent.storm.review.policy import PolicyContext, SessionRef
+        home = Path("/home/u")
+        self.session = SessionRef(id="cse_c", role="coordinator", cwd=home / "project")
+        self.ctx = PolicyContext(places=Places(
+            session_folder=home / "project", home=home, state_root=home / ".quirq", worktree=None,
+            project_folder=home / "project", worktrees_root=home / "project" / ".xo" / "worktrees",
+            git_common_dir=home / "project" / ".git", cli_homes=(home / ".grok",), project_config_paths=()),
+            now="2026-12-04T15:00:00Z")
+
+    async def decide_permission(self, req):
+        from services.cowork_agent.storm.review.policy import Action, decide
+        self.requests.append(req)
+        verdict = decide(Action.from_request(req, self.session), self.ctx)
+        return c.PermissionDecision(allow=verdict.effect == "allow", message=verdict.message)
+
+
+#: The options grok offers on ``session/request_permission`` (11-27).
+OPTIONS = [{"optionId": "allow", "kind": "allow_once"}, {"optionId": "reject", "kind": "reject_once"}]
+COMMS = c.McpServer(name="xo_comms", transport="http", url="http://127.0.0.1:5002/mcp/space-comms")
+
+
+class GrokMcpToolTests(unittest.IsolatedAsyncioTestCase):
+    """grok reaches every MCP tool through its own ``search_tool`` and ``use_tool`` (grok 1.0.100,
+    the lost+found coordinator on 12-04): XO reviews ``use_tool`` as the tool it calls, on both of
+    grok's checks, and its catalog lookup as a read, so a coordinator's comms calls go through."""
+
+    async def open(self, agent="grok_build", *, host=None, mode="deny_unasked", **_):
+        cli = FakeCli()
+        dialect = load_runtime(agent)
+        spec = c.SessionSpec(cwd="/home/u/project", permissions=c.PermissionPolicy(mode=mode),
+                             mcp_servers=(COMMS,))
+        session = AcpSession("cse_c", spec, host or PolicyHost(), None, cli, dialect=dialect)
+        self.addAsyncCleanup(session.close, 1)
+        await session.start("1.0", dialect.session_meta(spec), identity="login")
+        return cli, session
+
+    events = AcpSessionTests.events
+
+    def use_tool(self, cli, key, tool_input):
+        """``use_tool`` as grok sends it: the call, then the update that names the tool it calls."""
+        cli.update({"sessionUpdate": "tool_call", "toolCallId": key, "title": "use_tool", "rawInput": tool_input,
+                    "_meta": {"x.ai/tool": {"name": "use_tool", "kind": "use_tool", "namespace": "grok_build"}}})
+        cli.update({"sessionUpdate": "tool_call_update", "toolCallId": key, "kind": "other",
+                    "title": tool_input.get("tool_name", "use_tool"), "rawInput": {"variant": "UseTool", **tool_input}})
+
+    async def test_use_tool_is_reviewed_as_the_mcp_tool_it_calls_and_a_coordinator_may_post(self):
+        host = PolicyHost()
+        cli, session = await self.open(host=host)
+        await session.send(c.UserInput(text="go"))
+        given = {"text": "Quiet so far.", "message_id": "cmsg_1"}
+        self.use_tool(cli, "u1", {"tool_name": "xo_comms__post_message", "tool_input": given})
+        # grok's PreToolUse hook names the tool use_tool calls; its permission request names use_tool.
+        self.assertTrue(await session.tool_hook({"tool_name": "xo_comms__post_message", "tool_use_id": "u1",
+                                                 "tool_input": given}))
+        reply = await asyncio.wait_for(cli.request("session/request_permission", {
+            "sessionId": SID, "options": OPTIONS,
+            "toolCall": {"toolCallId": "u1", "title": "xo_comms__post_message", "kind": "other"}}), 5)
+        self.assertEqual(reply["result"], {"outcome": {"outcome": "selected", "optionId": "allow"}})
+        self.assertEqual([(r.tool, r.kind, r.mcp, dict(r.input)) for r in host.requests],
+                         [("xo_comms__post_message", "mcp", ("xo_comms", "post_message"), given)] * 2)
+        cli.finish()
+        started = [e for e in await self.events(session, c.TurnFinished) if isinstance(e, c.ToolStarted)]
+        self.assertEqual([(e.tool, e.kind, e.title) for e in started], [("use_tool", "mcp", "xo_comms__post_message")])
+
+    async def test_its_catalog_lookup_runs_unreviewed_as_claude_s_does(self):
+        host = PolicyHost()
+        cli, session = await self.open(host=host)
+        await session.send(c.UserInput(text="go"))
+        lookup = {"query": "xo_comms post_message", "limit": 3}
+        self.assertTrue(await session.tool_hook({"tool_name": "search_tool", "tool_use_id": "s1", "tool_input": lookup}))
+        cli.update({"sessionUpdate": "tool_call", "toolCallId": "s1", "title": "search_tool", "rawInput": lookup,
+                    "_meta": {"x.ai/tool": {"name": "search_tool", "kind": "search_tool"}}})
+        reply = await asyncio.wait_for(cli.request("session/request_permission", {
+            "sessionId": SID, "options": OPTIONS, "toolCall": {"toolCallId": "s1"}}), 5)
+        self.assertEqual(reply["result"], {"outcome": {"outcome": "selected", "optionId": "allow"}})
+        self.assertEqual(host.requests, [])
+        # Only the lookup: grok's other tools of kind "other" are still reviewed (and a coordinator denied them).
+        self.assertFalse(await session.tool_hook({"tool_name": "todo_write", "tool_use_id": "t1", "tool_input": {}}))
+        self.assertEqual([r.tool for r in host.requests], ["todo_write"])
+
+    async def test_a_coordinator_still_may_not_reach_another_server_or_a_shell_through_use_tool(self):
+        host = PolicyHost()
+        cli, session = await self.open(host=host)
+        await session.send(c.UserInput(text="go"))
+        for key, tool_input in (("u1", {"tool_name": "github__create_issue", "tool_input": {"title": "x"}}),
+                                ("u2", {"tool_name": "run_terminal_command", "tool_input": {"command": "rm -rf x"}}),
+                                ("u3", {"tool_name": "post_message", "tool_input": {"text": "x"}}),
+                                ("u4", {"file": "/tmp/mcp-call.json"}),
+                                ("u5", {"tool_name": "xo_comms__post_message", "tool_input": "not an object"})):
+            with self.subTest(key):
+                self.use_tool(cli, key, tool_input)
+                reply = await asyncio.wait_for(cli.request("session/request_permission", {
+                    "sessionId": SID, "options": OPTIONS, "toolCall": {"toolCallId": key, "kind": "other"}}), 5)
+                self.assertEqual(reply["result"], {"outcome": {"outcome": "selected", "optionId": "reject"}})
+        self.assertEqual([(r.tool, r.kind) for r in host.requests],
+                         [("github__create_issue", "other"), ("run_terminal_command", "command"),
+                          ("post_message", "other"), ("use_tool", "other"), ("use_tool", "other")])
+
+    def test_only_use_tool_is_unwrapped(self):
+        grok = load_runtime("grok_build")
+        self.assertEqual(grok.invoked("use_tool", {"tool_name": " a__b ", "tool_input": {"x": 1}}), ("a__b", {"x": 1}))
+        self.assertEqual(grok.invoked("use_tool", {"tool_name": "a__b"}), ("a__b", {}))
+        self.assertEqual(grok.invoked("Use_Tool", {"tool_name": "a__b"}), ("a__b", {}))
+        self.assertEqual(grok.invoked("read_file", {"tool_name": "a__b"}), ("read_file", {"tool_name": "a__b"}))
+        self.assertEqual(grok.invoked("use_tool", {"tool_name": ""}), ("use_tool", {"tool_name": ""}))
 
 
 if __name__ == "__main__":

@@ -2,8 +2,8 @@
 
 The aggregate telemetry payload never retains prompt text; this capability
 serves it lazily for a single session the user has opened. The thread's
-rollout JSONL (resolved through the state DB, path-checked to stay inside
-``<CODEX_HOME>/sessions``) is scanned for ``event_msg``/``user_message``
+rollout JSONL (found by its id under ``<CODEX_HOME>/sessions``, the id checked
+before it is globbed) is scanned for ``event_msg``/``user_message``
 events — the user's typed messages. Injected tag blocks
 (``<environment_context>``, ``<user_instructions>``, ...) are filtered out.
 """
@@ -13,12 +13,7 @@ from __future__ import annotations
 import json
 import re
 
-from .session_telemetry import (
-    _codex_home,
-    _connect_ro,
-    _find_state_db,
-    _safe_rollout,
-)
+from .paths import find_rollout
 
 SOURCE_ID = "codex"
 SOURCE_LABEL = "Codex"
@@ -40,22 +35,9 @@ _MARKERS = tuple(
 
 
 def _rollout_path_for(session_id: str):
-    root = _codex_home()
-    state_path = _find_state_db(root)
-    connection = _connect_ro(state_path)
-    try:
-        row = connection.execute(
-            "select rollout_path from threads where id=?", (session_id,)
-        ).fetchone()
-    finally:
-        connection.close()
-    if row is None:
-        raise FileNotFoundError(f"Codex session {session_id!r} not found")
-    rollout = _safe_rollout(root, str(row[0] or ""))
+    rollout = find_rollout(session_id)
     if rollout is None:
-        raise FileNotFoundError(
-            f"Rollout log for Codex session {session_id!r} is unavailable"
-        )
+        raise FileNotFoundError(f"Codex session {session_id!r} not found")
     return rollout
 
 

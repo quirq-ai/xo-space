@@ -2,7 +2,8 @@
 
 from fastapi import HTTPException
 
-from services.cowork_agent.registry.agent_registry import AgentManifest, UnknownRuntime, installed, runtime
+from services.cowork_agent.registry.agent_registry import AgentManifest, UnknownRuntime, runtime
+from services.runtime_lifecycle.registry import cli_installed
 
 PREFIX = "/api/chat/runtimes/{name}"
 
@@ -21,7 +22,7 @@ def known_runtime(name: str) -> str:
 
 def installed_runtime(name: str) -> str:
     """``name`` when it is an installed runtime, else 404 ``unknown_runtime`` or 409 ``not_installed``."""
-    if not installed(_manifest(name).binary):
+    if not cli_installed(_manifest(name)):
         raise HTTPException(status_code=409, detail={
             "code": "not_installed",
             "message": f"{name} isn't installed; POST /api/chat/runtimes/{name}/install installs it."})

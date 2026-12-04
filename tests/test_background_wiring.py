@@ -43,12 +43,12 @@ class WatcherRecordsTests(unittest.TestCase):
             self.watcher = watcher_mod.Watcher()
 
     def test_a_failing_step_is_counted_and_published_in_the_heartbeat(self) -> None:
-        with patch.object(watcher_mod.ws_stats, "apply", side_effect=ValueError("bad stats")):
+        with patch.object(watcher_mod.ws_activity, "apply", side_effect=ValueError("bad activity")):
             with self.assertLogs(watcher_mod.logger, level="ERROR"):
                 self.watcher.tick()
         self.assertEqual(len(self.watcher.step_errors), 1)
         self.assertIn("workspace tier", self.watcher.step_errors[0])
-        self.assertIn("ValueError: bad stats", self.watcher.step_errors[0])
+        self.assertIn("ValueError: bad activity", self.watcher.step_errors[0])
         beat = json.loads(watcher_heartbeat_path().read_text(encoding="utf-8"))
         self.assertEqual(beat["step_errors"], 1)
 
@@ -61,7 +61,7 @@ class WatcherRecordsTests(unittest.TestCase):
             def __str__(self) -> str:
                 raise RuntimeError("no string for you")
 
-        with patch.object(watcher_mod.ws_stats, "apply", side_effect=Unprintable()):
+        with patch.object(watcher_mod.ws_activity, "apply", side_effect=Unprintable()):
             with self.assertLogs(watcher_mod.logger, level="ERROR"):
                 self.watcher.tick()
         self.assertEqual(len(self.watcher.step_errors), 1)

@@ -41,7 +41,6 @@ routers/                          broker routes only, NO agent branching
                                     project_sharing, inbox.py, connections.py); errors.py is the
                                     shared ServiceError -> HTTPException mapping (http_error) and
                                     the strict request-body base (ForbidExtra)
-    legacy/                       frozen URL aliases (openclaw_usage)
 
 services/                         Placement rule: only what is specific to running an agent lives
                                     under cowork_agent/; anything a person uses as much as the agent
@@ -75,7 +74,7 @@ services/                         Placement rule: only what is specific to runni
       base.py loader.py cli_status.py usage_common.py   contract + shared helpers
       <name>/                     ALL agent code: adapter.py usage.py sessions.py chat.py
                                     routes.py paths.py models.py *_status.py store/state_db …
-    engine/                       broker runtime: dispatcher messages sessions_io chat_state usage_loader
+    engine/                       broker runtime: dispatcher messages sessions_io chat_state
     registry/                     agent framework: agent_registry adapter_registry settings agent_env
     connectors/                   one package per external service: gdrive/ onedrive/ github/
                                     vercel/ composio/ + shared rclone/ engine and token_store.py
@@ -154,11 +153,8 @@ Capabilities in use today:
 | `visualizer_source` | visualizer feed | ✓ | ✓ | ✓ | ✓ | ✓ | no |
 | `routes` | agent-owned `APIRouter` (active-only) | ✓ | ✓ | ✓ | ✓ | ✓ | no |
 | `agents` | `/api/agents` CRUD | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `session_telemetry` | session telemetry, shown even when the agent is not active | no | ✓ | ✓ | no | no | no |
 | `session_prompts` | one session's user prompts, for the Space detail view | no | ✓ | ✓ | no | no | no |
-
-`cursor` has only `session_telemetry`: its sessions appear in telemetry, and it
-cannot run a turn.
+| `skill_roots` | where the runtime loads skills (`LABEL`, `roots(project)`), for `GET /api/xo-projects/{id}/skills` and project installs; without it, `<home_dir>/skills` only (grok_build has one too) | no | ✓ | ✓ | no | ✓ | no |
 
 `POST /api/chat/prompt` (`routers/cowork_agent/chat.py`, routed by
 `services/cowork_agent/storm/plain.py`) runs an agent that has a `runtime` on
@@ -340,12 +336,11 @@ names may appear in those trees only; everywhere
 else, resolve by `AGENT_NAME` through the capability loader.
 
 The rule is checked by `tests/test_modularity.py`, run before every commit
-(§5). A small documented allowlist covers three frozen exceptions, the guard's
+(§5). A small documented allowlist covers two frozen exceptions, the guard's
 `ALLOWED`, kept identical to this list:
 
 - the `claude_code` safe-boot default in `agent_registry.py`,
-- the `/providers/status` OAuth keys (`claude_code`/`codex`) in `providers_status_lib.py`,
-- the legacy `/openclaw/usage` URL alias in `routers/cowork_agent/legacy/openclaw_usage.py`.
+- the `/providers/status` OAuth keys (`claude_code`/`codex`) in `providers_status_lib.py`.
 
 The guard reads every core Python file's syntax tree, so docstrings and
 comments, which are prose, never count. It discovers the agents (each
@@ -354,14 +349,12 @@ comments, which are prose, never count. It discovers the agents (each
 them as a whole word in a string, an identifier, an attribute, a definition,
 an argument or an import. Core means every file git tracks or would track,
 except the two agent-owned trees and `tests/` (tests drive each adapter
-against its own fake by design); `scripts/` and `plugins/` are core. A name
-that is also an ordinary word in the code (`cursor`) can't be told from the
-agent by its spelling, so it is listed in the guard's `AMBIGUOUS` and checked
-by hand. The namings that predate the guard (mostly each agent's connect and
-setup flow, whose URLs are frozen) are listed in its `PREDATING` with how
-many times; a count may only fall, and no other file may name an agent. A new naming fails the test with its file and line:
-reach the agent through the capability loader or the runtime contract's
-features instead.
+against its own fake by design); `scripts/` and `plugins/` are core. The
+namings that predate the guard (mostly each agent's connect and setup flow,
+whose URLs are frozen) are listed in its `PREDATING` with how many times; a
+count may only fall, and no other file may name an agent. A new naming fails
+the test with its file and line: reach the agent through the capability loader
+or the runtime contract's features instead.
 
 ---
 
@@ -656,7 +649,6 @@ The gates (authoritative values live in `install.sh` for local and the coder
 | `PORT` + `resolve_server_port` | bind port | binds the given port as-is | explicit `PORT`; when it is the `5002` default and busy, shifts `5002→5003` | `utils/local_port.py`, `server.py` |
 | `QUIRQ_SKIP_BOOT_INSTALL` | skip boot-time dep/skill install | default (image pre-bakes deps) | `1` | `server.py` (`_boot_installs_disabled`) |
 | `QUIRQ_WATCHER_SOURCE_MODE` | visualizer telemetry ingest source | default `active` | `all` | `services/cowork_agent/visualizer/watcher.py` |
-| `XO_LAUNCHPAD_URL` | the Launchpad API deploys go to (section 14) | unset → the Space's XO API | unset → the Space's XO API | `services/launchpad/runs.py` (`launchpad_url`) |
 | `XO_SPACE_ID` | this workspace's id at the swarm; the commit relay parks without it. Also the Composio `user_id` (unset → `xo-space-default`) | set by the template (pending) | unset unless the user sets it | `services/cowork_agent/project_sharing/config.py`, `services/cowork_agent/connectors/composio/byo_key.py` |
 | `PROJECT_SHARING_ENABLED` / `PROJECT_SHARING_POLL_INTERVAL_SECONDS` | commit relay brake / cadence (flat, default 60s) | defaults | defaults | `services/cowork_agent/project_sharing/config.py` |
 | `QUIRQ_PUBLIC_URL` | externally reachable base URL | unset | `http://localhost:${PORT}` | `runtime_config.py` |
@@ -1127,55 +1119,3 @@ Versions are annotated SemVer tags on `main`, cut by hand when the maintainers
 decide, after validation on `development`; not every merge is a release. Installs
 follow the `main` tip, not the latest tag. The runbook, the numbering rules and the hotfix flow are in
 [RELEASING.md](RELEASING.md).
-
-## 14. Deploying to XO Launchpad
-
-A project deploys from GitHub to XO Launchpad: Launchpad writes a build
-workflow into the project's repo, GitHub Actions builds the root Dockerfile on
-every push to the deploy branch, and Launchpad rolls out each new image. It is
-a Space feature (the Deploy panel), so it lives in `services/launchpad/`:
-
-- `flow.json` is the flow's one definition: the project states (linked, ready,
-  detectable, needs-agent, not-deployable), the steps with their rules and
-  failures, the owner's decisions, the detection settings and the Dockerfile
-  templates. The script runs it, agents read it, and `GET /api/deploy/flow`
-  serves it to the UI.
-- `launchpad.py` is the script, standalone (stdlib plus `utils.commands`):
-  `check` reads files only, and `preflight`, `deploy`, `watch`, `apps`, `link`
-  and `unlink` do every GitHub and Launchpad call, emitting JSON events. It
-  calls the `xo-launchpad` CLI pinned in `requirements.txt`, from this
-  Python's own environment, never from PATH.
-- `runs.py` runs the script for the server (one deploy per project, its events
-  replayed to every viewer as server-sent events) and `agent.py` opens a
-  "Deploy to Launchpad" project thread briefed from flow.json.
-- `API.md` is the HTTP contract of `routers/cowork_agent/bff/deploy.py`
-  (`/api/deploy/*`).
-
-Credentials go only to the script, and from it to Launchpad: the script's
-environment is built from scratch with the Space's `XO_API_KEY` and a GitHub token: the one saved in
-Connections, else this machine's own `gh` login (`gh auth token`), else
-`GH_TOKEN`/`GITHUB_TOKEN` in the Space's environment. It always names the
-Launchpad too (`XO_LAUNCHPAD_URL`, from `runs.launchpad_url()`): the variable
-when it is set, else the Space's own XO API (`swarm_api.base_url()`).
-Launchpad is a part of that API and checks keys with the Clerk instance that
-issued the Space's key, so the default always matches; xo-launchpad's own
-default is a beta deployment on another Clerk instance, which answers a
-Space's key with 401 "API Key not found". Git
-gets the token through `GIT_CONFIG_*` variables, never a URL or `.git/config`,
-and the app's environment values arrive on the script's stdin. An agent
-never deploys: the bundled `xo-deploy` skill and the thread's brief let it
-prepare only the Dockerfile, the port and `deploy.json`.
-
-`deploy.json` sits at the project root, committed. It is a pointer (app id,
-slug, URL, workflow, repo, port, health path, machine size, disk, env names),
-never a secret. The size and the disk are chosen when the app is created
-(`GET /api/deploy/sizes` lists the sizes and the template's default); the size
-is fixed after that and the disk can only grow. The repo rule
-is: deploy.json's repo; else a `launchpad` remote from an earlier deploy;
-else origin, only when the user administers it; else a new private
-`<user>/<project>` repo, created once the owner agrees and added as the
-`launchpad` remote. origin is never changed.
-
-Tests: `tests/test_launchpad_check.py`, plus `tests/test_launchpad_deploy.py` and
-`tests/test_launchpad_routes.py`. The last two run the real script and git
-against a fake GitHub and a fake xo-launchpad (`tests/launchpad_kit.py`).

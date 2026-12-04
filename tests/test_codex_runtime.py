@@ -60,18 +60,31 @@ def app_server_for(spec: c.SessionSpec) -> list[str]:
             json.dumps(p.thread_params(spec, mode=spec.permissions.mode), sort_keys=True)]
 
 
+PERMISSIONS_BY_MODE = {
+    "auto": ("on-request", "workspace-write", "workspaceWrite", "auto_review"),
+    "auto_reviewed": ("on-request", "workspace-write", "workspaceWrite", "auto_review"),
+    "bypass": ("never", "danger-full-access", "dangerFullAccess", "user"),
+    "ask": ("untrusted", "danger-full-access", "dangerFullAccess", "user"),
+    "accept_edits": ("untrusted", "danger-full-access", "dangerFullAccess", "user"),
+    "plan": ("untrusted", "danger-full-access", "dangerFullAccess", "user"),
+    "deny_unasked": ("untrusted", "danger-full-access", "dangerFullAccess", "user"),
+}
+
+
 class ParamsTests(unittest.TestCase):
-    def test_trusted_auto_skips_approvals_and_review_modes_keep_host_checks(self) -> None:
-        for mode in ("ask", "accept_edits", "plan", "deny_unasked", "auto"):
+    def test_codex_permissions_per_mode(self) -> None:
+        for mode, (policy, sandbox, sandbox_type, reviewer) in PERMISSIONS_BY_MODE.items():
             with self.subTest(mode):
                 spec = c.SessionSpec(cwd="/w", permissions=c.PermissionPolicy(mode=mode))
                 params = p.thread_params(spec, mode=mode)
-                self.assertEqual((params["sandbox"], params["approvalPolicy"], params["approvalsReviewer"]),
-                                 ("danger-full-access", "never" if mode == "auto" else "untrusted", "user"))
+                self.assertEqual(p.thread_permissions(mode), {"approvalPolicy": policy, "sandbox": sandbox,
+                                                              "approvalsReviewer": reviewer})
+                turn_permissions = {"approvalPolicy": policy, "sandboxPolicy": {"type": sandbox_type},
+                                    "approvalsReviewer": reviewer}
+                self.assertEqual(p.turn_permissions(mode), turn_permissions)
                 self.assertFalse(any(flag in json.dumps(params) for flag in SKIP_FLAGS))
                 turn = p.turn_params(T, c.UserInput(text="research"), spec=spec, mode=mode, model=None)
-                self.assertEqual(turn["approvalPolicy"], params["approvalPolicy"])
-        self.assertEqual(p.thread_params(c.SessionSpec(cwd="/w"), mode="bypass")["approvalPolicy"], "never")
+                self.assertEqual({k: turn[k] for k in turn_permissions}, turn_permissions)
 
     def test_a_threads_parameters_name_its_comms_token_never_hold_it(self) -> None:
         comms = c.McpServer(name="xo_comms", transport="http", url="http://127.0.0.1:5002/mcp/space-comms",
@@ -165,8 +178,10 @@ class CheckAndFeaturesTests(unittest.TestCase):
         for feature in ("orchestration", "permissions.mode", "tools.deny"):
             self.assertIn(report.weakest(feature).enforced_by, ("cli", "host"), feature)
         support.check(c.SessionSpec(cwd="/w", permissions=c.PermissionPolicy(mode="accept_edits")))
-        plain = support.check(c.SessionSpec(cwd="/w", permissions=c.PermissionPolicy(mode="auto")))
-        self.assertEqual(plain.weakest("permissions.mode").support, "emulated")
+        for mode in ("auto", "auto_reviewed", "bypass"):
+            plain = support.check(c.SessionSpec(cwd="/w", strict=True, permissions=c.PermissionPolicy(mode=mode)))
+            item = plain.weakest("permissions.mode")
+            self.assertEqual((item.support, item.enforced_by), ("native", "cli"))
 
     def test_check_refuses_what_codex_cant_run(self) -> None:
         refused = [
@@ -181,12 +196,10 @@ class CheckAndFeaturesTests(unittest.TestCase):
             with self.subTest(spec):
                 with self.assertRaises(c.SpecRefused):
                     support.check(spec)
-        with self.assertRaises(c.SpecRefused):
-            support.check(c.SessionSpec(cwd="/w", strict=True, permissions=c.PermissionPolicy(mode="auto")))
 
     def test_feature_list(self) -> None:
         listed = support.features("0.162.1", auth_env=("OPENAI_API_KEY",)).features
-        self.assertEqual(listed["permissions.auto"].support, "emulated")
+        self.assertEqual(listed["permissions.auto"].support, "native")
         self.assertIn("auto", listed["permissions.mode"].values)
         self.assertEqual(listed["send_while_running"].behaviour, "steered")
         self.assertIsNone(listed["interrupt"].behaviour)
@@ -637,7 +650,8 @@ class FakeCodex:
         return [e for e in self.events if isinstance(e, kind)]
 
     async def finish(self) -> None:
-        await asyncio.wait_for(self.session.close(), 20)
+        if hasattr(self, "session"):
+            await asyncio.wait_for(self.session.close(), 20)
         if self.reader is not None:
             await asyncio.wait_for(self.reader, 20)
         self.env.stop()
@@ -658,6 +672,33 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
     async def turn(self, text: str = "go") -> None:
         await self.cli.session.send(c.UserInput(text=text))
         await wait_for_event(self.cli.events, c.SessionIdle, after=c.TurnFinished)
+
+    async def test_codex_mode_mismatch_refuses(self) -> None:
+        self.cli = FakeCodex(cx.started(T, reply={"approvalPolicy": "never"}))
+        with self.assertRaises(c.RuntimeFailure) as caught:
+            await self.cli.open(permissions=c.PermissionPolicy(mode="auto"))
+        self.assertEqual(caught.exception.code, "spec_refused")
+        self.assertIn("never", caught.exception.message)
+        self.assertIn("on-request", caught.exception.message)
+
+    async def test_codex_sends_exact_start_and_resume_params_for_each_mode(self) -> None:
+        for method in ("thread/start", "thread/resume"):
+            for mode, (policy, sandbox, _, reviewer) in PERMISSIONS_BY_MODE.items():
+                with self.subTest(method=method, mode=mode):
+                    resumed = method == "thread/resume"
+                    cli = FakeCodex(cx.started(T, method=method))
+                    try:
+                        await cli.open(permissions=c.PermissionPolicy(mode=mode), resume=T if resumed else None)
+                        expected = {"cwd": str(cli.work), "approvalPolicy": policy, "sandbox": sandbox,
+                                    "approvalsReviewer": reviewer, "config": {"model_reasoning_summary": "detailed",
+                                                                            "model_auto_compact_token_limit": 250_000}}
+                        if mode in ("auto", "accept_edits"):
+                            expected["developerInstructions"] = p.EDIT_NOTE
+                        expected.update({"threadId": T, "excludeTurns": True} if resumed else {"ephemeral": False})
+                        request = cli.stdin()[2]
+                        self.assertEqual((request["method"], request["params"]), (method, expected))
+                    finally:
+                        await cli.finish()
 
     async def test_the_process_and_its_handshake(self) -> None:
         self.cli = FakeCodex([*cx.started(T)])
@@ -698,6 +739,20 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(r.kind, r.command) for r in self.cli.host.permission_requests], [("command", "git push")])
         self.assertEqual(self.cli.mismatches(), [])
         self.assertNotIn("acceptWithExecpolicyAmendment", json.dumps(self.cli.stdin()))
+
+    async def test_auto_own_file_approval_reaches_the_host(self) -> None:
+        self.cli = FakeCodex([])
+        target = str(self.cli.work / "hello.txt")
+        changes = [cx.add(target, "hello")]
+        steps = [*cx.started(T), *cx.turn_start(T, "tu"), cx.change_started(T, "tu", "fc", changes),
+                 cx.change_approval(0, T, "tu", "fc"), cx.approval_answer(0, "accept"),
+                 cx.change_completed(T, "tu", "fc", changes), *cx.turn_end(T, "tu")]
+        self.cli.fake = install("codex", self.cli.root / "bin", scenario(steps))
+        await self.cli.open(permissions=c.PermissionPolicy(mode="auto"))
+        await self.turn()
+        self.assertEqual([(r.kind, r.paths) for r in self.cli.host.permission_requests], [("create_file", (target,))])
+        self.assertEqual(len(self.cli.of(c.PermissionRequested)), 1)
+        self.assertEqual(self.cli.mismatches(), [])
 
     async def test_an_edit_outside_the_folder_and_any_coordinator_change_go_to_the_host(self) -> None:
         for spec, path in (({"permissions": c.PermissionPolicy(mode="accept_edits")}, "/etc/x"),
@@ -774,6 +829,25 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         await self.cli.open()
         await self.turn()
         self.assertEqual(self.cli.host.permission_requests, [])
+        self.assertEqual(self.cli.mismatches(), [])
+
+    async def test_auto_skill_read_approval_reaches_the_host(self) -> None:
+        self.cli = FakeCodex([])
+        skill = self.cli.home / ".codex" / "skills" / "xo-projects" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("# skill")
+        command = f"cat {skill}"
+        ask = cx.command_approval(0, T, "tu", "e1", command)
+        ask["emit"]["params"]["commandActions"] = [{"type": "read", "command": command,
+                                                    "name": skill.name, "path": str(skill)}]
+        steps = [*cx.started(T), *cx.turn_start(T, "tu"), cx.command_started(T, "tu", "e1", command), ask,
+                 cx.approval_answer(0, "accept"), cx.command_completed(T, "tu", "e1", command, "# skill"),
+                 *cx.turn_end(T, "tu")]
+        self.cli.fake = install("codex", self.cli.root / "bin", scenario(steps))
+        await self.cli.open(permissions=c.PermissionPolicy(mode="auto"))
+        await self.turn()
+        self.assertEqual([r.command for r in self.cli.host.permission_requests], [command])
+        self.assertEqual(len(self.cli.of(c.PermissionRequested)), 1)
         self.assertEqual(self.cli.mismatches(), [])
 
     async def test_a_held_approval_waits_then_session_scope_is_kept_here(self) -> None:
@@ -979,11 +1053,9 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                                                approvalPolicy="untrusted")]
         self.cli = FakeCodex(steps)
         await self.cli.open(permissions=c.PermissionPolicy(mode="ask"))
-        report = await self.cli.session.update(model="gpt-6-luna", effort="low", permission_mode="accept_edits")
+        report = await self.cli.session.update(model="gpt-6-luna", effort="low")
         self.assertEqual({i.feature: i.support for i in report.items},
-                         {"update.model": "native", "update.effort": "native", "update.permission_mode": "native"})
-        refused = await self.cli.session.update(permission_mode="bypass")
-        self.assertEqual(refused.items[0].support, "refused")
+                         {"update.model": "native", "update.effort": "native"})
         await self.turn()
         self.assertEqual(self.cli.mismatches(), [])
 
@@ -1081,8 +1153,8 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
     async def test_session_started_is_always_the_first_event(self) -> None:
         failed = cx.notify("mcpServer/startupStatus/updated", {"threadId": T, "name": "x", "status": "failed",
                                                                 "error": "connection refused"})
-        steps = [*cx.handshake(), expect({"method": "thread/start"}, id="id"), failed,
-                 {"emit": {"id": "$id", "result": {"thread": cx.thread(T), "model": cx.MODEL}}}]
+        start, reply, _ = cx.thread_start(T)
+        steps = [*cx.handshake(), start, failed, reply]
         self.cli = FakeCodex(steps)
         await self.cli.open()
         await self.cli.session.close()

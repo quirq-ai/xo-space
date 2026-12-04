@@ -1,47 +1,32 @@
-"""Usage for the Space (``/api/usage/*``) and each runtime by name; the legacy alias binds these handlers.
+"""Usage for the Space (``/api/usage/*``) and each runtime by name.
 
-``/api/usage`` (the dashboard) answers every runtime's usage on this machine
-merged (``services.cowork_agent.engine.usage_loader.AllRuntimesUsage``; session
-rows gain a ``runtime`` label). The other views answer the Space's agent.
+Every view answers every runtime's usage on this machine as one, from the usage
+service (``services.telemetry``); session rows of the dashboard gain a ``runtime``
+label. ``/api/chat/runtimes/{name}/usage/*`` answers that runtime's alone.
 """
 
-from types import ModuleType
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from routers.runtime_scope import PREFIX, installed_runtime, unsupported
-from services.cowork_agent.adapters.loader import try_load_capability
-from services.cowork_agent.engine.usage_loader import all_runtimes_usage, load_usage_module
+from services import telemetry
 
 _routes = APIRouter()
 
 
-def _usage(request: Request) -> ModuleType:
-    """The usage module of the runtime the path names, else of the Space's agent."""
+def _usage(request: Request) -> Any:
+    """The usage of the runtime the path names, else of every runtime."""
     name = request.path_params.get("name")
     if name:
-        mod = try_load_capability("usage", agent=name)
-        if mod is None:
+        try:
+            return telemetry.runtime_views(name, session_id=request.path_params.get("session_id"))
+        except LookupError:
             raise unsupported(name, "usage")
-        return mod
-    try:
-        return load_usage_module()
-    except ModuleNotFoundError as e:
-        raise HTTPException(
-            status_code=501,
-            detail=f"no usage module for active agent (tried services.cowork_agent.adapters.<AGENT_NAME>.usage): {e}",
-        )
-
-
-def _dashboard_usage(request: Request) -> Any:
-    """The usage module of the runtime the path names, else every runtime's usage merged."""
-    if request.path_params.get("name"):
-        return _usage(request)
-    try:
-        return all_runtimes_usage()
-    except ModuleNotFoundError as e:
-        raise HTTPException(status_code=501, detail=f"no usage module for any runtime: {e}")
+    usage = telemetry.usage()
+    if not usage.served and not usage.own:
+        raise HTTPException(status_code=501, detail="no usage module for any runtime")
+    return usage
 
 
 def _window_from_query(days: Optional[int], start: Optional[str],
@@ -67,7 +52,7 @@ def _window_from_query(days: Optional[int], start: Optional[str],
 def usage_dashboard(
     days: int = Query(30, description="Number of days to include (default 30)"),
     tz: Optional[str] = Query(None, description="Day-bucket timezone: 'local' (default, host TZ) or 'utc'."),
-    usage: Any = Depends(_dashboard_usage),
+    usage: telemetry.Usage = Depends(_usage),
 ):
     """Aggregated UsageStats for every runtime (or the named one). The shape
     the frontend Settings → Usage tab consumes."""
@@ -82,7 +67,7 @@ def usage_analytics(
     start: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
     end: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
     tz: str = Query("local", description="Day-bucket timezone: 'local' or 'utc'"),
-    usage: ModuleType = Depends(_usage),
+    usage: telemetry.Usage = Depends(_usage),
 ):
     """Time-series dashboard payload: stat cards + per-day cost/tokens +
     per-day messages + per-day performance + per-tool counts + per-model totals."""
@@ -95,7 +80,7 @@ def usage_summary(
     start: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
     end: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
     tz: str = Query("local", description="Day-bucket timezone: 'local' or 'utc'"),
-    usage: ModuleType = Depends(_usage),
+    usage: telemetry.Usage = Depends(_usage),
 ):
     """Aggregated SessionCostSummary across all sessions in the window, plus
     per-session sub-summaries in ``sessions[]``."""
@@ -106,14 +91,14 @@ def usage_summary(
 def usage_summary_card(
     days: int = Query(5, description="Number of days to include (default 5)"),
     tz: str = Query("local", description="Day-bucket timezone: 'local' or 'utc'"),
-    usage: ModuleType = Depends(_usage),
+    usage: telemetry.Usage = Depends(_usage),
 ):
     """Lightweight headline card: totals + per-day cost/tokens/assistant-msgs."""
     return usage.summary_card(window={"days": days, "tz": tz})
 
 
 @_routes.get("/usage/sessions")
-def usage_sessions(usage: ModuleType = Depends(_usage)):
+def usage_sessions(usage: telemetry.Usage = Depends(_usage)):
     """List every discovered session with basic metadata.
     ``messageCount`` is assistant-only (preserved legacy contract)."""
     return usage.list_sessions()
@@ -125,7 +110,7 @@ def usage_session(
     start: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
     end: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
     tz: str = Query("local", description="Day-bucket timezone: 'local' or 'utc'"),
-    usage: ModuleType = Depends(_usage),
+    usage: telemetry.Usage = Depends(_usage),
 ):
     """Detailed SessionCostSummary for one session, optionally windowed."""
     window = None

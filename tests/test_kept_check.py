@@ -1,6 +1,6 @@
 """``kept_check``: a CLI check kept until what it reads changes (the rule
 claude_code's ``describe()`` keeps), shared by every adapter whose checks start
-a CLI; and the ACP runtimes (Cursor, Grok Build) reading their version, login
+a CLI; and Grok Build reading its version, login
 and models through it. No real CLI is run."""
 
 from __future__ import annotations
@@ -199,16 +199,14 @@ class KeptProbeTest(unittest.IsolatedAsyncioTestCase):
 
 
 class AcpRuntimeTest(unittest.IsolatedAsyncioTestCase):
-    """Cursor and Grok Build start their CLI once for each thing they are
-    asked, until the binary or the login changes."""
+    """Grok Build starts its CLI once for each thing it is asked, until the
+    binary or the login changes."""
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
-        patcher = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "config"),
-                                               "CURSOR_CONFIG_DIR": str(self.home / ".cursor"),
-                                               "GROK_HOME": str(self.home / ".grok")})
+        patcher = mock.patch.dict(os.environ, {"GROK_HOME": str(self.home / ".grok")})
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -234,22 +232,6 @@ class AcpRuntimeTest(unittest.IsolatedAsyncioTestCase):
         lifecycle.forget_login()
         self.addCleanup(lifecycle.forget_login)
         return runtime, runs, binary
-
-    async def test_cursor_describes_and_lists_its_models_once_until_its_login_changes(self) -> None:
-        runtime, runs, _ = self.runtime("cursor", {"--version": "2026.11.22\n", "status": '{"isAuthenticated": true}',
-                                                   "--list-models": "auto - Auto\ngpt-5 - GPT-5\n"})
-        for _ in range(3):
-            info = await runtime.describe()
-            models = await runtime.models()
-        self.assertEqual((info.cli_version, info.logged_in, [m.id for m in models]),
-                         ("2026.11.22", True, ["auto", "gpt-5"]))
-        self.assertEqual(sorted(runs), [("--list-models",), ("--version",), ("status", "--format", "json")])
-        auth = self.home / "config" / "cursor" / "auth.json"
-        auth.parent.mkdir(parents=True)
-        auth.write_text("{}")                       # a sign-in: the login and the models are asked again
-        await runtime.describe()
-        await runtime.models()
-        self.assertEqual(len(runs), 5)
 
     async def test_grok_asks_its_version_again_after_an_update(self) -> None:
         runtime, runs, binary = self.runtime("grok_build", {"--version": "grok 1.0.92\n",

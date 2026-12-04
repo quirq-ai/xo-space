@@ -107,7 +107,7 @@ class SummaryTests(CommsTestCase):
         pid = await engine._current_pool("claude_code")
         account = (pool_agent(pid), pool_account(pid))
         resets = iso(int(self.kit.clock.time() // 60) * 60 + 3600)
-        for state, used, status in (("warn", 0.85, "ok"), ("paid", 0.97, "ok"), ("closed", 1.0, "limited")):
+        for state, used, status in (("warn", 0.85, "ok"), ("paid", 1.0, "ok"), ("closed", 1.0, "limited")):
             with self.subTest(state=state):
                 self.asked.clear()
                 engine.advisory.record_usage(*account, c.RateLimit(

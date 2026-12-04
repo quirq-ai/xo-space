@@ -86,8 +86,7 @@ _login = KeptLogin[CommandResult](
     binary=lambda: find_binary(), env=lambda: base_env(names=EXTRA_ENV + AUTH_ENV), variables=EXTRA_ENV + AUTH_ENV,
     files=lambda env: login_files(env), lapsed=lambda env: _lapsed(env), probe=lambda: _probe(keys=True),
     authenticated=lambda result: authenticated(result), decided=lambda result: decided(result))
-login_stamp, login_result, logged_in, forget_login = _login.stamp, _login.result, _login.logged_in, _login.forget
-login_decided = _login.decided
+login_result, logged_in, forget_login = _login.result, _login.logged_in, _login.forget
 
 
 def own_login() -> bool:

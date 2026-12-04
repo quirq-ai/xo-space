@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, AsyncIterator, ClassVar, Literal, Mapping, Protocol, Sequence
 
-CONTRACT_VERSION = "1.2"
+CONTRACT_VERSION = "1.3"
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 
@@ -52,7 +52,8 @@ Effort = Literal["low", "medium", "high", "xhigh", "max"]
 #: hatch.
 ToolRef = str
 
-PermissionMode = Literal["ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass"]
+PermissionMode = Literal["ask", "accept_edits", "plan", "deny_unasked", "auto", "auto_reviewed", "bypass"]
+REVIEWED_BY_HOST = frozenset({"ask", "accept_edits", "plan", "deny_unasked", "auto_reviewed"})
 SandboxLevel = Literal["none", "read_only", "workspace_write", "full_access"]
 
 ToolKind = Literal["create_file", "edit_file", "delete_file", "read", "search", "list", "command",
@@ -90,9 +91,9 @@ class ToolPolicy:
 
 @dataclass(frozen=True, kw_only=True)
 class PermissionPolicy:
-    """``auto``: the CLI's own safety check decides each action and nothing
-    reaches the person (§0.80). ``bypass``: nothing is checked; the engine
-    refuses it unless the preset that built the spec declares it."""
+    """``auto``: the CLI's own Auto decides; only the CLI's own requests reach the host.
+    ``auto_reviewed``: the CLI's own Auto, then XO's policy on what reaches the host.
+    ``bypass``: the CLI's own skip."""
 
     mode: PermissionMode = "ask"
     sandbox: SandboxLevel | None = None   # None = the CLI's default
@@ -818,8 +819,7 @@ class Session(Protocol):
     def events(self) -> AsyncIterator[Event]: ...     # one consumer; never raises; ends after SessionClosed
     async def send(self, msg: UserInput) -> str: ...  # turn id; queued or steered while a turn runs
     async def interrupt(self, grace_s: float = 10) -> None: ...
-    async def update(self, *, model: str | None = None, effort: Effort | None = None,
-                     permission_mode: PermissionMode | None = None) -> SupportReport: ...
+    async def update(self, *, model: str | None = None, effort: Effort | None = None) -> SupportReport: ...
     async def stop_run(self, run_id: str) -> None: ...
     async def send_to_run(self, run_id: str, msg: UserInput) -> None: ...   # no route uses it this release (§0.82)
     async def close(self, grace_s: float = 5) -> None: ...   # kills the process tree; idempotent

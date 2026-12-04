@@ -860,7 +860,7 @@ class ReReviewTests(Case):
         kit.pace()
         await engine.deliver(second, message(2))
         await kit.recorder.seen("turn.started", session_id=second)
-        # Nothing of A's limit holds it: a new account waits for its first model-free read at most.
+        # A new account doesn't wait on A's limit.
         self.assertLessEqual({e.data["reason"] for e in session_events(kit, second) if e.data["status"] == "queued"},
                              {"pool paid: held: XO can't tell whether going on would be paid"})
         self.assertNotEqual((await engine.get_session(second))["pool"], (await engine.get_session(first))["pool"])

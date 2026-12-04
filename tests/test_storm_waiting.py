@@ -7,6 +7,7 @@ an older build stored is no wait."""
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 from services.advisory import Paid
 from services.cowork_agent.storm import engine as storm_engine
@@ -65,9 +66,9 @@ class WaitValueTests(unittest.TestCase):
 
     def test_the_paid_gate_still_holds_as_before(self) -> None:
         """``Pool.wait`` replaced ``Pool.why``; the gate itself is unchanged."""
-        seen = admission.Seen(RESET, 0.96, None, "test", None)
+        seen = admission.Seen(RESET, 1.0, None, "test", None)
         pool = admission.standing("p", {"weekly": seen}, Paid(),
-                                  mode="never", answers={}, readable=False, now_s=0.0)
+                                  mode="never", answers={}, now_s=0.0)
         self.assertEqual((pool.state, pool.wait().kind, pool.wait().until), ("paid", "paid", RESET))
 
 
@@ -187,6 +188,20 @@ class ThreadWaitTests(CommsTestCase):
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
         self.kit.limit_reached = True  # every pool is at its limit: no session starts
+        # The admission passes in flight: a test that rewrites the held session's
+        # status must start once none runs or is due, or a late pass re-queues it.
+        self.passes = 0
+        real = storm_engine.Engine._admission_pass
+
+        async def counted(engine) -> None:
+            self.passes += 1
+            try:
+                await real(engine)
+            finally:
+                self.passes -= 1
+        patcher = mock.patch.object(storm_engine.Engine, "_admission_pass", counted)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         await self.boot()
         self.chat = await self.project("held")
         pc = await self.token(await self.coordinator(self.chat))
@@ -196,6 +211,7 @@ class ThreadWaitTests(CommsTestCase):
         self.sid = made["session_id"]
         self.engine = self.kit.engine
         await self.kit.until(lambda: self.sid in self.engine._queued)
+        await self.kit.until(lambda: not self.passes and not self.engine._wakeup.is_set())
 
     async def status(self) -> dict:
         return await self.engine.store.read(lambda conn: thread_status.read(

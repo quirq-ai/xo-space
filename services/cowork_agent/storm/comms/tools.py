@@ -119,9 +119,12 @@ TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
                            "touches several. With only a note, it answers that project coordinator's question. "
                            "ask_id is the hop id of a project's ask you are serving: to the asking project it "
                            "answers the ask; to another project it hands the ask's work on, with the owner's "
-                           "messages the ask carried in context_message_ids, and XO tells the asking project.",
+                           "messages the ask carried in context_message_ids, and XO tells the asking project. "
+                           "ack is one line posted in your chat for the owner: where their message went and what "
+                           "you asked for. Handing on the owner's own message, always set it; XO then tells you how "
+                           "the work ends (a result, a failure, a quiet or stopped thread) as a request-status.",
                            _schema({"project": _t(), "note": _t(), "context_message_ids": _IDS,
-                                    "ask_id": _t(ID_MAX)}, ("project",))),
+                                    "ask_id": _t(ID_MAX), "ack": _t(LINE_MAX)}, ("project",))),
     "no_such_project": ("terminal", "Tell the owner, in one short line, that the project their question names doesn't "
                         "exist. For new work that needs a project, use propose_project.",
                         _schema({"text": _t()}, ("text",))),
@@ -267,7 +270,7 @@ TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
     "list_thread_sessions": ("read", "This project's threads: id, title, state, latest card headline, last activity.",
                              _schema({})),
     "fetch_thread": ("read", "A thread's state, checklist, latest card and recent messages. A thread may omit "
-                     "thread_id for its own.", _schema({"thread_id": _t(), "limit": _LIMIT})),
+                     "thread_id for its own; the workspace coordinator, a thread serving one of its requests.", _schema({"thread_id": _t(), "limit": _LIMIT})),
     "fetch_timeline": ("read", "Recent messages in this chat, oldest first.", _schema({"limit": _LIMIT})),
     "fetch_messages": ("read", "Exact messages by id, or a page of this chat's timeline or of a thread, with before "
                        "or after a message id.",
@@ -365,7 +368,7 @@ _COORDINATOR = ("post_message", "react", "no_reply_needed", "fetch_timeline", "f
 #: Each role's tools (ch 12 §3; w5-w7-design W5).
 ROLE_TOOLS: Mapping[str, tuple[str, ...]] = {
     "workspace-coordinator": (*_COORDINATOR, "forward_to_project", "no_such_project", "propose_project",
-                              "list_projects", "fetch_project_card"),
+                              "list_projects", "fetch_project_card", "fetch_thread"),
     "project-coordinator": (*_COORDINATOR, "set_goal", "create_task", "message_thread", "stop_thread",
                             "continue_thread", "change_thread_setup", "list_thread_sessions", "fetch_thread",
                             "set_thread_resolved", "rename_thread", "set_thread_label", "add_todo", "update_todo",

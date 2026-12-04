@@ -7,7 +7,11 @@ import argparse
 import hashlib
 import re
 import sys
+import zlib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from services.storage.kept_logs import open_lines  # noqa: E402
 
 #: An entry's header lines: ``\\n=== <ts>[ <label>] ===``, ``$ <command>``,
 #: ``cwd: <folder>``, ``[<status>; <seconds>s]``.
@@ -78,7 +82,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-o", "--output", type=Path)
     parser.add_argument("--check", action="store_true", help="resolve every reference; write nothing")
     args = parser.parse_args(argv)
-    data = args.log.read_bytes()
+    with open_lines(args.log) as lines:     # offsets count the unpacked bytes
+        data = b"".join(lines)
     notes: list[str] = []
     expanded, problems = expand(data, notes)
     for line in (*problems, *notes):
@@ -95,4 +100,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, EOFError, zlib.error) as exc:
+        sys.exit(f"can't read the log: {exc}")

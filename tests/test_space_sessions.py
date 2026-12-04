@@ -2,18 +2,17 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
+import shutil
+import subprocess
 import tempfile
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from routers import space
-from scripts import list_runtime_mounts
 from services.cowork_agent.adapters.claude_code import session_prompts
-from services.cowork_agent.adapters.loader import list_capability_providers
-from services.cowork_agent.visualizer.argus_index import build_argus_stats
 from services.cowork_agent.visualizer import session_telemetry
 
 
@@ -21,6 +20,28 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SpaceSessionsUiTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node is required for the date helper")
+    def test_ranges_include_exactly_n_utc_dates(self) -> None:
+        source = (ROOT / "space_ui/js/views/sessions.js").read_text()
+        declarations = "\n".join(line for line in source.splitlines()
+                                 if line.startswith(("const WDAYS=", "const cutoff=")))
+        script = declarations + """
+let win;
+WDAYS['90d']=90;
+const rows=[];
+for(const now of ['2026-03-01','2026-12-03','2027-01-01']){
+  Date.now=()=>Date.parse(now+'T00:00:00Z');
+  for(win of ['today','7d','30d','90d','all'])rows.push([now,win,cutoff()]);
+}
+console.log(JSON.stringify(rows));
+"""
+        result = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+        days = {"today": 1, "7d": 7, "30d": 30, "90d": 90}
+        for today, window, first in json.loads(result.stdout):
+            with self.subTest(today=today, window=window):
+                expected = (date.fromisoformat(today) - timedelta(days=days[window] - 1)).isoformat() if window in days else ""
+                self.assertEqual(first, expected)
+
     def test_ui_exposes_current_session_features(self) -> None:
         view = (
             ROOT / "space_ui" / "js" / "views" / "sessions.js"
@@ -42,124 +63,16 @@ class SpaceSessionsUiTests(unittest.TestCase):
         self.assertIn("sessions.js?v=", app)
         self.assertRegex(index, r"sessions\.css\?v=\d{8}-[a-z0-9]+")
 
-    def test_telemetry_only_providers_are_discovered(self) -> None:
-        providers = list_capability_providers("session_telemetry")
-        self.assertIn("claude_code", providers)
-        self.assertIn("codex", providers)
-        self.assertIn("cursor", providers)
-
-    def test_docker_mount_discovery_marks_telemetry_homes_optional(self) -> None:
-        root = Path("/runtime-home")
-        provider = SimpleNamespace(
-            runtime_mounts=lambda: [root / ".native-sessions"]
-        )
-        with mock.patch.object(
-            list_runtime_mounts.Path,
-            "home",
-            return_value=root,
-        ), mock.patch.object(
-            list_runtime_mounts,
-            "all_agents",
-            return_value=[],
-        ), mock.patch.object(
-            list_runtime_mounts,
-            "list_capability_providers",
-            return_value=["telemetry"],
-        ), mock.patch.object(
-            list_runtime_mounts,
-            "try_load_capability",
-            return_value=provider,
-        ):
-            mounts = list_runtime_mounts.runtime_mounts()
-
-        self.assertEqual(
-            mounts,
-            [(".native-sessions", "/runtime-home/.native-sessions", False)],
-        )
-
-
-class ArgusSessionsTests(unittest.TestCase):
-    def test_preserves_agent_dimension_and_filters_one_source(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "argus.db"
-            connection = sqlite3.connect(path)
-            connection.executescript(
-                """
-                create table app_meta (key text primary key, value text);
-                insert into app_meta values ('schema_version', '6');
-                create table sessions (
-                    id text primary key, agent text not null, project_path text,
-                    started_at text, ended_at text, duration_sec integer,
-                    total_fresh_input_tokens integer,
-                    total_output_tokens integer,
-                    total_cache_read_tokens integer,
-                    total_cache_write_tokens integer,
-                    total_cost_usd real, primary_model text, turn_count integer,
-                    agent_version text, pricing_table_version text
-                );
-                create table turns (
-                    id text primary key, session_id text, timestamp text, model text,
-                    fresh_input_tokens integer, output_tokens integer,
-                    cache_read_tokens integer, cache_write_tokens integer,
-                    cost_usd real
-                );
-                create table tool_calls (
-                    id text primary key, session_id text, timestamp text,
-                    tool_name text, is_error integer
-                );
-                """
-            )
-            rows = [
-                (
-                    "claude-parent", "claude_code", "/work/alpha",
-                    "2026-07-18T00:00:00Z", "2026-07-18T00:10:00Z",
-                    600, 10, 5, 20, 0, 0.5, "claude-test", 1, "2.0", "v1",
-                ),
-                (
-                    "codex-parent", "codex", "/work/beta",
-                    "2026-07-18T01:00:00Z", "2026-07-18T01:10:00Z",
-                    600, 100, 50, 200, 0, 0, "gpt-test", 1, "1.0", None,
-                ),
-            ]
-            connection.executemany(
-                "insert into sessions values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                rows,
-            )
-            connection.executemany(
-                "insert into turns values (?,?,?,?,?,?,?,?,?)",
-                [
-                    (
-                        "ct", "claude-parent", "2026-07-18T00:01:00Z",
-                        "claude-test", 10, 5, 20, 0, 0.5,
-                    ),
-                    (
-                        "xt", "codex-parent", "2026-07-18T01:01:00Z",
-                        "gpt-test", 100, 50, 200, 0, 0,
-                    ),
-                ],
-            )
-            connection.commit()
-            connection.close()
-
-            combined = build_argus_stats(path)
-            self.assertEqual(
-                combined["totals"]["sessions_by_agent"],
-                {"claude_code": 1, "codex": 1},
-            )
-            self.assertEqual(
-                {row["agent"] for row in combined["daily_models"]},
-                {"claude_code", "codex"},
-            )
-
-            filtered = build_argus_stats(path, agent="claude_code")
-            self.assertEqual(
-                [row["key"] for row in filtered["sessions"]],
-                ["claude_code:claude-parent"],
-            )
-            self.assertEqual(filtered["project_keys"], ["/work/alpha"])
-
+    def test_the_usage_service_serves_every_runtime_with_sessions(self) -> None:
+        from services import telemetry
+        served = {r.name for r in telemetry.runtimes() if r.served}
+        self.assertTrue({"claude_code", "codex", "grok_build", "antigravity"} <= served)
 
 class CombinedSessionsTests(unittest.TestCase):
+    @staticmethod
+    def _runtime(name: str):
+        return SimpleNamespace(name=name, label=name.title(), cost="estimated", config={})
+
     @staticmethod
     def _good_payload() -> dict:
         return {
@@ -186,33 +99,9 @@ class CombinedSessionsTests(unittest.TestCase):
         }
 
     def test_one_bad_provider_does_not_hide_healthy_data(self) -> None:
-        good = SimpleNamespace(
-            SOURCE_ID="good",
-            SOURCE_LABEL="Good",
-            COST_STATUS="estimated",
-            collect_session_telemetry=self._good_payload,
-        )
-        bad = SimpleNamespace(
-            SOURCE_ID="bad",
-            SOURCE_LABEL="Bad",
-            COST_STATUS="unavailable",
-            collect_session_telemetry=mock.Mock(
-                side_effect=RuntimeError("not ready")
-            ),
-        )
-
-        def load(_capability: str, *, agent: str):
-            return {"bad": bad, "good": good}[agent]
-
-        with mock.patch.object(
-            session_telemetry,
-            "list_capability_providers",
-            return_value=["bad", "good"],
-        ), mock.patch.object(
-            session_telemetry,
-            "try_load_capability",
-            side_effect=load,
-        ):
+        rows = [(self._runtime("bad"), None, "not ready"),
+                (self._runtime("good"), self._good_payload(), None)]
+        with mock.patch.object(session_telemetry.telemetry, "sessions", return_value=rows):
             data = session_telemetry.build_session_telemetry()
 
         self.assertEqual(data["totals"]["sessions"], 1)
@@ -225,40 +114,14 @@ class CombinedSessionsTests(unittest.TestCase):
     def test_unavailable_provider_is_logged_once_until_it_changes(self) -> None:
         # The watcher rebuilds this view every tick; a runtime that is simply
         # not installed must not repeat the same warning on every rebuild.
-        good = SimpleNamespace(
-            SOURCE_ID="good",
-            SOURCE_LABEL="Good",
-            COST_STATUS="estimated",
-            collect_session_telemetry=self._good_payload,
-        )
-        flaky = SimpleNamespace(
-            SOURCE_ID="flaky",
-            SOURCE_LABEL="Flaky",
-            COST_STATUS="unavailable",
-            collect_session_telemetry=mock.Mock(
-                side_effect=[
-                    RuntimeError("state DB not found"),
-                    RuntimeError("state DB not found"),
-                    RuntimeError("permission denied"),
-                    self._good_payload(),
-                ]
-            ),
-        )
-
-        def load(_capability: str, *, agent: str):
-            return {"flaky": flaky, "good": good}[agent]
-
+        good = (self._runtime("good"), self._good_payload(), None)
+        flaky = self._runtime("flaky")
+        answers = [[(flaky, None, "state DB not found"), good], [(flaky, None, "state DB not found"), good],
+                   [(flaky, None, "permission denied"), good], [(flaky, self._good_payload(), None), good]]
         session_telemetry._unavailable_reasons.clear()
         self.addCleanup(session_telemetry._unavailable_reasons.clear)
-        with mock.patch.object(
-            session_telemetry,
-            "list_capability_providers",
-            return_value=["flaky", "good"],
-        ), mock.patch.object(
-            session_telemetry,
-            "try_load_capability",
-            side_effect=load,
-        ), mock.patch("builtins.print") as fake_print:
+        with mock.patch.object(session_telemetry.telemetry, "sessions", side_effect=answers), \
+                mock.patch("builtins.print") as fake_print:
             for _ in range(4):
                 session_telemetry.build_session_telemetry()
 

@@ -46,7 +46,7 @@ class SyncCommandLifecycleTests(unittest.TestCase):
 
 
 class _Interrupted(BaseException):
-    """What a script's own signal handler raises (the Launchpad deploy's Stop)."""
+    """What a script's own signal handler raises (a SIGTERM-driven Stop)."""
 
 
 @unittest.skipUnless(os.name == 'posix', 'process groups require POSIX')

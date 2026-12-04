@@ -230,6 +230,17 @@ class UsageRuleTests(unittest.TestCase):
 
 
 class SnapshotTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_usage_reads_existing_state_without_refresh(self) -> None:
+        from unittest.mock import patch
+        from services import telemetry
+
+        found = advisory(Clock())
+        with patch("services.advisory.current", return_value=found), patch.object(
+                telemetry, "service", side_effect=AssertionError("historical refresh")):
+            live = telemetry.live()
+            found.record_usage(*ACCOUNT, event())
+            self.assertIs(live.account(*ACCOUNT), found.snapshot().account(*ACCOUNT))
+
     async def test_versions_rise_only_when_a_fact_changes(self) -> None:
         clock = Clock()
         found = advisory(clock)

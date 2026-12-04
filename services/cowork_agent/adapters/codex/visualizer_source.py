@@ -2,9 +2,7 @@
 rollout files ``~/.codex/sessions/YYYY/MM/DD/rollout-<ISO>-<uuid>.jsonl``
 and emits normalised activity events.
 
-Loaded by ``services.cowork_agent.visualizer.source_loader.load_source_module``
-when ``AGENT_NAME=codex``. The class name ``Source`` is the loader contract;
-``name`` must equal the adapter directory name.
+The watcher discovers this Source through the visualizer_source capability.
 
 Unlike claude_code (one Anthropic jsonl shape) codex stores every line as
 ``{"timestamp": ISO8601, "type": <TOP>, "payload": {...}}``; this module carries
@@ -70,8 +68,7 @@ def _uuid_from_rollout(path: Path) -> Optional[str]:
 class Source:
     """Visualizer source for the codex backend.
 
-    The class name ``Source`` is the loader contract — see
-    ``services/cowork_agent/visualizer/source_loader.py``.
+    The watcher discovers this Source through the visualizer_source capability.
     """
 
     name = _BACKEND

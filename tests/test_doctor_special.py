@@ -43,8 +43,8 @@ class SpecialEntryTests(DoctorSandbox):
         self.assertEqual(finding["problem_key"], "file:inbox/inbox.json:link")
 
     def test_a_dangling_link_to_a_rebuilt_file_is_a_warning(self) -> None:
-        self.replace_with_link("cache/stats.json", "/nonexistent/stats.json")
-        [finding] = self.at("cache/stats.json")
+        self.replace_with_link("cache/heartbeat.json", "/nonexistent/heartbeat.json")
+        [finding] = self.at("cache/heartbeat.json")
         self.assertEqual((finding["id"], finding["level"]), ("shape.symlink", "WARN"))
 
     def test_a_link_to_a_good_file_warns_that_saves_replace_it(self) -> None:

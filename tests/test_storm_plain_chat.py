@@ -459,10 +459,11 @@ class SettingsTests(PlainChatCase):
         self.assertEqual((missing.status_code, missing.json()["detail"]["code"]), (400, "no_such_folder"))
         self.assertEqual(kit.rows("SELECT count(*) FROM sessions"), [(0,)])
 
-    async def test_a_storm_body_is_strict_and_bypass_is_refused(self) -> None:
+    async def test_a_storm_body_is_strict_and_accepts_bypass(self) -> None:
         kit = self.kit
-        kit.scenario([])
-        await kit.boot()
+        kit.scenario([*claude.initialize(mode="bypassPermissions"), claude.user_message(), claude.init(SID),
+                      *claude.text_turn(SID, "hi"), claude.idle(SID)])
+        engine = await kit.boot()
         for body in ({"text": "hi"}, {"text": "", "client_id": "c"},
                      {"text": "hi", "client_id": "c", "delivery": "later"}):
             with self.subTest(body=body):
@@ -477,8 +478,10 @@ class SettingsTests(PlainChatCase):
                 self.assertEqual((named.status_code, named.json()["detail"]["code"]), (400, "use_agent"), named.text)
                 self.assertIn(f'send agent: "{AGENT}" instead', named.json()["detail"]["message"])
         self.assertEqual(kit.rows("SELECT count(*) FROM sessions"), [(0,)])
-        bypass = await self.prompt("hi", "c4", permission_mode="bypass")
-        self.assertEqual((bypass.status_code, bypass.json()["detail"]["code"]), (400, "unsupported_permission_mode"))
+        bypass = await self.ok("hi", "c4", permission_mode="bypass")
+        sid = bypass["session_id"]
+        await kit.recorder.seen("turn.finished", session_id=sid)
+        self.assertEqual((await engine.get_session(sid))["permission_mode"], "bypass")
 
     async def test_only_a_real_model_id_is_honoured(self) -> None:
         kit = self.kit

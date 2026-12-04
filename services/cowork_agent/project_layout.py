@@ -213,7 +213,7 @@ def project_runtime_sessions_dir(name: str) -> Path:
 
 
 # ── The T19 runtime tier: resolution, sub-paths, and the read-through ─────────
-# ``stats.json``, ``timeline.jsonl``, ``sync.json`` and everything under
+# ``timeline.jsonl``, ``sync.json`` and everything under
 # ``sessions/`` moved out of ``<project>/.xo/`` and into
 # ``~/.quirq/projects/<key>/`` (syncplan §9, T19).
 

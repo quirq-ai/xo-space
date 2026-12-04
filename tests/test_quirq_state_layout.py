@@ -240,10 +240,8 @@ class ExampleSchemaTests(unittest.TestCase):
 
     def test_documents_match_their_schemas(self) -> None:
         pairs = {
-            f"projects/{EXAMPLE_PID}/stats.json": "stats.schema.json",
             f"projects/{EXAMPLE_PID}/sessions/sessions-augment.json": "sessions-augment.schema.json",
             f"projects/{EXAMPLE_PID}/github/issues.json": "github-issues.schema.json",
-            "cache/stats.json": "stats.schema.json",
             "cache/sessions/sessions-augment.json": "sessions-augment.schema.json",
             "cache/activity/workspace.json": "activity.schema.json",
             f"cache/activity/projects/{EXAMPLE_PROJECT}.json": "activity.schema.json",

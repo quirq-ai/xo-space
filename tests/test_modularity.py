@@ -43,20 +43,13 @@ from tests.required_tools import clean_env, require_tools
 REPO = Path(__file__).resolve().parent.parent
 ADAPTERS = "services/cowork_agent/adapters"
 CONFIGS = "config/agents"
-#: Agent names that are also ordinary words in this code, which a whole-word
-#: match can't tell from the agent: checked by hand instead, with the date.
-AMBIGUOUS = {
-    "cursor": "the DB-API's cursor and pagination cursors (2026-11-11: each of the 33 core files that say "
-              "cursor means one of those, none the agent)",
-}
-#: DEVELOPING.md §6's three frozen exceptions, as (file, word, why); the
+#: DEVELOPING.md §6's frozen exceptions, as (file, word, why); the
 #: OAuth keys are one exception naming two agents.
 ALLOWED = (
     ("services/cowork_agent/registry/agent_registry.py", "claude_code",
      "the safe-boot default: the server starts with no agent configured"),
     ("services/cowork_agent/providers_status_lib.py", "claude_code", "the /providers/status OAuth keys"),
     ("services/cowork_agent/providers_status_lib.py", "codex", "the /providers/status OAuth keys"),
-    ("routers/cowork_agent/legacy/openclaw_usage.py", "openclaw", "the legacy /openclaw/usage URL alias"),
 )
 #: Namings that predate this guard (2026-11-11), outside ``ALLOWED``: mostly
 #: each agent's connect and setup flow, whose URLs and answers are frozen
@@ -68,7 +61,6 @@ PREDATING: dict[tuple[str, str], int] = {
     ("server.py", "claude"): 18,
     ("server.py", "claude_code"): 4,
     ("server.py", "codex"): 9,
-    ("server.py", "openclaw"): 3,                           # mounting the §6 legacy alias
     # /providers/status: the Claude CLI's auth probe, beyond the OAuth keys §6 names.
     ("services/cowork_agent/providers_status_lib.py", "claude"): 16,
     # Reading Claude Code's native JSONL in core.
@@ -77,8 +69,6 @@ PREDATING: dict[tuple[str, str], int] = {
     # The legacy ~/claude-cowork folder (CLAUDE_COWORK_ROOT): the product's old name, not the agent.
     ("services/cowork_agent/registry/settings.py", "claude"): 3,
     ("routers/cowork_agent/chat.py", "claude"): 2,
-    # A model family: model.startswith("claude").
-    ("routers/cowork_agent/bff/_visualizer_presenter.py", "claude"): 1,
     # Plugin packaging: each CLI's plugin folder and instructions file.
     ("plugins/quirq/scripts/package_plugin.py", "claude"): 1,
     ("plugins/quirq/scripts/package_plugin.py", "codex"): 1,
@@ -163,7 +153,7 @@ def namings(source: str, pattern: re.Pattern, words: list[str]) -> list[tuple[in
 def scan(git: str) -> dict[tuple[str, str], list[tuple[int, str]]]:
     """Every naming in core: (file, word) -> [(line, where)]."""
     names, clis = agents()
-    pattern, words = word_pattern((names | clis) - set(AMBIGUOUS))
+    pattern, words = word_pattern(names | clis)
     out: dict[tuple[str, str], list[tuple[int, str]]] = {}
     for name in core_files(git, names):
         for line, word, where in namings((REPO / name).read_text(encoding="utf-8"), pattern, words):

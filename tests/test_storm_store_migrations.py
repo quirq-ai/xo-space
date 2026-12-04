@@ -351,7 +351,7 @@ class SchemaThreeTests(_Temp):
                     migrated.execute("UPDATE sessions SET retired_reason = 'tired' WHERE id = 'cse_thread000000'")
 
     async def test_a_store_at_3_passes_the_structure_check_and_reopens(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 11)
         migrated = self.older_store(2)
         for path in (self.db, migrated):
             with self.subTest(path.name):
@@ -479,6 +479,74 @@ class SchemaThreeTests(_Temp):
             await item("open", "paid:agent_a:acct-1:2026-11-12T18:00:00Z")      # answered once in its window
         await store.write(lambda tx: tx.execute("UPDATE review_items SET state = 'withdrawn' WHERE id = ?", (first,)))
         await item("open", "paid:agent_a:acct-1:2026-11-12T18:00:00Z")
+
+
+class SchemaTenTests(_Temp):
+    """Schema 10: the saved permission mode, one nullable column of ``intelligence``."""
+
+    async def test_migration_9_to_10_adds_permissions(self) -> None:
+        path = SchemaThreeTests.older_store(self, 9)
+        conn = sqlite3.connect(path)
+        conn.execute("INSERT INTO intelligence (scope, scope_id, model, set_by, set_at) "
+                     "VALUES ('chat', 'chat_1', 'haiku', 'person', 't')")
+        conn.commit()
+        conn.close()
+        before = row_counts(path)
+        await (await Store.open(path)).close()
+        after = row_counts(path)
+        self.assertEqual({t: after[t] for t in before}, before)
+        conn = sqlite3.connect(path)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+        self.assertIsNone(db._structure_difference(conn))
+        self.assertEqual(conn.execute("SELECT model, permissions FROM intelligence WHERE scope_id = 'chat_1'")
+                         .fetchall(), [("haiku", None)])
+        conn.execute("UPDATE intelligence SET permissions = 'auto_xo' WHERE scope_id = 'chat_1'")
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("UPDATE intelligence SET permissions = 'bypass' WHERE scope_id = 'chat_1'")
+
+
+class SchemaElevenTests(_Temp):
+    """Schema 11: the workspace coordinator's requests and the threads serving them,
+    two new tables after schema 10's column."""
+
+    NEW = ("workspace_requests", "workspace_request_threads")
+
+    async def test_stores_at_9_and_10_migrate_to_11_keeping_every_row(self) -> None:
+        for version in (9, 10):
+            with self.subTest(version=version):
+                path = SchemaThreeTests.older_store(self, version)
+                conn = sqlite3.connect(path)
+                conn.execute("INSERT INTO intelligence (scope, scope_id, model, set_by, set_at) "
+                             "VALUES ('chat', 'chat_1', 'haiku', 'person', 't')")
+                conn.commit()
+                conn.close()
+                before = row_counts(path)
+                self.assertFalse(set(self.NEW) & set(before))
+                await (await Store.open(path)).close()
+                after = row_counts(path)
+                self.assertEqual({t: after[t] for t in before}, before)
+                self.assertEqual({t: after[t] for t in self.NEW}, dict.fromkeys(self.NEW, 0))
+                conn = sqlite3.connect(path)
+                self.addCleanup(conn.close)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)
+                self.assertIsNone(db._structure_difference(conn))
+                self.assertEqual(conn.execute("SELECT model, permissions FROM intelligence "
+                                              "WHERE scope_id = 'chat_1'").fetchall(), [("haiku", None)])
+
+    async def test_a_request_takes_only_a_known_state_and_goes_with_its_chat(self) -> None:
+        path = SchemaThreeTests.older_store(self, 10)
+        await (await Store.open(path)).close()
+        conn = sqlite3.connect(path)
+        self.addCleanup(conn.close)
+        conn.execute("PRAGMA foreign_keys = ON")
+        row = "INSERT INTO workspace_requests VALUES (?, 'chat_w0000000000', 'chat_p0000000000', 'm', 'e', ?, NULL, 't', 't')"
+        conn.execute(row, ("hop_1", "open"))
+        conn.execute("INSERT INTO workspace_request_threads VALUES ('hop_1', 'chat_p0000000000', 'cmsg_1')")
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute(row, ("hop_2", "lost"))
+        conn.execute("DELETE FROM workspace_requests WHERE id = 'hop_1'")
+        self.assertEqual(conn.execute("SELECT count(*) FROM workspace_request_threads").fetchone(), (0,))
 
 
 if __name__ == "__main__":

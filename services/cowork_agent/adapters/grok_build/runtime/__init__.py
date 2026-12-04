@@ -19,7 +19,6 @@ class GrokRuntime(AcpRuntime):
     identity = "grok.com"
     history = history
     lifecycle = lifecycle
-    models_args = None              # ``grok models`` is its login check: the list is read from that run
     login_command = "grok login --device-auth"
     path_env = PATH_ENV
     binaries = BINARIES
@@ -31,11 +30,26 @@ class GrokRuntime(AcpRuntime):
     tool_kinds = {"run_terminal_command": "command", "search_replace": "edit_file", "write_file": "create_file",
                   "read_file": "read", "list_dir": "list", "grep": "search", "web_fetch": "web_fetch",
                   "web_search": "web_search", "delete_file": "delete_file", "ask_user_question": "ask"}
+    #: ``search_tool`` looks a tool up in its MCP catalog (names and descriptions), its only way to learn
+    #: an MCP tool's catalog key; claude's ToolSearch, which claude never asks about, is the same lookup.
+    internal_tools = frozenset({"search_tool"})
 
     def tool_name(self, call):
         tool = (call.get("_meta") or {}).get("x.ai/tool")
         name = tool.get("name") if isinstance(tool, dict) else None
         return name if isinstance(name, str) else call.get("name")
+
+    def invoked(self, name, args):
+        """grok calls every MCP tool through its ``use_tool`` (``~/.grok/docs/user-guide/07-mcp-servers.md``):
+        ``tool_name`` is the catalog key (``server__tool``) and ``tool_input`` its arguments; its
+        ``session/request_permission`` names ``use_tool``, its PreToolUse hook the tool it calls. Its
+        other form reads the call from a file (``file``) XO doesn't see, so that one stays ``use_tool``."""
+        if name.lower() != "use_tool" or not isinstance(args, dict) or "file" in args:
+            return name, args
+        tool, given = args.get("tool_name"), args.get("tool_input", {})
+        if not isinstance(tool, str) or not tool.strip() or not isinstance(given, dict):
+            return name, args
+        return tool.strip(), given
 
     def requests(self):
         return {"_x.ai/ask_user_question": _ask}
@@ -55,7 +69,8 @@ class GrokRuntime(AcpRuntime):
                                for event, cmd in (("SessionStart", ready), ("PreToolUse", review))}
 
     def session_meta(self, spec):
-        meta = {"autoMode": False, "yoloMode": False}
+        mode = spec.permissions.mode
+        meta = {"autoMode": mode in ("auto", "auto_reviewed"), "yoloMode": mode == "bypass"}
         if spec.system_prompt and not spec.resume:
             meta["rules"] = spec.system_prompt.text
         return meta

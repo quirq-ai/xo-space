@@ -569,11 +569,11 @@ class IdentityLostTests(LeftoverSandbox):
 
     def test_damaged_files_inside_are_grouped_under_it(self) -> None:
         self.identity(lambda d: d.update(pid=OTHER))
-        (self.state / "projects" / PID / "stats.json").write_text("{", encoding="utf-8")
+        (self.state / "projects" / PID / "sessions" / "sessions-augment.json").write_text("{", encoding="utf-8")
         report = self.report()
-        self.assertFalse([f for f in self.problems(report) if f["subject"] == f"projects/{PID}/stats.json"])
+        self.assertFalse([f for f in self.problems(report) if f["subject"] == f"projects/{PID}/sessions/sessions-augment.json"])
         finding = self.lost()
-        self.assertEqual([r["subject"] for r in finding["related"]], [f"projects/{PID}/stats.json"])
+        self.assertEqual([r["subject"] for r in finding["related"]], [f"projects/{PID}/sessions/sessions-augment.json"])
 
     def test_move_aside_refuses_it(self) -> None:
         self.identity(lambda d: d.update(pid=OTHER))

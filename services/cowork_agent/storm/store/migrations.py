@@ -305,6 +305,34 @@ ALTER TABLE thread_git ADD COLUMN tree_detail TEXT CHECK (tree_detail IS NULL OR
 CREATE INDEX events_by_chat_type ON events (chat_id, type, seq);
 CREATE INDEX events_by_session_type ON events (session_id, type, seq);
 """,
+    # The saved permission mode: a chat's, or a thread's own; NULL is the
+    # project's for a thread and Auto for a chat.
+    10: """
+ALTER TABLE intelligence ADD COLUMN permissions TEXT CHECK (permissions IS NULL OR permissions IN ('auto', 'auto_xo', 'skip'));
+""",
+    # The owner's requests the workspace coordinator handed to projects, and
+    # the threads that serve them (chats/requests.py).
+    11: """
+CREATE TABLE workspace_requests (
+    id             TEXT PRIMARY KEY,          -- the forward hop that carried it
+    workspace_chat TEXT NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+    project_chat   TEXT NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+    message_id     TEXT NOT NULL,             -- the owner's message in the workspace chat
+    excerpt        TEXT NOT NULL,             -- its first words, redacted: outlives a deleted copy
+    state          TEXT NOT NULL CHECK (state IN ('open', 'answered', 'done', 'stopped', 'failed', 'cancelled')),
+    outcome        TEXT,                      -- the last outcome XO told the workspace coordinator
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+CREATE INDEX workspace_requests_by_chat ON workspace_requests (workspace_chat, state, updated_at);
+CREATE TABLE workspace_request_threads (
+    request_id TEXT NOT NULL REFERENCES workspace_requests (id) ON DELETE CASCADE,
+    chat_id    TEXT NOT NULL,
+    thread_ts  TEXT NOT NULL,
+    PRIMARY KEY (request_id, chat_id, thread_ts)
+);
+CREATE INDEX workspace_request_threads_by_thread ON workspace_request_threads (chat_id, thread_ts);
+""",
 }
 
 

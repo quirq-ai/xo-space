@@ -3,9 +3,9 @@
 Everything per session goes in ``thread/start`` (or ``thread/resume`` /
 ``thread/fork``) and each ``turn/start``; the process itself takes no
 per-session flags. Every value comes from the ``SessionSpec``; nothing is
-fixed by a role. Sessions use no sandbox (``danger-full-access``).
-Trusted ``auto`` and ``bypass`` sessions use ``never`` approvals; explicit
-review modes use ``untrusted`` so their actions reach this runtime.
+fixed by a role. Auto modes use workspace-write with Codex's reviewer.
+Bypass uses full access and never requests approval. Explicit review modes
+use untrusted approvals so their requests reach this runtime.
 """
 
 from __future__ import annotations
@@ -16,11 +16,10 @@ from typing import Any
 
 from services.cowork_agent.adapters.contract import McpServer, RuntimeFailure, SessionSpec, UserInput
 
-SANDBOX = "danger-full-access"
 #: The modes this runtime offers (contract ``PermissionMode``).
-MODES = ("ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass")
+MODES = ("ask", "accept_edits", "plan", "deny_unasked", "auto", "auto_reviewed", "bypass")
 #: Modes in which a coordinator's workers would act unasked: refused for one.
-COORDINATOR_REFUSED = frozenset({"accept_edits", "auto", "bypass"})
+COORDINATOR_REFUSED = frozenset({"accept_edits", "auto", "auto_reviewed", "bypass"})
 #: codex's coordinator addendum (storm ch 10 §7.2), reported as ``system_prompt.addendum``.
 #: A coordinator's read-only shell commands pass XO's read-only check
 #: (``presets/coordinators.py``), so it reads code itself.
@@ -68,15 +67,20 @@ COMMS_START_TIMEOUT_S = 10.0
 COMPACT_AT = 250_000
 
 
-def approval_policy(mode: str) -> str:
-    """Trusted auto sessions run without approval round trips.
+def thread_permissions(mode: str) -> dict[str, str]:
+    """Set the approval policy, sandbox and reviewer together on start and resume."""
+    if mode in ("auto", "auto_reviewed"):
+        return {"approvalPolicy": "on-request", "sandbox": "workspace-write", "approvalsReviewer": "auto_review"}
+    policy = "never" if mode == "bypass" else "untrusted"
+    return {"approvalPolicy": policy, "sandbox": "danger-full-access", "approvalsReviewer": "user"}
 
-    Explicit review modes retain host checks; coordinators cannot use auto.
-    So in auto and bypass no command or edit reaches XO's review (protected
-    paths, command tiers, rules): a known gap the owner accepted on 11-27, as
-    for Cursor, with no PreToolUse guard (docs/known-issues.md, local).
-    """
-    return "never" if mode in ("auto", "bypass") else "untrusted"
+
+def turn_permissions(mode: str) -> dict[str, Any]:
+    """Use the thread's permission settings in the turn protocol's shape."""
+    thread = thread_permissions(mode)
+    sandbox = thread.pop("sandbox")
+    sandbox_type = "workspaceWrite" if sandbox == "workspace-write" else "dangerFullAccess"
+    return {**thread, "sandboxPolicy": {"type": sandbox_type}}
 
 
 def is_comms(server: McpServer) -> bool:
@@ -136,8 +140,7 @@ def web_search(spec: SessionSpec) -> bool:
 
 def thread_params(spec: SessionSpec, *, mode: str) -> dict[str, Any]:
     """``thread/start``'s parameters."""
-    params: dict[str, Any] = {"cwd": spec.cwd, "approvalPolicy": approval_policy(mode), "sandbox": SANDBOX,
-                              "approvalsReviewer": "user", "ephemeral": not spec.persist}
+    params: dict[str, Any] = {"cwd": spec.cwd, **thread_permissions(mode), "ephemeral": not spec.persist}
     if spec.model:
         params["model"] = spec.model
     text = instructions(spec, mode)
@@ -169,8 +172,7 @@ def turn_params(thread_id: str, msg: UserInput, *, spec: SessionSpec, mode: str,
     mode to switch to (``plan`` for the plan mode, ``default`` to leave it),
     None to keep the thread's; ``model``: the thread's model, which a
     collaboration mode must name."""
-    params: dict[str, Any] = {"threadId": thread_id, "input": user_input(msg),
-                              "approvalPolicy": approval_policy(mode)}
+    params: dict[str, Any] = {"threadId": thread_id, "input": user_input(msg), **turn_permissions(mode)}
     if spec.effort:
         params["effort"] = spec.effort
     if spec.model:

@@ -224,33 +224,6 @@ ABOUT: dict[str, About] = {
             "next_step": "If you have an earlier copy of this file, put it back before the server restarts.",
         }},
     ),
-    "projects/*/stats.json": About(
-        name="Project {project}'s usage record", owner="the watcher",
-        consequence=("The project's token, tool and daily usage totals can't be read, and the next agent activity "
-                     "in this project replaces the file with totals counted from that moment."),
-        self_repair="Nothing recovers the old totals: the watcher's next write starts them again from zero.",
-        next_step=("If you have an earlier copy, put it back before the next agent activity in this project; after "
-                   "that, the old totals are gone."),
-        overrides={
-            # A list or string with content: the watcher's stats step raises
-            # on it each time the project has new activity (sinks/stats.py
-            # reads ``read_json(path) or {}``, then ``.get``), so that
-            # activity is never recorded, even after the file is repaired.
-            "wrong_type": {
-                "consequence": ("The watcher fails on this file each time this project has new agent activity: "
-                                "the project's usage totals and timeline stop updating, and that activity is never "
-                                "recorded, even after the file is repaired."),
-                "self_repair": "Nothing: the watcher never replaces a file it fails on.",
-                "next_step": ("Put back an earlier copy, or move the file aside so the totals start again from the "
-                              "next activity. Do it soon: activity until then is lost."),
-            },
-            # An empty value ([], "", 0, false) reads as no file at all.
-            "wrong_type_empty": {
-                "consequence": ("It holds no totals, and the next agent activity in this project replaces it with "
-                                "totals counted from that moment."),
-            },
-        },
-    ),
     "projects/*/workitems/claims.json": About(
         name="Project {project}'s claim list", owner="work items",
         consequence="Claiming or releasing a work item in this project fails, and no work item shows as in progress.",
@@ -265,7 +238,6 @@ ABOUT: dict[str, About] = {
         next_step=("If you have an earlier copy, put it back before the next agent activity or todo change in this "
                    "project."),
         overrides={
-            # Same reading as stats.json (sinks/sessions_augment.py).
             "wrong_type": {
                 "consequence": ("The watcher fails on this file each time this project has new agent activity: "
                                 "its session counts, usage totals and timeline stop updating, and that activity is "
@@ -315,17 +287,6 @@ ABOUT: dict[str, About] = {
         consequence="Only the liveness display is affected.",
         self_repair="The watcher writes it again on its next tick, within seconds.",
         next_step="Nothing is needed.",
-    ),
-    "cache/stats.json": About(
-        name="The Space-wide usage record", owner="the watcher",
-        consequence="Space-wide token, model and tool usage shows zeros.",
-        self_repair="Rebuilt from the projects' totals when one of them next changes, at " + _CHANGE_CACHE_REPAIR + ".",
-        next_step="Delete it; the watcher writes it again within seconds.",
-        overrides={
-            # A list or string with content reaches `stats.get` and the route raises.
-            "wrong_type": {"consequence": "Space-wide usage pages fail with a server error."},
-            "wrong_type_empty": {"consequence": "Space-wide token, model and tool usage shows zeros."},
-        },
     ),
     "cache/graph.json": About(
         name="The workspace map", owner="the watcher",

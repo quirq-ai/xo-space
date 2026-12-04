@@ -2,15 +2,14 @@
 (``argv``) or ACP's (``acp_argv``).
 
 ``agy --input-format stream-json --output-format stream-json
---disable-slash-commands [--model] [--effort] [--mode plan] [--conversation]
+--disable-slash-commands [--model] [--effort] [--mode] [--conversation]
 [--add-dir …] [--json-schema] --print=``: one turn per stdin line.
 ``--print`` must be given an (empty) value, or it swallows the next flag.
 Slash commands are off: a message that starts with one of agy's own
 (``/model x``, ``/plugin …``) would otherwise be run by agy, not read by the
 model; ``/model x`` ends the process, ``/plugin`` acts on the person's agy
-setup (seen live). The model still uses skills on its own. Never a skip flag: every action reaches
-XO's hook (``hooks.py``), which answers it the way claude's modes would. A
-prompt never goes in argv; it goes over stdin.
+setup (seen live). The model still uses skills on its own. Auto and Skip
+select agy's native settings. Prompts go over stdin.
 """
 
 from __future__ import annotations
@@ -21,11 +20,10 @@ from typing import Any, Mapping
 from services.cowork_agent.adapters.contract import SessionSpec
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-#: The contract's modes. Each is answered by the hook; ``plan`` also turns on
-#: agy's own plan mode.
-MODES = ("ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass")
+#: The contract's modes.
+MODES = ("ask", "accept_edits", "plan", "deny_unasked", "auto", "auto_reviewed", "bypass")
 #: Modes in which a coordinator's workers would act unasked: refused for one.
-COORDINATOR_REFUSED = frozenset({"accept_edits", "auto", "bypass"})
+COORDINATOR_REFUSED = frozenset({"accept_edits", "auto", "auto_reviewed", "bypass"})
 
 
 def argv(binary: str, spec: SessionSpec, *, mode: str, resume: str | None, model: str | None,
@@ -37,6 +35,10 @@ def argv(binary: str, spec: SessionSpec, *, mode: str, resume: str | None, model
         out += ["--effort", effort]
     if mode == "plan":
         out += ["--mode", "plan"]
+    elif mode in ("auto", "auto_reviewed"):
+        out += ["--mode", "auto"]
+    elif mode == "bypass":
+        out.append("--dangerously-skip-permissions")
     if resume:
         out += ["--conversation", resume]
     for folder in spec.add_dirs:
@@ -52,6 +54,8 @@ def acp_argv(binary: str, spec: SessionSpec) -> list[str]:
     process per session. Model, effort and mode are set over the protocol;
     the conversation is chosen by ``session/new`` or ``session/load``."""
     out = [binary, "acp"]
+    if spec.permissions.mode == "bypass":
+        out.append("--dangerously-skip-permissions")
     for folder in spec.add_dirs:
         out += ["--add-dir", folder]
     return out

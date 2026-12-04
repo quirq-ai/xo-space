@@ -33,7 +33,7 @@ PROJECT_CONFIG_PATHS = (".claude/**", ".mcp.json")
 #: its ``settings.local.json`` (2.1.306, live S16-1, ch 16 §11.8).
 MAIN_CHECKOUT_CONFIG_PATHS = (".claude/settings.local.json",)
 
-MODES = ("ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass")
+MODES = ("ask", "accept_edits", "plan", "deny_unasked", "auto", "auto_reviewed", "bypass")
 #: At what context size a coordinator on claude is replaced (storm W7), as
 #: (the window its turns report, tokens, basis). claude compacts a context
 #: on its own about 33k under the model's window: on 1M windows its 22
@@ -193,9 +193,9 @@ def features(cli_version: str | None) -> FeatureList:
         "system_prompt": f(values=("append", "replace")),
         "tools": f(note="--tools, --allowedTools, --disallowedTools, permissions.ask"),
         "permissions": f(note="every mode; no sandbox"),
-        "permissions.mode": f(values=MODES, note="auto = claude's own classifier; a coordinator's asks reach "
-                                                 "the stdio host"),
-        "permissions.auto": f(note="--permission-mode auto: claude's own classifier decides, headless (C-auto1)"),
+        "permissions.mode": f(values=MODES, note="auto uses claude's classifier; auto_reviewed also uses XO "
+                                                 "policy on requests; bypass uses bypassPermissions"),
+        "permissions.auto": f(note="--permission-mode auto uses claude's own classifier"),
         "permissions.sandbox": f(unsupported, "claude's sandbox needs bubblewrap; this runtime doesn't run it"),
         "tools.deny": f(note="--disallowedTools"),
         "orchestration": f(values=("none", "coordinator"), note="CLAUDE_CODE_COORDINATOR_MODE"),
@@ -217,7 +217,6 @@ def features(cli_version: str | None) -> FeatureList:
                        note="control_request interrupt; it also stops every background sub-agent"),
         "update.model": f(note="set_model"),
         "update.effort": f(emulated, "restart + --resume before the next turn"),
-        "update.permission_mode": f(note="set_permission_mode"),
         "runs.list": f(note="subagents/agent-<id>.meta.json"),
         "runs.read": f(note="subagents/agent-<id>.jsonl"),
         "runs.stop": f(note="stop_task, confirmed by the run's end event"),

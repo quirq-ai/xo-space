@@ -167,38 +167,21 @@ class SmallHelperTests(unittest.TestCase):
 # ── Binary lookup ────────────────────────────────────────────────────────
 
 
-class ResolveBinaryTests(_IsolatedState, unittest.TestCase):
-    def _executable(self, path: Path) -> Path:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("#!/bin/sh\n", encoding="utf-8")
-        path.chmod(path.stat().st_mode | stat.S_IXUSR)
-        return path
+class ResolveBinaryTests(unittest.TestCase):
+    """Remote control runs the CLI codex's lifecycle finds (its search is tested in test_codex_runtime)."""
 
-    def test_absolute_env_path_is_authoritative(self) -> None:
-        binary = self._executable(self.home / "custom" / "codex")
-        with mock.patch.dict(os.environ, {"CODEX_CLI_PATH": str(binary)}), \
-                mock.patch.object(rc.shutil, "which", return_value="/usr/bin/codex"):
-            self.assertEqual(rc.resolve_binary(), str(binary))
+    def test_the_cli_the_lifecycle_finds_when_it_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp, "codex")
+            binary.write_text("#!/bin/sh\n", encoding="utf-8")
+            binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+            with mock.patch.object(rc, "find_binary", return_value=str(binary)):
+                self.assertEqual(rc.resolve_binary(), str(binary))
 
-    def test_missing_absolute_env_path_does_not_fall_back(self) -> None:
-        with mock.patch.dict(os.environ, {"CODEX_CLI_PATH": str(self.home / "nope")}), \
-                mock.patch.object(rc.shutil, "which", return_value="/usr/bin/codex"):
-            self.assertIsNone(rc.resolve_binary())
-
-    def test_path_lookup(self) -> None:
-        with mock.patch.object(rc.shutil, "which", return_value="/usr/bin/codex"):
-            self.assertEqual(rc.resolve_binary(), "/usr/bin/codex")
-
-    def test_standalone_install_when_path_cannot_see_it(self) -> None:
-        binary = self._executable(self.home / "packages" / "standalone" / "current" / "codex")
-        with mock.patch.object(rc.shutil, "which", return_value=None), \
-                mock.patch("pathlib.Path.home", return_value=self.home / "empty-home"):
-            self.assertEqual(rc.resolve_binary(), str(binary))
-
-    def test_none_when_nothing_found(self) -> None:
-        with mock.patch.object(rc.shutil, "which", return_value=None), \
-                mock.patch("pathlib.Path.home", return_value=self.home / "empty-home"):
-            self.assertIsNone(rc.resolve_binary())
+    def test_none_when_what_it_finds_cant_run(self) -> None:
+        for found in ("/nowhere/codex", "no-such-codex-cli"):     # a missing CODEX_CLI_PATH; nothing found
+            with self.subTest(found=found), mock.patch.object(rc, "find_binary", return_value=found):
+                self.assertIsNone(rc.resolve_binary())
 
 
 # ── Failure classification + on-disk daemon facts ────────────────────────

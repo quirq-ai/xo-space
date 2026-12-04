@@ -22,23 +22,21 @@ class ReadFindingTests(DoctorSandbox):
         stats.write_text(stats.read_text(encoding="utf-8").replace(",", "", 1), encoding="utf-8")
         (self.projects / "sample-project" / ".xo" / "todos.json").write_text("", encoding="utf-8")
         found = self.by_subject()
-        rows = [found["projects/offsets.json"], found[f"projects/{PID}/stats.json"],
+        rows = [found["projects/offsets.json"],
                 found["sample-project/.xo/todos.json"]]
-        self.assertEqual(len({row["consequence"] for row in rows}), 3)
+        self.assertEqual(len({row["consequence"] for row in rows}), 2)
         for row in rows:
             self.assertNotIn("exists nowhere else", row["why_it_matters"])
             self.assertTrue(row["title"] and row["next_step"] and row["self_repair"])
             self.assertEqual({e["label"] for e in row["evidence"]} >= {"Owned by", "Size", "Last modified"}, True)
-        self.assertEqual(found[f"projects/{PID}/stats.json"]["title"],
-                         "Project sample-project's usage record is damaged (not valid JSON)")
+        self.assertNotIn(f"projects/{PID}/stats.json", found)
         self.assertEqual(found["sample-project/.xo/todos.json"]["problem_key"], "file:sample-project/.xo/todos.json")
 
     def test_a_usage_record_of_the_wrong_type_says_what_the_watcher_does(self) -> None:
         # Live test A4: the watcher reads ``read_json(path) or {}``, so an empty
         # value is replaced by fresh totals, while a list or string with content
         # makes it fail on every new activity, which is then never recorded.
-        for name, path in [("stats", self.state / "projects" / PID / "stats.json"),
-                           ("augment", self.state / "projects" / PID / "sessions" / "sessions-augment.json")]:
+        for name, path in [("augment", self.state / "projects" / PID / "sessions" / "sessions-augment.json")]:
             with self.subTest(file=name):
                 original = path.read_text(encoding="utf-8")
                 path.write_text("[]", encoding="utf-8")
@@ -58,8 +56,6 @@ class ReadFindingTests(DoctorSandbox):
         cases = [
             (self.projects / "sample-project" / ".xo" / "todos.json", "sample-project/.xo/todos.json",
              '["x"]', "fails to load with an error", "[]", "shows as empty (no error)"),
-            (self.state / "cache" / "stats.json", "cache/stats.json",
-             "[1]", "fail with a server error", "[]", "shows zeros"),
         ]
         for path, subject, filled, filled_text, empty, empty_text in cases:
             with self.subTest(file=subject):

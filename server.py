@@ -134,7 +134,6 @@ from routers.auth.auth import (
     get_auth_state,
     router as auth_router,
 )
-from routers.cowork_agent.legacy.openclaw_usage import router as openclaw_usage_router
 from routers.status.models import router as models_router
 from routers.status.channels import router as channels_router
 from routers.status.providers import router as providers_router
@@ -235,43 +234,6 @@ def _claude_auth_debug_snapshot() -> Dict[str, Any]:
 # =============================================================================
 # FastAPI Application
 # =============================================================================
-
-def _session_telemetry_daemons(action: str) -> None:
-    """Start or stop every session-telemetry provider's ingestion daemon.
-
-    Core never names a telemetry backend. Providers are discovered through the
-    capability loader, and each may optionally expose ``start_daemon`` /
-    ``stop_daemon``; one that does not is skipped, exactly as with
-    ``runtime_mounts`` in scripts/list_runtime_mounts.py.
-
-    Deliberately not gated by QUIRQ_SKIP_BOOT_INSTALL: starting a process that
-    pip already installed is not installing software.
-
-    Non-fatal in both directions: a provider that fails to start must not
-    block the boot, and one that fails to stop must not hang the shutdown.
-    """
-
-    try:
-        from services.cowork_agent.adapters.loader import (
-            list_capability_providers,
-            try_load_capability,
-        )
-    except Exception as exc:
-        print(f"⚠️ session telemetry daemon {action} skipped (non-fatal): {exc}")
-        return
-
-    for provider in list_capability_providers("session_telemetry"):
-        module = try_load_capability("session_telemetry", agent=provider)
-        hook = getattr(module, f"{action}_daemon", None) if module else None
-        if not callable(hook):
-            continue
-        try:
-            hook()
-        except Exception as exc:
-            print(
-                f"⚠️ {provider} telemetry daemon {action} failed (non-fatal): {exc}"
-            )
-
 
 def _boot_installs_disabled() -> bool:
     """Whether the boot-time system-dependency installers are switched off.
@@ -390,7 +352,7 @@ def _install_shared_deps() -> None:
         #
         # The server is typically launched as venv/bin/python WITHOUT venv
         # activation, so venv/bin is not on PATH, but console scripts pip
-        # installs for us (e.g. `argus`) live exactly there, next to the
+        # installs for us live exactly there, next to the
         # interpreter. Prepend it so the script sees them.
         env = os.environ.copy()
         env["PATH"] = os.pathsep.join(
@@ -513,11 +475,6 @@ async def lifespan(app: FastAPI):
     # connector + xo-projects-sync checks below rely on them being on PATH.
     _install_shared_deps()
 
-    # Session telemetry ingestion. Tied to this process's lifetime so the
-    # Sessions tab has fresh data whenever Quirq is up, and nothing is left
-    # running once it is down.
-    _session_telemetry_daemons("start")
-
     print("🚀 Starting XO Space API Server...")
     print(f"   Chat API: {swarm_base_url()}")
     _tok = get_auth_token()
@@ -618,6 +575,17 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         print(f"⚠️ xo.json: setup failed (non-fatal): {exc}")
 
+    # The usage service: keeps telemetry.db current from every runtime's own
+    # files. Requests share the initial ingestion and read the published store.
+    _usage_task = None
+    try:
+        from services import telemetry as _telemetry
+        _usage_task = asyncio.create_task(_telemetry.run())
+        background.register("usage", _usage_task)
+        print("   Usage service: background task started")
+    except Exception as e:
+        print(f"⚠️ Usage service failed to start (non-fatal): {e}")
+
     # Start daily usage sync background task
     _sync_task = None
     _watcher_task = None
@@ -694,6 +662,14 @@ async def lifespan(app: FastAPI):
             print(f"⚠️ Watcher failed to start (non-fatal): {e}")
     else:
         print("   Watcher: disabled by runtime configuration")
+
+    # Keeps XO's own logs in shape, silently (services/upkeep): not registered, so never a Doctor card. Non-fatal.
+    _upkeep_task = None
+    try:
+        from services.upkeep import job as upkeep_job
+        _upkeep_task = asyncio.create_task(upkeep_job.run())
+    except Exception as e:
+        print(f"⚠️ Storage upkeep failed to start (non-fatal): {e}")
 
     # Cross-workspace commit relay: one always-on loop (poll + fetch + publish
     # in a single tick, see services/cowork_agent/project_sharing/poller.py).
@@ -833,10 +809,6 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             print(f"⚠️ Storm engine did not stop cleanly: {e}")
 
-    # Stop ingestion first: the daemon is an external process, so leaving it
-    # behind outlives this server, unlike the asyncio tasks cancelled below.
-    _session_telemetry_daemons("stop")
-
     # Hang up the browser terminals and everything started in them. The kernel
     # hangs up the shells when this process exits anyway, but not every shell
     # passes that on to its background jobs.
@@ -845,14 +817,6 @@ async def lifespan(app: FastAPI):
         await asyncio.wait_for(_terminals.close_all(grace=1.0), timeout=5)
     except Exception as e:
         print(f"⚠️ Terminals did not all close (non-fatal): {e}")
-
-    # Stop Launchpad deploys and watches: their events go to this process, so
-    # they cannot outlive it. A stopped deploy is safe to run again.
-    try:
-        from services.launchpad import runs as _launchpad_runs
-        await asyncio.wait_for(_launchpad_runs.shutdown(), timeout=10)
-    except Exception as e:
-        print(f"⚠️ Launchpad runs did not all stop (non-fatal): {e}")
 
     # Stop running clones: git is this process's child, and its staging
     # folder is removed as it stops.
@@ -863,10 +827,18 @@ async def lifespan(app: FastAPI):
         print(f"⚠️ Clones did not all stop (non-fatal): {e}")
 
     # Cleanup background task
-    if _sync_task:
-        _sync_task.cancel()
+    for _task in (_usage_task, _sync_task):
+        if _task:
+            _task.cancel()
+            try:
+                await _task
+            except asyncio.CancelledError:
+                pass
+
+    if _upkeep_task:
+        _upkeep_task.cancel()
         try:
-            await _sync_task
+            await _upkeep_task
         except asyncio.CancelledError:
             pass
 
@@ -951,7 +923,6 @@ app.add_middleware(
 # after the TCP peer is recorded: the browser guard needs the real peer.
 add_forwarding_middleware(app)
 app.include_router(auth_router)
-app.include_router(openclaw_usage_router)
 app.include_router(models_router)
 app.include_router(channels_router)
 app.include_router(providers_router)

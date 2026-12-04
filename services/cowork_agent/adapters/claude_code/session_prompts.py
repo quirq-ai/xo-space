@@ -1,6 +1,6 @@
 """Per-turn user prompts for one Claude Code session (Space detail view).
 
-Argus deliberately never ships prompt text in the aggregate sessions payload;
+The aggregate sessions payload omits prompt text;
 this capability serves it lazily, one session at a time, straight from the
 session's own transcript at ``~/.claude/projects/<encoded-cwd>/<id>.jsonl``.
 Only top-level user prompts are returned: tool results, sidechain (sub-agent)

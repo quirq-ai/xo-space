@@ -1,36 +1,25 @@
-"""Aggregate every installed read-only session telemetry capability.
+"""The Sessions view: every runtime's sessions at once.
 
 Unlike chat/session-message routes, Space is a host-level observability view:
-it should show all locally available runtimes at once. Providers are discovered
-by capability rather than named here, so adding another source remains a
-drop-in adapter operation.
-
-Provider module contract (``adapters/<name>/session_telemetry.py``):
-``collect_session_telemetry()`` returns the payload validated below;
-``SOURCE_ID``, ``SOURCE_LABEL``, ``COST_STATUS`` and ``META_PRIORITY`` describe
-it. A figure the provider doesn't know is given as ``null`` and stays ``null``
+it should show all locally available runtimes at once: those the usage service
+reads (:func:`services.telemetry.sessions`, described by each adapter's
+``usage.RUNTIME``). Each one's payload is validated here before the merge.
+A figure a source doesn't know is given as ``null`` and stays ``null``
 (an absent one still reads as 0, as it always has): unknown is never shown as
-zero, and the merged totals say whether they are complete; an optional ``SOURCE_CONFIG`` (vendor, path_env, path_default,
-path_kind, path_label, collects, never) lets Space's Configure page show
-and edit where the provider reads from (``services/telemetry_sources.py``).
-A source listed in ``QUIRQ_TELEMETRY_DISABLED`` is reported but never read.
+zero, and the merged totals say whether they are complete. A source listed in
+``QUIRQ_TELEMETRY_DISABLED`` is reported but never read.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import os
+from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any
 
-from services.telemetry_sources import disabled_source_ids
-from services.cowork_agent.adapters.loader import (
-    list_capability_providers,
-    try_load_capability,
-)
-
-
-_CAPABILITY = "session_telemetry"
+from services import telemetry
 
 
 class SessionTelemetryUnavailable(RuntimeError):
@@ -39,7 +28,7 @@ class SessionTelemetryUnavailable(RuntimeError):
 
 # Last logged reason per unavailable provider. The watcher rebuilds this view
 # every few seconds, and a runtime that is simply not installed (no Codex
-# state DB, no Cursor home) would otherwise repeat the identical warning for
+# state DB, say) would otherwise repeat the identical warning for
 # the life of the process. Log a reason once; a changed reason or a recovery
 # is news and logs again. Setup → Intelligence layer shows the live
 # state of every source, so the log does not need to.
@@ -70,10 +59,8 @@ def _known_int(value: Any) -> int | None:
     return None if value is None else int(_number(value))
 
 
-def _source_shell(provider: str, module: Any | None = None) -> dict:
-    source_id = getattr(module, "SOURCE_ID", provider)
-    label = getattr(module, "SOURCE_LABEL", provider.replace("_", " ").title())
-    return {"id": str(source_id), "label": str(label)}
+def _source_shell(provider: str) -> dict:
+    return {"id": provider, "label": provider.replace("_", " ").title()}
 
 
 def _non_negative_number(
@@ -185,12 +172,12 @@ def _normalize_row_numbers(provider: str, field: str, index: int, row: dict) -> 
                     if field == "daily_tools" else _figure(provider, f"{prefix}.{key}", row, key))
 
 
-def _validate_contribution(provider: str, module: Any, value: Any) -> dict:
+def _validate_contribution(provider: str, value: Any) -> dict:
     """Copy and validate one provider payload before it enters the merge.
 
-    Providers are optional plugins. Keeping all contract checks inside their
-    isolated collection block ensures one malformed payload cannot make healthy
-    providers fail later during sorting or JSON serialization.
+    Keeping all contract checks inside each provider's isolated block ensures
+    one malformed payload cannot make healthy providers fail later during
+    sorting or JSON serialization.
     """
     if not isinstance(value, dict):
         raise TypeError(f"{provider} telemetry collector returned non-object")
@@ -200,7 +187,7 @@ def _validate_contribution(provider: str, module: Any, value: Any) -> dict:
     source_value = contribution.get("source") or {}
     if not isinstance(source_value, dict):
         raise TypeError(f"{provider} telemetry source metadata must be an object")
-    source = _source_shell(provider, module)
+    source = _source_shell(provider)
     source.update(source_value)
     if not isinstance(source.get("id"), str) or not source["id"].strip():
         raise TypeError(f"{provider} telemetry source id must be a non-empty string")
@@ -275,38 +262,51 @@ def _validate_contribution(provider: str, module: Any, value: Any) -> dict:
     return contribution
 
 
+def _not_installed(rt) -> str | None:
+    """Why a runtime with no sessions is unavailable: its data location isn't there."""
+    config = rt.config or {}
+    env = str(config.get("path_env") or "").strip()
+    where = ((os.getenv(env) or "").strip() if env else "") or str(config.get("path_default") or "").strip()
+    if where and not Path(where).expanduser().exists():
+        return f"{rt.label} data not found at {where}" + (f" (set {env} to change)" if env else "")
+    return None
+
+
+def _sources():
+    """``(provider, source shell, cost status, contribution, error)`` per runtime the usage
+    service reads (no contribution and no error: switched off)."""
+    try:
+        rows = telemetry.sessions()
+    except Exception as exc:  # the service itself failed: each of its runtimes says so
+        rows = [(rt, None, f"usage service: {type(exc).__name__}: {exc}") for rt in telemetry.runtimes() if rt.served]
+    for rt, contribution, error in rows:
+        if contribution is not None and not (contribution.get("totals") or {}).get("sessions"):
+            error = _not_installed(rt) or error
+        yield rt.name, {"id": rt.name, "label": rt.label}, rt.cost, contribution, error
+
+
 def build_session_telemetry() -> dict:
     contributions: list[dict] = []
     source_status: list[dict] = []
 
-    disabled = disabled_source_ids()
-    for provider in list_capability_providers(_CAPABILITY):
-        module = None
+    for provider, shell, cost_status, value, error in _sources():
         try:
-            module = try_load_capability(_CAPABILITY, agent=provider)
-            if module is None:
-                continue
-            source_id = str(getattr(module, "SOURCE_ID", provider))
-            if source_id in disabled:
+            if error is not None:
+                raise RuntimeError(error)
+            if value is None:
                 # Switched off in the Configure page: listed so the UI can
                 # show and re-enable it, but never read.
-                source = _source_shell(provider, module)
-                source.update({
+                source_status.append({
+                    **shell,
                     "status": "disabled",
                     "available": False,
-                    "cost_status": str(getattr(module, "COST_STATUS", "unknown")),
+                    "cost_status": cost_status,
                     "message": "Collection is turned off for this source.",
                 })
-                source_status.append(source)
                 _note_provider_available(provider)
                 continue
-            collect = getattr(module, "collect_session_telemetry", None)
-            if not callable(collect):
-                raise TypeError(
-                    f"{provider} {_CAPABILITY} capability has no collector"
-                )
-            contribution = _validate_contribution(provider, module, collect())
-            source = contribution["source"]
+            contribution = _validate_contribution(provider, value)
+            source = {**shell, **contribution["source"]}
             totals = contribution.get("totals") or {}
             source.update({
                 "status": "available",
@@ -320,17 +320,16 @@ def build_session_telemetry() -> dict:
             _note_provider_available(provider)
         except Exception as exc:
             _note_provider_unavailable(provider, str(exc))
-            source = _source_shell(provider, module)
-            source.update({
+            source_status.append({
+                **shell,
                 "status": "unavailable",
                 "available": False,
-                "cost_status": str(getattr(module, "COST_STATUS", "unknown")),
+                "cost_status": cost_status,
                 "message": "Telemetry source unavailable.",
                 # The provider's own explanation (a local path, never data),
                 # so the Configure page can say what to fix.
                 "reason": str(exc),
             })
-            source_status.append(source)
 
     if not contributions:
         raise SessionTelemetryUnavailable("No session telemetry source is available.")

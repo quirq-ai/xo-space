@@ -31,8 +31,8 @@ def build(ctx: PresetContext, features: FeatureList) -> PresetResult:
     request = ctx.request
     mode = request.get("permission_mode") or DEFAULT_MODE
     modes = offered(features, "permissions.mode").values
-    if mode == "bypass" or mode not in modes:
-        allowed = ", ".join(m for m in modes if m != "bypass")
+    if mode not in modes:
+        allowed = ", ".join(modes)
         raise PresetRefused("unsupported_permission_mode", f"{mode} isn't a mode a plain chat on {ctx.agent} can "
                                                            f"use; choose one of: {allowed}.")
     if request.get("comms") and ctx.comms is None:

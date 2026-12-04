@@ -38,6 +38,11 @@ def call(method: str, result: Any, **match: Any) -> list[dict[str, Any]]:
     return [expect(request, id="id"), {"emit": {"jsonrpc": "2.0", "id": "$id", "result": result}}]
 
 
+def set_mode(mode: str, result: Any = None, **match: Any) -> list[dict[str, Any]]:
+    """``session/set_mode`` acknowledged, then agy's own report of the new mode."""
+    return [*call("session/set_mode", result, modeId=mode, **match), update("current_mode_update", currentModeId=mode)]
+
+
 def refuse(method: str, message: str, code: int = -32002) -> list[dict[str, Any]]:
     return [expect({"method": method}, id="id"),
             {"emit": {"jsonrpc": "2.0", "id": "$id", "error": {"code": code, "message": message}}}]

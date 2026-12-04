@@ -162,7 +162,7 @@ class ModelUsageWithTotals(_ForbidExtra):
 
 class SessionCostSummary(_ForbidExtra):
     """One session's full cost+activity summary OR the aggregate
-    across many. Mirrors ``routers/openclaw_usage.py:372-427``."""
+    across many."""
 
     sessionId: str
     sessionFile: str

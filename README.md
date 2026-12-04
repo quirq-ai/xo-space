@@ -170,7 +170,6 @@ Pick the active agent with `AGENT_NAME` (or from the Setup tab). Agents that exp
 | **Hermes** | `hermes` | ✅ | ✅ | HTTP gateway on `:8642`, one per profile |
 | **Antigravity** | `antigravity` | ✅ | ✅ | `agy` CLI subprocess + Google OAuth |
 | **Grok Bot** | `grokbot` | partial | partial | External host gateway on `:1340`; replies arrive after polling. Text history comes from the gateway for Space-indexed chats. No Space project/MCP/model selection, usage, status integrations, Agents management, telemetry or prompt suggestions. See [Grok Bot limits](#grok-bot-limits). |
-| **Cursor** | — | — | ✅ | Read-only: sessions appear in telemetry, cannot run a turn |
 | **Your own** | `<name>` | ✅ | ✅ | Drop `config/agents/<name>/` + `services/cowork_agent/adapters/<name>/` — auto-discovered, no core edits. Guide: [DEVELOPING.md §4](DEVELOPING.md) |
 
 ### Grok Bot limits
@@ -285,7 +284,7 @@ Antigravity chat again when their storm runtimes land.
 
 The router never knows which agent it is talking to. Each agent lives in `services/cowork_agent/adapters/<name>/` behind one interface ([`BaseAgentAdapter`](services/cowork_agent/adapters/base.py)), and a background watcher tails each agent's on-disk session files to build the workspace views. Architecture in depth: [DEVELOPING.md](DEVELOPING.md). Full API reference: `/docs` on a running server.
 
-**Projects.** Every direct sub-folder of your workspace root is a project. The watcher writes a `.xo/` folder inside each one with `project.json`, `todos.json`, `stats.json`, a timeline and session *metadata* — ids, counts, timings, cost. Chat content stays in the agent's own store and is never copied there, so a project folder is always safe to push or share.
+**Projects.** Every direct sub-folder of your workspace root is a project. Its `.xo/` folder holds project configuration and todos. The watcher keeps the timeline and session metadata under `~/.quirq/projects/`; the telemetry service keeps usage in `~/.quirq/usage/telemetry.db`. Chat content stays in the agent's own store and is never copied into the project folder.
 
 ---
 

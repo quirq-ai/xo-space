@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,6 +20,7 @@ from services.cowork_agent.visualizer.atomic_write import (
     write_json_owned,
 )
 from services.cowork_agent.visualizer.reader import read_json
+from services.runtime_lifecycle.registry import cli_installed
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +161,7 @@ def _agents(current: dict, *, now: datetime) -> list[dict]:
             {
                 "name": manifest.name,
                 "active": is_active,
-                "binary_available": shutil.which(manifest.binary) is not None,
+                "binary_available": cli_installed(manifest),
                 "capabilities": _capabilities(manifest.name),
                 "first_seen_at": first_seen,
                 "last_used_at": last_used,

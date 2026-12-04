@@ -99,13 +99,6 @@ _PROJECT_OUTPUT_CONTRACT = (
         "used_by": "Projects",
     },
     {
-        "path": "stats.json",
-        "tier": _TIER_RUNTIME,
-        "producer": "Watcher statistics sink",
-        "purpose": "Rolling usage, runtime, model, tool, and daily aggregates",
-        "used_by": "Project analytics APIs",
-    },
-    {
         "path": "timeline.jsonl",
         "tier": _TIER_RUNTIME,
         "producer": "Watcher timeline sink",
@@ -199,13 +192,6 @@ _WORKSPACE_OUTPUT_CONTRACT = (
         "used_by": "Workspace APIs, Graph",
     },
     {
-        "path": "stats.json",
-        "tier": _TIER_RUNTIME,
-        "producer": "Watcher workspace rollup",
-        "purpose": "Aggregated statistics across every project",
-        "used_by": "Workspace analytics APIs",
-    },
-    {
         "path": "timeline.jsonl",
         "tier": _TIER_HISTORY,
         "producer": "Watcher workspace rollup",
@@ -245,7 +231,7 @@ def _description(relative_path: str, *, is_dir: bool) -> str:
         if relative_path == "inbox/activity":
             return "What the Space did: the command log and its archive"
         if relative_path == "inbox/activity/archive":
-            return "Earlier command logs, one file per rotation; kept until you delete them"
+            return "Earlier command logs, one file per rotation, packed after 14 days; kept until you delete them"
         if relative_path == "sharing":
             return "Shared repositories this machine has seen: bookmarks and removal markers"
         if relative_path == "usage":

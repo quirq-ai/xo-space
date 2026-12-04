@@ -68,7 +68,7 @@ class InventoryCoversTheFixtures(unittest.TestCase):
         self.assertEqual(inventory.spec_for(inventory.STATE, "sharing/removed/x.json").pattern, "sharing/removed/*.json")
         self.assertIsNone(inventory.spec_for(inventory.STATE, "inbox/other.json"))
         self.assertEqual(inventory.spec_for(inventory.STATE, "logs/a/b/c.log").klass, inventory.UNPARSED)
-        self.assertEqual(inventory.spec_for(inventory.STATE, "projects/p1/stats.json").klass, inventory.KEEP)
+        self.assertFalse(inventory.spec_for(inventory.STATE, "projects/p1/stats.json").parsed)
         self.assertIsNone(inventory.spec_for(inventory.STATE, "projects/p1/x/stats.json"))
 
 
@@ -81,9 +81,9 @@ class StampRequiredTests(unittest.TestCase):
         self.assertEqual(optional, {
             "inbox/inbox.json", "scheduler/jobs.json", "scheduler/state.json", "connections/accounts.json",
             "connections/*/config.json", "connections/*/state.json", "sharing/*.json",
-            "settings/onboarding.json", "usage/*.json", "projects/offsets.json", "projects/*/stats.json",
+            "settings/onboarding.json", "usage/*.json", "projects/offsets.json",
             "projects/*/workitems/claims.json", "projects/*/sessions/sessions-augment.json",
-            "cache/heartbeat.json", "cache/stats.json", "cache/sessions/sessions-augment.json",
+            "cache/heartbeat.json", "cache/sessions/sessions-augment.json",
             "cache/activity/workspace.json", "cache/activity/projects/*.json",
             "project.json", "todos.json", "workitems.json", "peers.json", "agent.json",
         })
@@ -108,8 +108,8 @@ class StampRequiredTests(unittest.TestCase):
             self.assertEqual(inventory.spec_for(inventory.STATE, name).behaviour, inventory.IRREPLACEABLE)
 
     def test_legacy_class_follows_the_behaviour(self) -> None:
-        self.assertEqual(inventory.spec_for(inventory.STATE, "projects/p/stats.json").klass, inventory.KEEP)
-        self.assertEqual(inventory.spec_for(inventory.STATE, "cache/stats.json").klass, inventory.REBUILDABLE)
+        self.assertFalse(inventory.spec_for(inventory.STATE, "projects/p/stats.json").parsed)
+        self.assertEqual(inventory.spec_for(inventory.STATE, "cache/graph.json").klass, inventory.REBUILDABLE)
         self.assertEqual(inventory.spec_for(inventory.STATE, "connections/gmail/state.json").klass,
                          inventory.REBUILDABLE)
 

@@ -59,18 +59,18 @@ _BATCH = 500  # messages per session per tick — safety cap on a single query
 class Source:
     """Visualizer source for the Hermes backend.
 
-    The class name ``Source`` is the loader contract — see
-    ``services/cowork_agent/visualizer/source_loader.py``.
+    The watcher discovers this Source through the visualizer_source capability.
     """
 
     name = "hermes"
 
-    def __init__(self, offsets: Optional[jsonl_tail.OffsetStore] = None) -> None:
+    def __init__(self, offsets: Optional[jsonl_tail.OffsetStore] = None, *, replay: bool = False) -> None:
         # The shared OffsetStore is byte-offset shaped and not used by
         # this source. Accept it for interface symmetry only.
         del offsets
         self._sessions_seen: set[str] = set()
-        self._offsets: dict[str, int] = _load_offsets()
+        self._offsets: dict[str, int] = {} if replay else _load_offsets()
+        self._adopt_existing = True
 
     # ── Public protocol ─────────────────────────────────────────────────
 
@@ -95,6 +95,7 @@ class Source:
                 continue
             any_offset_changed = any_offset_changed or yielded
 
+        self._adopt_existing = False
         # 3. Persist offsets so restarts don't replay.
         if any_offset_changed:
             try:
@@ -150,15 +151,20 @@ class Source:
                     )
                     continue
 
-                if not rows:
+                if not rows and not (last_id and self._adopt_existing):
                     continue
 
+                from .usage import project_usage
+                from services.telemetry.project_events import retain, retained
+                if last_id and self._adopt_existing:
+                    row_scope = {hermes_sid: {"_project_id": project_id, "nativeSessionId": hermes_sid}}
+                    if not retained(self.name, row_scope):
+                        project_usage.seed(profile, db_path, hermes_sid, project_id, last_id)
+                if not rows:
+                    continue
                 session_model = session_models.get(hermes_sid)
-                for row in rows:
-                    yield from self._events_from_row(
-                        row, hermes_sid=hermes_sid, project_id=project_id,
-                        session_model=session_model,
-                    )
+                observations = project_usage.groups(self, rows, profile, hermes_sid, project_id, session_model)
+                yield from retain(self.name, project_id, hermes_sid, observations, emit=True)
 
                 self._offsets[offset_key] = int(rows[-1]["id"])
                 any_change = True
@@ -318,7 +324,7 @@ def _epoch_to_iso(ts: object) -> str:
         return datetime.now(timezone.utc).isoformat()
 
 
-def _load_offsets() -> dict[str, int]:
+def _load_offsets(*, migrate: bool = True) -> dict[str, int]:
     """Load the persisted per-session offsets. Missing/corrupt file →
     empty dict (we'll re-emit everything on next tick — events are
     idempotent at the sink level by ``(session_id, ts)`` keys)."""
@@ -335,7 +341,7 @@ def _load_offsets() -> dict[str, int]:
     for k, v in data.items():
         if isinstance(k, str) and isinstance(v, int):
             out[k] = v
-    if source_path == _LEGACY_OFFSETS_FILE:
+    if migrate and source_path == _LEGACY_OFFSETS_FILE:
         try:
             _save_offsets(out)
         except OSError:

@@ -218,7 +218,6 @@ class KeptLogin(Generic[T]):
                  authenticated: Callable[[T | None], bool], decided: Callable[[T | None], bool]) -> None:
         self._binary, self._env, self._variables = binary, env, variables
         self._files, self._lapsed, self._probe, self._authenticated = files, lapsed, probe, authenticated
-        self._decided = decided
         self._kept = KeptCheck[T | None](decided)
 
     def stamp(self) -> tuple:
@@ -233,10 +232,6 @@ class KeptLogin(Generic[T]):
 
     def logged_in(self) -> bool:
         return self._authenticated(self.result())
-
-    def decided(self) -> bool:
-        """Whether the CLI answered (signed in or out); False: ``logged_in`` is False for want of an answer."""
-        return self._decided(self.result())
 
     def forget(self) -> None:
         """Check again next time: a session or an action through XO found it changed."""

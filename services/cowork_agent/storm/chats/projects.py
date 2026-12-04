@@ -20,7 +20,8 @@ import logging
 from typing import Any, Mapping
 
 from services.cowork_agent import project_layout
-from services.cowork_agent.storm.chats import Chats, attachments, envelope, pid_keys, project_folders, project_pid, router, rows
+from services.cowork_agent.storm.chats import (Chats, attachments, envelope, pid_keys, project_folders, project_pid,
+                                               requests, router, rows)
 from services.cowork_agent.storm.engine import Wake, Writes
 
 log = logging.getLogger(__name__)
@@ -110,6 +111,10 @@ async def create(chats: Chats, item: Mapping[str, Any]) -> None:
                      from_role="workspace-coordinator", from_session=item["session_id"],
                      to_role="project-coordinator", to_session=coordinator, via=["workspace"], cause=item["id"],
                      message_ids=[m["id"] for m in copies], note=detail.get("first_task"), wake_id=f"deleg:{hop_id}")
+        owners = [m for m in cited_of(w) if requests.owners_message(w, m, workspace["id"])]
+        if owners:
+            requests.open_request(w, hop_id=hop_id, workspace_chat=workspace["id"], project_chat=chat["id"],
+                                  message=owners[-1])
         parts = [envelope.relay(sender_role="workspace-coordinator", sender_session=item["session_id"],
                                 note=detail.get("first_task"), reason="new-project", now=w.now, hop=hop_id)] \
             if detail.get("first_task") else []

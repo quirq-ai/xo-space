@@ -7,6 +7,8 @@
     │                  person's edit log and the versions it kept
     ├── inbox/         the Inbox; activity/ holds the command log
     ├── agents/        the Space's agents, one <name>.md each (every project sees them)
+    ├── skills/        where installed skills came from (sources.json); previews/
+    │                  holds GitHub previews, deleted after 15 minutes
     ├── connections/   one folder per connection
     ├── scheduler/     saved commands and their run history
     ├── sharing/       shared repos this machine has already seen
@@ -15,6 +17,7 @@
     ├── secrets/       credentials (and ui-writer.key, the UI proxy's save key)
     ├── engine/        storm's store (xo.db): sessions, turns, chats, review;
     │                  turns/ holds each turn's raw CLI output
+    ├── upkeep/        what the storage upkeep did, and its working files
     ├── run/           live processes' folders and the engine lock; nothing to keep
     ├── cache/         safe to delete: rebuilt automatically
     ├── logs/          safe to delete
@@ -63,6 +66,14 @@ def agents_dir() -> Path:
     return quirq_state_dir() / "agents"
 
 
+def skills_dir() -> Path:
+    """``~/.quirq/skills/``: ``sources.json`` (the repo and commit each skill
+    installed from GitHub came from) and ``previews/`` (a GitHub repo's
+    shallow clone between preview and install). Never the skills themselves:
+    those live where the runtimes load them."""
+    return quirq_state_dir() / "skills"
+
+
 def connections_dir() -> Path:
     return quirq_state_dir() / "connections"
 
@@ -91,8 +102,8 @@ def engine_dir() -> Path:
 
 def turn_logs_dir() -> Path:
     """``~/.quirq/engine/turns/``: each turn's raw CLI output,
-    ``<turn id>.jsonl`` (folder 0700, files 0600). Debugging only; kept 14
-    days after its last write."""
+    ``<turn id>.jsonl`` (folder 0700, files 0600), packed to ``.jsonl.gz`` 14
+    days after its last write (``services.upkeep``); never deleted."""
     return engine_dir() / "turns"
 
 

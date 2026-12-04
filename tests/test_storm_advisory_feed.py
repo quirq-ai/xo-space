@@ -10,6 +10,7 @@ import os
 import unittest
 from unittest import mock
 
+from services import telemetry
 from services.advisory.advisory import Advisory
 from services.cowork_agent.storm import engine as storm_engine
 from services.cowork_agent.storm.engine import engine as engine_module
@@ -52,6 +53,13 @@ class EngineFeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot.account(*named).paid.possible.value, False)
         session = snapshot.sessions[sid]
         self.assertEqual(((session.agent, session.account), session.turn_cost_usd.value), (named, 0.0001))
+        # Independent consumers must reuse the engine's observation without
+        # refreshing history or scheduling additional provider reads.
+        with mock.patch("services.advisory.current", return_value=advisory), \
+                mock.patch.object(telemetry, "service", side_effect=AssertionError("history opened")), \
+                mock.patch.object(advisory, "request_read", side_effect=AssertionError("provider read")):
+            for _ in range(5):
+                self.assertIs(telemetry.live().account(*named), snapshot.account(*named))
         self.assertEqual(advisory._sessions[sid].root.pid, engine._live[sid].pid)
         self.assertNotEqual(advisory._sessions[sid].root.pid, os.getpid())
         await storm_engine.shutdown()                       # its process ends: the session isn't live any more

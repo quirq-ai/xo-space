@@ -257,9 +257,16 @@ def installed(binary: str) -> bool:
     return shutil.which(binary) is not None
 
 
+def _cli_installed(manifest: AgentManifest) -> bool:
+    """The lifecycle's `cli_installed`, imported here: the lifecycle imports this module."""
+    from services.runtime_lifecycle.registry import cli_installed
+
+    return cli_installed(manifest)
+
+
 def installed_runtimes() -> list[AgentManifest]:
     """Every runtime whose CLI is installed, in `boot_rank` order."""
-    return [m for m in runtimes() if installed(m.binary)]
+    return [m for m in runtimes() if _cli_installed(m)]
 
 
 def default_runtime() -> str:

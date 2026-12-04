@@ -28,6 +28,7 @@ MODES: dict[str, str] = {
     "plan": "plan",
     "deny_unasked": "dontAsk",
     "auto": "auto",
+    "auto_reviewed": "auto",
     "bypass": "bypassPermissions",
 }
 
@@ -39,7 +40,7 @@ COORDINATOR_READ_SET = ("Read", "Grep", "Glob", "Bash(git log:*)", "Bash(git sho
 COORDINATOR_SHELL_PREFIXES = ("git log", "git show", "ls")
 #: Modes in which claude would let a coordinator's workers act without
 #: asking: a coordinator can't be read-only there, so they are refused.
-COORDINATOR_REFUSED = frozenset({"accept_edits", "auto", "bypass"})
+COORDINATOR_REFUSED = frozenset({"accept_edits", "auto", "auto_reviewed", "bypass"})
 
 #: claude's coordinator addendum (storm ch 10 §7.2), reported as
 #: ``system_prompt.addendum``.
@@ -52,8 +53,7 @@ READ_ONLY_TOOLS = (*REF_TOOLS["read"], *REF_TOOLS["search"])
 
 
 def claude_mode(mode: PermissionMode, *, coordinator: bool) -> str:
-    """claude's name for a contract mode, at launch and for
-    ``set_permission_mode``."""
+    """claude's name for a contract mode at launch."""
     if coordinator and mode == "deny_unasked":
         return MODES["ask"]
     return MODES[mode]

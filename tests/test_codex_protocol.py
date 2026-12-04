@@ -48,8 +48,8 @@ SENT_FIELDS = {
     "ThreadResumeParams": ("threadId", "cwd", "approvalPolicy", "sandbox", "approvalsReviewer", "model",
                            "developerInstructions", "baseInstructions", "config", "excludeTurns"),
     "ListMcpServerStatusParams": ("threadId", "serverName", "detail"),
-    "TurnStartParams": ("threadId", "input", "approvalPolicy", "effort", "model", "outputSchema", "additionalContext",
-                        "collaborationMode"),
+    "TurnStartParams": ("threadId", "input", "approvalPolicy", "approvalsReviewer", "sandboxPolicy", "effort",
+                        "model", "outputSchema", "additionalContext", "collaborationMode"),
     "TurnSteerParams": ("threadId", "expectedTurnId", "input", "additionalContext"),
 }
 #: Thread items the runtime reads, and their fields it uses.
@@ -124,6 +124,12 @@ class ProtocolTests(unittest.TestCase):
                 self.assertIn(kind, variants)
                 self.assertEqual(sorted(set(fields) - set(variants[kind]["properties"])), [])
 
+    def test_thread_replies_report_the_applied_permissions(self) -> None:
+        for name in ("ThreadStartResponse", "ThreadResumeResponse"):
+            with self.subTest(name):
+                self.assertLessEqual({"approvalPolicy", "approvalsReviewer", "sandbox"},
+                                     set(self.v2[name]["properties"]))
+
     def test_the_answers_the_runtime_gives_exist(self) -> None:
         for file, definition in (("CommandExecutionRequestApprovalResponse.json", "CommandExecutionApprovalDecision"),
                                  ("FileChangeRequestApprovalResponse.json", "FileChangeApprovalDecision")):
@@ -131,8 +137,8 @@ class ProtocolTests(unittest.TestCase):
                 values = _enum_values(self.load(file)["definitions"][definition])
                 self.assertEqual(sorted(set(DECISIONS[definition]) - values), [])
         reviewers = set(self.v2["ApprovalsReviewer"]["enum"])
-        self.assertIn("user", reviewers)
-        self.assertIn("danger-full-access", self.v2["SandboxMode"]["enum"])
+        self.assertLessEqual({"user", "auto_review"}, reviewers)
+        self.assertLessEqual({"danger-full-access", "workspace-write"}, set(self.v2["SandboxMode"]["enum"]))
 
 
 if __name__ == "__main__":

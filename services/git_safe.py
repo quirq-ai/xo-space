@@ -14,7 +14,9 @@ the fetch before it starts; an older git ignores it, so
 ``GIT_ALLOW_PROTOCOL`` set to no protocol (git 2.6) refuses every
 transport too, whatever the repository's ``protocol.<name>.allow`` says (the
 environment wins over config; ``-c protocol.allow=never`` would not). None of
-XO's own git commands needs a transport.
+XO's own git commands needs a transport, except :func:`ls_remote_heads`
+and :func:`files_differ_from`: they read a public repository over https,
+with no repository, user or system config at all.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -151,6 +154,90 @@ async def default_branch(folder: Path) -> str | None:
         if head.ok and head.output.strip():
             return head.output.strip()
     return None
+
+
+#: Reading a remote's branches over the network takes longer than this only when it hangs.
+LS_REMOTE_TIMEOUT_S = 30.0
+
+
+def parse_heads(output: str) -> dict[str, str]:
+    """``git ls-remote --heads`` output as ``{branch: commit}``."""
+    heads = {}
+    for line in output.splitlines():
+        commit, _, ref = line.partition("\t")
+        if ref.startswith("refs/heads/"):
+            heads[ref.removeprefix("refs/heads/")] = commit
+    return heads
+
+
+async def ls_remote_heads(url: str, timeout: float = LS_REMOTE_TIMEOUT_S) -> dict[str, str]:
+    """A remote repository's branches and their commits. ``url`` must be
+    https (ValueError otherwise); git runs outside any repository (in ``/``)
+    with no user or system config, so no ``insteadOf``, credential helper or
+    proxy setting can redirect it. ``GitFailed`` when the remote can't be
+    read (no network, no such repository)."""
+    if not url.startswith("https://"):
+        raise ValueError(f"only https remotes are read, not {url!r}")
+    env = {**os.environ, **_ENV, "GIT_ALLOW_PROTOCOL": "https", "GIT_CONFIG_GLOBAL": os.devnull,
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CEILING_DIRECTORIES": "/"}
+    result = await run(["git", *_SAFE, "ls-remote", "--heads", "--", url], cwd="/", timeout=timeout, env=env,
+                       separate_stderr=True)
+    if not result.ok:
+        raise GitFailed(f"read the branches of {url}", result)
+    return parse_heads(result.output)
+
+
+async def files_differ_from(url: str, branch: str, folder: Path,
+                            timeout: float = LS_REMOTE_TIMEOUT_S) -> tuple[str, list[str]]:
+    """The head commit of ``branch`` at the https remote ``url``, and the
+    files that commit tracks which ``folder`` doesn't hold exactly (content
+    or mode differs, or missing): none when ``folder`` holds that commit.
+    Files it doesn't track (a venv, build output) don't count. Only the
+    commit's trees are fetched, no file contents, into a throwaway
+    repository, with :func:`ls_remote_heads`' hardening; ``folder`` is only
+    read. ``GitFailed`` when the branch can't be fetched or compared."""
+    if not url.startswith("https://"):
+        raise ValueError(f"only https remotes are read, not {url!r}")
+    with tempfile.TemporaryDirectory(prefix="xo-compare-") as tmp:
+        repo = Path(tmp) / "repo.git"
+        steps = (("create a scratch repository", ("init", "-q", "--bare", str(repo))),
+                 (f"fetch {branch} of {url}",
+                  ("--git-dir", str(repo), "fetch", "-q", "--depth=1", "--filter=blob:none", "--no-tags",
+                   "--", url, f"refs/heads/{branch}")),
+                 ("read the fetched commit", ("--git-dir", str(repo), "rev-parse", "FETCH_HEAD")))
+        for what, args in steps:
+            result = await _isolated(tmp, args, timeout, {"GIT_ALLOW_PROTOCOL": "https"})
+            if not result.ok:
+                raise GitFailed(what, result)
+        commit = result.output.strip()
+        return commit, await differences(repo, commit, folder, Path(tmp) / "index", timeout)
+
+
+async def differences(repo: Path, commit: str, folder: Path, index: Path,
+                      timeout: float = GIT_TIMEOUT_S) -> list[str]:
+    """The files ``commit`` (in ``repo``, which needs only its trees) tracks
+    that ``folder`` doesn't hold exactly; ``index`` is a scratch file."""
+    cwd = str(index.parent)
+    extra = {"GIT_DIR": str(repo), "GIT_WORK_TREE": str(folder), "GIT_INDEX_FILE": str(index)}
+    read = await _isolated(cwd, ("read-tree", commit), timeout, extra)
+    if not read.ok:
+        raise GitFailed("list the commit's files", read)
+    # Hashes the files whose stat data the fresh index lacks. Its exit code
+    # only says some needed it; diff-files gives the answer.
+    await _isolated(cwd, ("update-index", "-q", "--refresh"), timeout, extra)
+    changed = await _isolated(cwd, ("diff-files", "--name-only", "-z"), timeout, extra)
+    if not changed.ok:
+        raise GitFailed("compare the files with the commit", changed)
+    return [name for name in changed.output.split("\0") if name]
+
+
+async def _isolated(cwd: str, args: tuple[str, ...], timeout: float, extra: Mapping[str, str]) -> CommandResult:
+    """git with no user or system config (an autocrlf or filter there would
+    change what a file's content is compared as)."""
+    env = {**os.environ, **_ENV, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CEILING_DIRECTORIES": cwd, **extra}
+    return await run(["git", *_SAFE, *args], cwd=cwd, timeout=timeout, env=env, separate_stderr=True,
+                     log_output=False)
 
 
 @dataclass(frozen=True)

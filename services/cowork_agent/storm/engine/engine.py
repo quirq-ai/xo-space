@@ -71,7 +71,6 @@ from dataclasses import dataclass, replace
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 
 from services import advisory as space_advisory
-from services.advisory.runtimes import FEATURE as USAGE_READ
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.storm import composio, redact
 from services.cowork_agent.storm.control import marker, sweep
@@ -275,8 +274,6 @@ class Engine:
         #: lower bound that stands once the advisory's fact has aged out.
         self._last: dict[str, dict[str, admission.Seen]] = {}
         self._overloaded: set[str] = set()                   # pools whose service was overloaded (warn)
-        #: Pools an unknown fact would hold → when that began (one fresh read's wait).
-        self._unknown: dict[str, float] = {}
         #: The founder's answers to paid questions, by subject (``paid:<pool>:<reset>``):
         #: ``open``, ``continue`` or ``wait``; loaded at start, then kept as they commit.
         self._answers: dict[str, str] = {}
@@ -337,7 +334,7 @@ class Engine:
                                       "LIKE ? AND state IN ('open', 'decided')", (f"{admission.PAID_SUBJECT}%",))))
         pools, survivors, paused, self._intents, self._answers = await self.store.read(load)
         self._pools = {pid: Pool(pid, state, resets_at) for pid, state, resets_at in pools}
-        self._unwatch = self.advisory.on_change(self._usage_changed)
+        self._unwatch = self.advisory.live_usage.on_change(self._usage_changed)
         self._paused = dict(paused)
         self._survivors = {r[0] for r in survivors}
         await self._move_stranded()
@@ -496,7 +493,7 @@ class Engine:
     def _credits(self, pid: str) -> float | None:
         """The account's credit balance as the advisory knows it now, for the
         person's paid question (None: not reported, or stale)."""
-        facts = self.advisory.snapshot().account(pool_agent(pid), pool_account(pid))
+        facts = self.advisory.live_usage.account(pool_agent(pid), pool_account(pid))
         return facts.paid.credits.at(self.advisory.now()).value if facts is not None else None
 
     def paid_pools(self) -> list[dict[str, Any]]:
@@ -537,7 +534,7 @@ class Engine:
 
     async def create_session(self, spec: c.SessionSpec, *, agent: str, role: str, preset: str,
                              chat_id: str | None = None, thread_ts: str | None = None,
-                             requires: Iterable[str] = (), allow_bypass: bool = False,
+                             requires: Iterable[str] = (),
                              also: Callable[[Writes, str], None] | None = None) -> str:
         """A new cold session on ``agent`` for life (ch 10 §3.1). ``spec``
         comes ready from the caller's preset; ``requires`` lists features that
@@ -549,8 +546,6 @@ class Engine:
         runtime = self._runtimes(agent)
         if runtime is None:
             raise SessionRefused("no_runtime", f"{agent} has no storm runtime, so storm can't run its sessions.")
-        if spec.permissions.mode == "bypass" and not allow_bypass:
-            raise SessionRefused("spec_refused", "Only a preset that declares it may run a session in bypass mode.")
         requires = tuple(requires)
         try:
             report = _admit(runtime, spec, requires, agent)
@@ -563,7 +558,7 @@ class Engine:
 
         def create(w: Writes) -> None:
             # The one seam every creator goes through (threads, job runs, a
-            # Move, the deploy thread, coordinators, plain chats): nothing new
+            # Move, coordinators, plain chats): nothing new
             # starts where the founder stopped or paused (w2-w3 design §3.5).
             chain = intents.chain(session_id, role=role, chat_id=chat_id, thread_ts=thread_ts)
             if (hold := intents.run_state(chain, intents.load(w.tx.conn), now_s)) is not None:
@@ -778,12 +773,12 @@ class Engine:
         kept. The catalog's default model means no model override, and a
         model that takes no effort drops the session's effort; a live
         process can't clear an override, so it is released between turns
-        and the next turn starts (resumed) without it."""
+        and the next turn starts (resumed) without it. A change of permission
+        mode also releases the process between turns."""
         meta = await self.meta(session_id)
         runtime = self._runtime_or_refuse(meta.agent)
         features = runtime.features().features
-        for key, value in (("update.model", model), ("update.effort", effort),
-                           ("update.permission_mode", permission_mode)):
+        for key, value in (("update.model", model), ("update.effort", effort)):
             if value is not None and not native(features, key):
                 raise Unsupported(key, f"{meta.agent} can't change {key.split('.')[1].replace('_', ' ')} "
                                        "on a session.")
@@ -809,7 +804,7 @@ class Engine:
         refused: list[c.SupportItem] = []
         async with (live.lock if live else contextlib.nullcontext()):
             if live is not None and live.session is not None and not live.ended:
-                now = {k: v for k, v in changes.items() if k != "effort" and v is not None}
+                now = {"model": changes["model"]} if changes.get("model") is not None else {}
                 if changes.get("effort") is not None:
                     if live.idle:
                         now["effort"] = changes["effort"]
@@ -819,6 +814,8 @@ class Engine:
                     # The contract has no live "clear the override": the process is released between
                     # turns, and the next one starts (resumed) on the new spec.
                     live.pending_effort = None
+                    live.respawn = True
+                if permission_mode is not None and permission_mode != live.spec.permissions.mode:
                     live.respawn = True
                 if now:
                     try:
@@ -1502,6 +1499,8 @@ class Engine:
             # that change admits again (`_admitted` kicks a new pass).
             if live.ended or live.between_turns or (live.facts.turn.id if live.facts.turn else None) != steering:
                 return
+            if live.idle and (live.respawn or live.recycle):
+                return                  # closing this process admits the queued input again
             if self.held(live.meta) is not None or self._compute(live.pool).state in admission.HOLDS:
                 # The founder stopped or paused it, or its pool came to a hold, during the awaits above:
                 # nothing is sent, and a process started for this input is released, as a halt would.
@@ -1927,21 +1926,20 @@ class Engine:
         ages out, until that window's reset."""
         agent, account = pool_agent(pid), pool_account(pid)
         now_s = self.advisory.now()
-        facts = self.advisory.snapshot().account(agent, account)
+        facts = self.advisory.live_usage.account(agent, account)
         windows = admission.windows_now(facts, self._last.get(pid, {}), now_s)
         self._last[pid] = {name: w for name, w in windows.items() if w.ends is not None}
         mode = intents.paid_mode(pid, self._intents, now_s)
         return admission.standing(pid, windows, facts.paid if facts is not None else space_advisory.Paid(),
                                   mode=mode.value if mode is not None else intents.PAID_DEFAULT,
-                                  answers=self._answers, readable=self._reads(agent, account),
+                                  answers=self._answers,
                                   overloaded=pid in self._overloaded, now_s=now_s)
 
     async def _refresh_pool(self, pid: str) -> Pool:
         """Recompute the pool and act on what changed: its row and ``pool``
         event (its state, reset or reason), the founder's question for this
-        window under ``ask`` (asked once: its subject), a fresh read when an
-        unknown fact would hold it, and a look again when its hold may end
-        by itself."""
+        window under ``ask`` (asked once: its subject), and a look again when
+        its hold may end by itself."""
         async with self._pool_lock(pid):
             pool = self._compute(pid)
             before = self._pools.get(pid, Pool(pid))
@@ -1973,21 +1971,10 @@ class Engine:
                 if asked:
                     self._answers[ask.subject] = "open"
             self._pools[pid] = pool
-            self._track_unknown(pid, pool)
             self._look_again(pid, pool)
         if changed:
             self.kick()             # what it admits changed, or why its sessions wait did
         return pool
-
-    def _track_unknown(self, pid: str, pool: Pool) -> None:
-        """An unknown fact that would hold the pool: when that began (the
-        start of its one fresh read's wait), with that read asked for once;
-        forgotten once the fact is known."""
-        if not pool.unknown:
-            self._unknown.pop(pid, None)
-        elif pid not in self._unknown:
-            self._unknown[pid] = self.advisory.now()
-            self.advisory.request_read(pool_agent(pid))
 
     def _look_again(self, pid: str, pool: Pool) -> None:
         """Recompute a pool that isn't open when its hold may end by itself:
@@ -2038,15 +2025,6 @@ class Engine:
         log.warning("storm: pool %s is held at paid usage (%s); %d session(s) halted", pid,
                     self._pools[pid].reason, len(halted))
         return halted
-
-    def _reads(self, agent: str, account: str | None) -> bool:
-        """Whether a fresh read of ``agent``'s ``account`` can come: its
-        runtime reads usage with no model call, and the account has a name
-        to file the read under (the advisory files none for a runtime that
-        named no account)."""
-        runtime = self._runtimes(agent) if account is not None else None
-        feature = runtime.features().features.get(USAGE_READ) if runtime is not None else None
-        return feature is not None and feature.support == "native"
 
     def _pool_lock(self, pool_id: str) -> asyncio.Lock:
         """The lock each recompute of ``pool_id`` and its write hold."""
@@ -2223,8 +2201,6 @@ class Engine:
             if mode not in modes:
                 raise SessionRefused("unsupported_permission_mode", f"{mode} isn't a mode of {runtime.name}: "
                                                                     f"{', '.join(modes)}.")
-            if mode == "bypass" and spec.permissions.mode != "bypass":
-                raise SessionRefused("mode_refused", "Only a session created in bypass mode may use it.")
         return catalog
 
     def _view(self, row: tuple, decision_items: list[str] | None = None,
