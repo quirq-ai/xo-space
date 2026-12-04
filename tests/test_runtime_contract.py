@@ -134,7 +134,7 @@ class DataTests(unittest.TestCase):
 
     def test_the_contract_can_express_every_mode_and_sandbox_level(self) -> None:
         self.assertEqual(set(typing.get_args(c.PermissionMode)),
-                         {"ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass"})
+                         {"ask", "accept_edits", "plan", "deny_unasked", "auto", "auto_reviewed", "bypass"})
         self.assertEqual(set(typing.get_args(c.SandboxLevel)),
                          {"none", "read_only", "workspace_write", "full_access"})
 
