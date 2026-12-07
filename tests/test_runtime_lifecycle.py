@@ -401,6 +401,22 @@ class JobTest(Fake):
                 await asyncio.gather(*server._required_installs)
                 self.assertEqual(required.await_args_list, calls)
 
+    async def test_boot_installs_the_rest_of_the_templates_list_in_the_background(self) -> None:
+        import server  # noqa: PLC0415 - lazily: server's import runs its dotenv bootstrap
+        from services.cowork_agent.registry import agent_registry
+        for listed, installs in ((["codex", "claude_code", "antigravity"], ["codex", "claude_code", "antigravity"]),
+                                 ([], ["codex"])):                  # no list: the named agent alone, as before
+            with self.subTest(listed=listed), mock.patch.dict(os.environ, {"QUIRQ_SKIP_BOOT_INSTALL": "0"}), \
+                    mock.patch.object(agent_registry, "named_agent", return_value="codex"), \
+                    mock.patch.object(agent_registry, "space_agent", return_value="codex"), \
+                    mock.patch.object(agent_registry, "listed_agents", return_value=listed), \
+                    mock.patch.object(jobs, "boot_install", mock.AsyncMock(return_value=None)) as install, \
+                    mock.patch.object(jobs, "boot_install_required", mock.AsyncMock(return_value=[])):
+                await server._install_template_runtime()
+                self.assertEqual([c.args[0] for c in install.await_args_list], ["codex"])   # only it is waited for
+                await asyncio.gather(*server._required_installs)
+                self.assertEqual([c.args[0] for c in install.await_args_list], installs)
+
 
 
 class StateTest(Fake):

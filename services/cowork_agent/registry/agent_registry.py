@@ -27,6 +27,11 @@ which agent answers, on every call:
 
 A name in either variable that matches no manifest raises, so a typo stops the
 boot instead of turning the Space into another agent's.
+
+`AGENT_NAMES` (a JSON list, from the template) is read here too, by
+`listed_agents()`: the runtimes boot installs and sets up besides the named
+agent. It never decides which agent answers, so a Space without it boots
+exactly as it does on `AGENT_NAME` alone.
 """
 
 import json
@@ -222,6 +227,26 @@ def _env_agents() -> list[str]:
     return names
 
 
+def listed_agents() -> list[str]:
+    """The runtimes `AGENT_NAMES` names, in its order, each once; [] when it is unset or is not a JSON list.
+
+    A name that is no runtime's is left out, never raised: the list comes from
+    a template that may be newer than this build.
+    """
+    try:
+        parsed = json.loads(os.getenv("AGENT_NAMES") or "[]")
+    except ValueError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    known = {m.name for m in runtimes()}
+    names: list[str] = []
+    for item in parsed:
+        if isinstance(item, str) and item in known and item not in names:
+            names.append(item)
+    return names
+
+
 def preferred_runtime() -> str | None:
     """The Space setting, or None while nobody has chosen."""
     return _preferred
@@ -300,10 +325,13 @@ def named_agent() -> str | None:
 
 
 def local_agents() -> list[str]:
-    """`named_agent()`, then every other installed runtime: the agents this Space sets up at boot."""
-    named = named_agent()
-    others = [m.name for m in installed_runtimes() if m.name != named]
-    return [named, *others] if named else others
+    """`named_agent()`, then `listed_agents()`, then every other installed runtime: the agents this Space sets up
+    at boot."""
+    names: list[str] = []
+    for name in (named_agent(), *listed_agents(), *(m.name for m in installed_runtimes())):
+        if name and name not in names:
+            names.append(name)
+    return names
 
 
 def get_active_agent() -> AgentManifest:

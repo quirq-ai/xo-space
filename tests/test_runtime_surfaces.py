@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import tempfile
 import unittest
@@ -195,6 +196,26 @@ class LocalAgentsTests(unittest.TestCase):
         with mock.patch.object(reg, "named_agent", return_value="openclaw"), \
                 mock.patch.object(lifecycle_registry, "cli_installed", return_value=False):
             self.assertEqual(reg.local_agents(), ["openclaw"])
+
+    def test_the_listed_agents_follow_the_named_one_before_they_are_installed(self) -> None:
+        ranked = [m.name for m in reg.runtimes()]
+        listed = json.dumps([ranked[2], ranked[0], ranked[2], "no-such-agent", 7])
+        with mock.patch.dict(os.environ, {"AGENT_NAMES": listed}):
+            self.assertEqual(reg.listed_agents(), [ranked[2], ranked[0]])       # its order, each once, known only
+            with mock.patch.object(reg, "named_agent", return_value=ranked[0]), \
+                    mock.patch.object(lifecycle_registry, "cli_installed", return_value=False):
+                self.assertEqual(reg.local_agents(), [ranked[0], ranked[2]])
+            with mock.patch.object(reg, "named_agent", return_value=ranked[0]), \
+                    mock.patch.object(lifecycle_registry, "cli_installed", return_value=True):
+                self.assertEqual(reg.local_agents(), [ranked[0], ranked[2], *ranked[1:2], *ranked[3:]])
+
+    def test_no_list_or_an_unreadable_one_lists_nothing(self) -> None:
+        for value in (None, "", "[]", "not json", '"codex"', '{"a": 1}'):
+            env = {} if value is None else {"AGENT_NAMES": value}
+            with self.subTest(value=value), mock.patch.dict(os.environ, env):
+                if value is None:
+                    os.environ.pop("AGENT_NAMES", None)
+                self.assertEqual(reg.listed_agents(), [])
 
     def test_nothing_named_and_nothing_installed_sets_up_nothing(self) -> None:
         with mock.patch.object(reg, "named_agent", return_value=None), \
