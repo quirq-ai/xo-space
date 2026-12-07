@@ -275,15 +275,17 @@ _required_installs: set[asyncio.Task] = set()
 
 async def _install_template_runtime() -> None:
     """Install the template's runtime (AGENT_NAME) through the lifecycle engine when its CLI is missing, then,
-    in the background, the runtimes the Space agent's manifest requires; non-fatal."""
+    in the background, the runtimes the Space agent's manifest requires and the rest of the template's list
+    (AGENT_NAMES); non-fatal."""
     if _boot_installs_disabled():
         return
-    from services.cowork_agent.registry.agent_registry import named_agent, space_agent
+    from services.cowork_agent.registry.agent_registry import listed_agents, named_agent, space_agent
     from services.cowork_agent.storm.records.ledger import XO
     from services.runtime_lifecycle import jobs
 
+    named = named_agent()
     try:
-        job = await jobs.boot_install(named_agent(), by=XO)
+        job = await jobs.boot_install(named, by=XO)
     except Exception as exc:  # noqa: BLE001 - a missing CLI degrades its runtime, never the boot
         print(f"⚠️ installing the template's runtime failed (non-fatal): {exc}")
         job = None
@@ -296,6 +298,16 @@ async def _install_template_runtime() -> None:
                 print(f"🔧 {done.runtime} (required by {space_agent()}) install: {done.status}")
         except Exception as exc:  # noqa: BLE001 - a missing CLI degrades its runtime, never the boot
             print(f"⚠️ installing the Space agent's required runtimes failed (non-fatal): {exc}")
+        for name in listed_agents():
+            if name == named:
+                continue
+            try:
+                done = await jobs.boot_install(name, by=XO)
+            except Exception as exc:  # noqa: BLE001 - one runtime failing never stops the next
+                print(f"⚠️ installing {name} (listed by the template) failed (non-fatal): {exc}")
+                continue
+            if done is not None:
+                print(f"🔧 {done.runtime} (listed by the template) install: {done.status}")
     task = asyncio.create_task(required())
     _required_installs.add(task)
     task.add_done_callback(_required_installs.discard)
