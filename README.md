@@ -12,7 +12,7 @@
 
 **Build, observe and measure agentic work — locally, across every coding agent you use.**
 
-One environment for Claude Code, Codex, OpenClaw, Hermes and Antigravity.<br>
+One environment for Claude Code, Codex, OpenClaw, Hermes, Antigravity and Grok Build.<br>
 Every project, session, todo and cost on one screen. Measure output, not just tokens.
 
 [Quick start](#quick-start) · [Capabilities](#key-capabilities) · [Supported agents](#supported-agents) · [How it works](#how-it-works) · [Docs](https://docs.quirq.dev) · [Contributing](#contributing)
@@ -48,7 +48,7 @@ curl -fsSL https://quirq.ai/install | sh      # then open http://localhost:5002/
 - 👀 **Watch your agents work** — see which agent is active in which project right now, what it touched, and what it's been doing session by session.
 - 🗂️ **Your whole workspace in one place** — every folder is a project. Files, git history, todos and live agent activity, browsable from one screen instead of five terminals.
 - ✅ **Manage the work, not the chat** — todos per project, kept up to date as agents check them off, so you always know what's done and what's next.
-- 🔌 **One API for every agent** — `POST /api/chat/prompt`, read an SSE stream. Claude Code chats on storm, XO's session engine; OpenClaw, Hermes and the others through their own chat path; switch with one environment variable.
+- 🔌 **One API for every agent** — `POST /api/chat/prompt`, read an SSE stream. Claude Code, Codex, Antigravity and Grok Build chat on storm, XO's session engine; OpenClaw, Hermes and Grok Bot through their own `{stream_id}` path; switch with one environment variable.
 - 📡 **Sessions across runtimes** — session telemetry from every agent that exposes it, side by side, whichever one you're chatting with.
 - 📈 **Know what it cost** — tokens, cost, per-model and per-tool breakdowns in one shape regardless of runtime.
 - 🕰️ **See how it grew** — every project's git history in parallel lanes; open any commit as a 3D city map where building height is the churn.
@@ -117,8 +117,8 @@ git clone https://github.com/quirq-ai/xo-space && cd xo-space
 
 | Key | What it does | Default |
 |---|---|---|
-| `AGENT_NAME` | Which agent handles chat: `claude_code`, `codex`, `openclaw`, `hermes`, `antigravity`, `grokbot` | `claude_code` |
-| `XO_PROJECTS_ROOT` | Your workspace — the directory whose sub-folders are projects | the directory you ran the installer from |
+| `AGENT_NAME` | Which agent handles chat: `claude_code`, `codex`, `openclaw`, `hermes`, `antigravity`, `grokbot`, `grok_build` | `claude_code` |
+| `XO_PROJECTS_ROOT` | Your workspace — the directory whose sub-folders are projects | installer: the directory you ran it from. Unset in Python (`server.py` without the installer) falls back to `~` |
 | `QUIRQ_STATE_ROOT` | Machine-local state: runtime config, saved credentials, watcher cursors, logs. Must not be inside a project | `./.quirq` in that directory |
 | `AI_WORKSPACE_ROOT` | Shown as the AI workspace path in the runtime configuration report; nothing is started there | same as `XO_PROJECTS_ROOT` |
 | `HOST`, `PORT` | Where the server listens. Loopback only by default. The API has no login, so `HOST=0.0.0.0` lets every device on your network read and change your files: use it only on a network you trust | `127.0.0.1`, `5002` |
@@ -165,10 +165,11 @@ Pick the active agent with `AGENT_NAME` (or from the Setup tab). Agents that exp
 | Agent | `AGENT_NAME` | Chat | Sessions | Notes |
 |---|:---:|:---:|:---:|---|
 | **Claude Code** | `claude_code` | ✅ | ✅ | `claude` CLI subprocess; the default when nothing is configured |
-| **Codex** | `codex` | ✅ | ✅ | `codex exec` subprocess |
+| **Codex** | `codex` | ✅ | ✅ | storm: `codex app-server` per session; oneshot titles still `codex exec` |
 | **OpenClaw** | `openclaw` | ✅ | ✅ | HTTP gateway on `:18789` |
 | **Hermes** | `hermes` | ✅ | ✅ | HTTP gateway on `:8642`, one per profile |
-| **Antigravity** | `antigravity` | ✅ | ✅ | `agy` CLI subprocess + Google OAuth |
+| **Antigravity** | `antigravity` | ✅ | ✅ | `agy` CLI subprocess + Google OAuth; install through Google's own installer |
+| **Grok Build** | `grok_build` | ✅ | ✅ | `grok agent stdio` over ACP; plan usage stays in the grok app |
 | **Grok Bot** | `grokbot` | partial | partial | External host gateway on `:1340`; replies arrive after polling. Text history comes from the gateway for Space-indexed chats. No Space project/MCP/model selection, usage, status integrations, Agents management, telemetry or prompt suggestions. See [Grok Bot limits](#grok-bot-limits). |
 | **Your own** | `<name>` | ✅ | ✅ | Drop `config/agents/<name>/` + `services/cowork_agent/adapters/<name>/` — auto-discovered, no core edits. Guide: [DEVELOPING.md §4](DEVELOPING.md) |
 
@@ -263,7 +264,7 @@ remain unverified on a live host.
                  (each agent's own on-disk state)
 ```
 
-**A chat turn on storm** (an agent with a storm runtime: Claude Code today):
+**A chat turn on storm** (Claude Code, Codex, Antigravity or Grok Build):
 
 ```bash
 # 1. Send the prompt — returns at once; the engine runs the turn
@@ -277,10 +278,13 @@ curl -N http://localhost:5002/api/chat/sessions/cse_4f2a.../stream
 ```
 
 Send the next message with `"session_id"`; `POST /api/chat/abort {"session_id": …}`
-stops the turn. **An agent without a runtime** (OpenClaw, Hermes, Grok Bot) keeps
-its two calls: the prompt answers `{"stream_id", "session_id"}`, and
-`GET /api/chat/stream/{stream_id}` streams `text-delta` … `done`. Codex and
-Antigravity chat again when their storm runtimes land.
+stops the turn. Founder Stop/pause/paid: `GET`/`POST /api/chat/intent*`. Remote
+Control (Claude Code native login, Codex pairing codes): `/api/remote-control/*`.
+**An agent without a runtime** (OpenClaw, Hermes, Grok Bot) keeps its two calls:
+the prompt answers `{"stream_id", "session_id"}`, and
+`GET /api/chat/stream/{stream_id}` streams `text-delta` … `done`. The unregistered
+Space Chat view (`space_ui/js/views/chat.js`) still speaks that `{stream_id}`
+contract and does not follow a storm session.
 
 The router never knows which agent it is talking to. Each agent lives in `services/cowork_agent/adapters/<name>/` behind one interface ([`BaseAgentAdapter`](services/cowork_agent/adapters/base.py)), and a background watcher tails each agent's on-disk session files to build the workspace views. Architecture in depth: [DEVELOPING.md](DEVELOPING.md). Full API reference: `/docs` on a running server.
 
