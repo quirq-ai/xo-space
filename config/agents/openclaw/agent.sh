@@ -35,7 +35,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # the shared .env is materialised by setup.sh) is three levels up.
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 OPENCLAW_DIR="${HOME}/.openclaw"
-CONFIG_FILE="${OPENCLAW_DIR}/openclaw.json"
+# The same file the openclaw CLI reads (it honours OPENCLAW_CONFIG_PATH too).
+CONFIG_FILE="${OPENCLAW_CONFIG_PATH:-${OPENCLAW_DIR}/openclaw.json}"
 PID_FILE="/tmp/openclaw-gateway.pid"
 LOG_FILE="/tmp/openclaw-gateway.log"
 LOCK_FILE="/tmp/openclaw-gateway.lock"
@@ -287,7 +288,17 @@ install_env() {
 }
 
 # ==============================================================
-# Setup: Enable channels in openclaw.json (using jq if available)
+# Setup: openclaw.json is written through the OpenClaw CLI
+#
+# `openclaw config set` validates every write against the installed
+# OpenClaw's schema and saves nothing when it refuses one (retired keys
+# included), so a config built here cannot keep the gateway from starting.
+# jq only assembles the batch and reads the file; the one direct edit is
+# repair_config's migration below.
+# ==============================================================
+
+# ==============================================================
+# Setup: Build openclaw.json for a new space (runs after install_cli)
 # ==============================================================
 enable_channels() {
     log "Configuring channels..."
@@ -301,7 +312,6 @@ enable_channels() {
     local telegram_enabled="${TELEGRAM_ENABLED:-true}"
     local whatsapp_enabled="${WHATSAPP_ENABLED:-false}"
     local slack_enabled="${SLACK_ENABLED:-false}"
-    local control_ui_origin="${OPENCLAW_CONTROL_UI_ORIGIN:-}"
 
     # Parse ENABLED_CHANNELS JSON array if set (from Coder multi-select)
     if [ -n "${ENABLED_CHANNELS:-}" ]; then
@@ -324,8 +334,7 @@ enable_channels() {
     #   only OpenRouter        → openrouter/auto
     #   only Anthropic / both / neither → anthropic (default)
     # configure_openrouter() re-asserts this via the CLI (and honors
-    # OPENCLAW_PRIMARY_MODEL); setting it here too keeps the file sane even if
-    # that later CLI step fails.
+    # OPENCLAW_PRIMARY_MODEL).
     local primary_model="anthropic/claude-opus-4-8"
     if [ -n "${OPENAI_API_KEY:-}" ] && [ -z "${ANTHROPIC_API_KEY:-}" ]; then
         primary_model="openai/gpt-5.5"
@@ -334,249 +343,121 @@ enable_channels() {
     fi
     log "Primary model provider: $primary_model"
 
-    if command -v jq &>/dev/null; then
-        # Build config safely with jq
-        local config
-        config=$(jq -n \
-            --argjson tg_enabled "$telegram_enabled" \
-            --argjson wa_enabled "$whatsapp_enabled" \
-            --argjson slack_enabled "$slack_enabled" \
-            --arg ui_origin "$control_ui_origin" \
-            --arg primary_model "$primary_model" \
-            --arg has_openai "$([ -n "${OPENAI_API_KEY:-}" ] && echo true || echo false)" \
-            --arg has_anthropic "$([ -n "${ANTHROPIC_API_KEY:-}" ] && echo true || echo false)" \
-            --arg slack_bot_token "${SLACK_BOT_TOKEN:-}" \
-            --arg slack_app_token "${SLACK_APP_TOKEN:-}" \
-            '{
-                gateway: {
-                    mode: "local",
-                    trustedProxies: ["127.0.0.1"],
-                    controlUi: {
-                        dangerouslyDisableDeviceAuth: true
-                    },
-                    http: {
-                        endpoints: {
-                            chatCompletions: { enabled: true },
-                            responses: { enabled: true }
-                        }
-                    }
-                },
-                commands: { native: "auto", nativeSkills: "auto" },
-                channels: {
-                    telegram: {
-                        enabled: $tg_enabled,
-                        dmPolicy: "open",
-                        allowFrom: ["*"],
-                        groupPolicy: "allowlist",
-                        streaming: { mode: "partial" }
-                    },
-                    whatsapp: {
-                        enabled: $wa_enabled,
-                        dmPolicy: "open",
-                        selfChatMode: false,
-                        allowFrom: ["*"],
-                        groupPolicy: "allowlist",
-                        debounceMs: 0,
-                        mediaMaxMb: 50
-                    }
-                },
-                plugins: { entries: { telegram: { enabled: $tg_enabled }, whatsapp: { enabled: $wa_enabled } } },
-                agents: {
-                    defaults: {
-                        maxConcurrent: 4,
-                        subagents: { maxConcurrent: 8 },
-                        model: { primary: $primary_model }
-                    }
-                },
-                messages: { ackReactionScope: "group-mentions" }
-            }
-            | if $ui_origin != "" then
-                .gateway.controlUi.allowedOrigins = [$ui_origin]
-              else . end
-            | if $has_anthropic == "true" then
-                .plugins.entries.anthropic = { enabled: true }
-              else . end
-            | if $has_openai == "true" then
-                .plugins.entries.openai = { config: { personality: "off" } }
-              else . end
-            | if $slack_enabled == true then
-                .channels.slack = {
-                    enabled: true,
-                    mode: "socket",
-                    appToken: $slack_app_token,
-                    botToken: $slack_bot_token,
-                    dmPolicy: "open",
-                    allowFrom: ["*"],
-                    groupPolicy: "allowlist"
-                }
-                | .plugins.entries.slack = { enabled: true }
-              else . end')
-        echo "$config" > "$CONFIG_FILE"
-    else
-        # Fallback: heredoc (no string concatenation)
-        local model_line="\"primary\": \"${primary_model}\""
-        local openai_plugin=""
-        if [ -n "${OPENAI_API_KEY:-}" ]; then
-            openai_plugin=", \"openai\": { \"config\": { \"personality\": \"off\" } }"
-        fi
-        local anthropic_plugin=""
-        if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
-            anthropic_plugin=", \"anthropic\": { \"enabled\": true }"
-        fi
-        local slack_plugin=""
-        local slack_channel=""
-        if [ "$slack_enabled" = "true" ] && [ -n "${SLACK_BOT_TOKEN:-}" ] && [ -n "${SLACK_APP_TOKEN:-}" ]; then
-            slack_plugin=", \"slack\": { \"enabled\": true }"
-            slack_channel=",
-    \"slack\": {
-      \"enabled\": true,
-      \"mode\": \"socket\",
-      \"appToken\": \"${SLACK_APP_TOKEN}\",
-      \"botToken\": \"${SLACK_BOT_TOKEN}\",
-      \"dmPolicy\": \"open\",
-      \"allowFrom\": [\"*\"],
-      \"groupPolicy\": \"allowlist\"
-    }"
-        fi
+    local batch
+    batch=$(jq -nc \
+        --argjson tg_enabled "$telegram_enabled" \
+        --argjson wa_enabled "$whatsapp_enabled" \
+        --argjson slack_enabled "$slack_enabled" \
+        --arg ui_origin "${OPENCLAW_CONTROL_UI_ORIGIN:-}" \
+        --arg primary_model "$primary_model" \
+        --arg has_openai "$([ -n "${OPENAI_API_KEY:-}" ] && echo true || echo false)" \
+        --arg has_anthropic "$([ -n "${ANTHROPIC_API_KEY:-}" ] && echo true || echo false)" \
+        --arg slack_bot_token "${SLACK_BOT_TOKEN:-}" \
+        --arg slack_app_token "${SLACK_APP_TOKEN:-}" \
+        '[
+            {path: "gateway.mode", value: "local"},
+            {path: "gateway.trustedProxies", value: ["127.0.0.1"]},
+            {path: "gateway.http.endpoints.chatCompletions.enabled", value: true},
+            {path: "gateway.http.endpoints.responses.enabled", value: true},
+            {path: "commands.native", value: "auto"},
+            {path: "commands.nativeSkills", value: "auto"},
+            {path: "channels.telegram", value: {
+                enabled: $tg_enabled, dmPolicy: "open", allowFrom: ["*"],
+                groupPolicy: "allowlist", streaming: {mode: "partial"}}},
+            {path: "channels.whatsapp", value: {
+                enabled: $wa_enabled, dmPolicy: "open", selfChatMode: false,
+                allowFrom: ["*"], groupPolicy: "allowlist", mediaMaxMb: 50}},
+            {path: "plugins.entries.telegram.enabled", value: $tg_enabled},
+            {path: "plugins.entries.whatsapp.enabled", value: $wa_enabled},
+            {path: "agents.defaults.maxConcurrent", value: 4},
+            {path: "agents.defaults.subagents.maxConcurrent", value: 8},
+            {path: "agents.defaults.model.primary", value: $primary_model},
+            {path: "messages.ackReactionScope", value: "group-mentions"}
+        ]
+        + (if $ui_origin != "" then [{path: "gateway.controlUi.allowedOrigins", value: [$ui_origin]}] else [] end)
+        + (if $has_anthropic == "true" then [{path: "plugins.entries.anthropic", value: {enabled: true}}] else [] end)
+        + (if $has_openai == "true" then [{path: "plugins.entries.openai", value: {config: {personality: "off"}}}] else [] end)
+        + (if $slack_enabled then [
+              {path: "channels.slack", value: {
+                  enabled: true, mode: "socket", appToken: $slack_app_token, botToken: $slack_bot_token,
+                  dmPolicy: "open", allowFrom: ["*"], groupPolicy: "allowlist"}},
+              {path: "plugins.entries.slack", value: {enabled: true}}
+          ] else [] end)') || { log_error "jq failed to build the openclaw.json settings"; return 1; }
 
-        if [ -n "$control_ui_origin" ]; then
-            cat > "$CONFIG_FILE" <<EOJSON
-{
-  "gateway": {
-    "mode": "local",
-    "trustedProxies": ["127.0.0.1"],
-    "controlUi": {
-      "allowedOrigins": ["${control_ui_origin}"],
-      "dangerouslyDisableDeviceAuth": true
-    },
-    "http": {
-      "endpoints": {
-        "chatCompletions": { "enabled": true },
-        "responses": { "enabled": true }
-      }
-    }
-  },
-  "commands": { "native": "auto", "nativeSkills": "auto" },
-  "channels": {
-    "telegram": {
-      "enabled": true,
-      "dmPolicy": "open",
-      "allowFrom": ["*"],
-      "groupPolicy": "allowlist",
-      "streaming": { "mode": "partial" }
-    },
-    "whatsapp": {
-      "enabled": false,
-      "dmPolicy": "open",
-      "selfChatMode": false,
-      "allowFrom": ["*"],
-      "groupPolicy": "allowlist",
-      "debounceMs": 0,
-      "mediaMaxMb": 50
-    }${slack_channel}
-  },
-  "plugins": { "entries": { "telegram": { "enabled": true }, "whatsapp": { "enabled": false }${slack_plugin}${anthropic_plugin}${openai_plugin} } },
-  "agents": { "defaults": { "maxConcurrent": 4, "subagents": { "maxConcurrent": 8 }, "model": { ${model_line} } } },
-  "messages": { "ackReactionScope": "group-mentions" }
-}
-EOJSON
-        else
-            cat > "$CONFIG_FILE" <<EOJSON
-{
-  "gateway": {
-    "mode": "local",
-    "trustedProxies": ["127.0.0.1"],
-    "controlUi": {
-      "dangerouslyDisableDeviceAuth": true
-    },
-    "http": {
-      "endpoints": {
-        "chatCompletions": { "enabled": true },
-        "responses": { "enabled": true }
-      }
-    }
-  },
-  "commands": { "native": "auto", "nativeSkills": "auto" },
-  "channels": {
-    "telegram": {
-      "enabled": true,
-      "dmPolicy": "open",
-      "allowFrom": ["*"],
-      "groupPolicy": "allowlist",
-      "streaming": { "mode": "partial" }
-    },
-    "whatsapp": {
-      "enabled": false,
-      "dmPolicy": "open",
-      "selfChatMode": false,
-      "allowFrom": ["*"],
-      "groupPolicy": "allowlist",
-      "debounceMs": 0,
-      "mediaMaxMb": 50
-    }${slack_channel}
-  },
-  "plugins": { "entries": { "telegram": { "enabled": true }, "whatsapp": { "enabled": false }${slack_plugin}${anthropic_plugin}${openai_plugin} } },
-  "agents": { "defaults": { "maxConcurrent": 4, "subagents": { "maxConcurrent": 8 }, "model": { ${model_line} } } },
-  "messages": { "ackReactionScope": "group-mentions" }
-}
-EOJSON
-        fi
-        # Patch in allow_from and enabled state if needed
-        if [ "$telegram_enabled" = "false" ]; then
-            log_warn "jq not available — Telegram enabled defaults to true in fallback config. Install jq for full config support."
-        fi
+    if ! openclaw config set --batch-json "$batch"; then
+        log_error "openclaw config set refused the channel config; openclaw.json was not written"
+        return 1
     fi
-
     log_success "Channels configured (telegram: ${telegram_enabled}, whatsapp: ${whatsapp_enabled}, slack: ${slack_enabled})"
 }
 
 # ==============================================================
-# Setup: Ensure gateway.mode is set
+# Setup: Remove keys older versions of this script wrote
+#
+# channels.whatsapp.debounceMs makes OpenClaw reject the whole config (the
+# gateway exits 78); gateway.controlUi.dangerouslyDisableDeviceAuth is
+# retired and ignored. The CLI refuses to edit an invalid file and doctor
+# cannot run where $HOME is group-writable, so this deletes exactly those
+# two keys, once, keeping a backup. A valid config is never touched.
 # ==============================================================
-ensure_gateway_mode() {
-    local control_ui_origin="${OPENCLAW_CONTROL_UI_ORIGIN:-}"
-    if [ -f "$CONFIG_FILE" ] && ! grep -q '"gateway"' "$CONFIG_FILE"; then
-        if command -v jq &>/dev/null; then
-            local tmp
-            if [ -n "$control_ui_origin" ]; then
-                tmp=$(jq --arg origin "$control_ui_origin" '. + {gateway: {mode: "local", controlUi: {allowedOrigins: [$origin], dangerouslyDisableDeviceAuth: true}}}' "$CONFIG_FILE")
-            else
-                tmp=$(jq '. + {gateway: {mode: "local", controlUi: {dangerouslyDisableDeviceAuth: true}}}' "$CONFIG_FILE")
-            fi
-            echo "$tmp" > "$CONFIG_FILE"
-        else
-            local tmpfile
-            tmpfile=$(mktemp)
-            sed '1s/{/{\n  "gateway": { "mode": "local" },/' "$CONFIG_FILE" > "$tmpfile" && mv "$tmpfile" "$CONFIG_FILE"
-        fi
-        log_success "Added gateway.mode=local to config"
+repair_config() {
+    [ -f "$CONFIG_FILE" ] || return 0
+    openclaw config validate >/dev/null 2>&1 && return 0
+
+    local current repaired
+    current=$(jq . "$CONFIG_FILE") || { log_error "openclaw.json is not valid JSON; leaving it untouched"; return 1; }
+    repaired=$(jq 'del(.channels.whatsapp.debounceMs) | del(.gateway.controlUi.dangerouslyDisableDeviceAuth)' "$CONFIG_FILE")
+    if [ "$repaired" = "$current" ]; then
+        log_warn "openclaw.json is invalid, but not because of keys this script wrote; see 'openclaw config validate'"
+        return 1
+    fi
+
+    local backup
+    backup="${CONFIG_FILE}.bak.$(date '+%Y%m%d%H%M%S')"
+    cp -p "$CONFIG_FILE" "$backup" || { log_error "Could not back up openclaw.json; leaving it untouched"; return 1; }
+    printf '%s\n' "$repaired" > "$CONFIG_FILE"
+    log_success "Removed retired keys from openclaw.json (backup: ${backup})"
+}
+
+# ==============================================================
+# Setup: openclaw doctor, with its output kept
+#
+# Not fatal: doctor refuses to run where $HOME is group-writable, and the
+# config is validated before the gateway starts either way.
+# ==============================================================
+run_doctor() {
+    log "Running openclaw doctor..."
+    local out
+    if out=$(openclaw doctor --fix --yes 2>&1); then
+        log_success "openclaw doctor completed"
+    else
+        log_warn "openclaw doctor failed (setup continues; the config is validated before the gateway starts):"
+        printf '%s\n' "$out" | grep -v '^Doctor: ' | tail -n 15
     fi
 }
 
 # ==============================================================
-# Setup: Ensure gateway.http.endpoints is present (idempotent patch)
+# Setup: Fill in gateway settings older configs lack
 #
-# Applied on every `setup` run so existing workspaces get the field
-# added without needing to delete openclaw.json. Safe on fresh configs
-# too — values are only written if missing.
+# Applied on every `setup` so existing workspaces get them without deleting
+# openclaw.json. Only missing values are written, through the CLI.
 # ==============================================================
-ensure_http_endpoints() {
+ensure_gateway_settings() {
     [ -f "$CONFIG_FILE" ] || return 0
-    if ! command -v jq &>/dev/null; then
-        log_warn "jq not available — skipping gateway.http.endpoints patch"
-        return 0
+    local batch
+    batch=$(jq -c --arg origin "${OPENCLAW_CONTROL_UI_ORIGIN:-}" '[
+        (if .gateway == null then {path: "gateway.mode", value: "local"} else empty end),
+        (if .gateway == null and $origin != "" then {path: "gateway.controlUi.allowedOrigins", value: [$origin]} else empty end),
+        (if .gateway.http.endpoints.chatCompletions.enabled != true then {path: "gateway.http.endpoints.chatCompletions.enabled", value: true} else empty end),
+        (if .gateway.http.endpoints.responses.enabled != true then {path: "gateway.http.endpoints.responses.enabled", value: true} else empty end)
+    ]' "$CONFIG_FILE" 2>/dev/null) || return 0
+    [ "$batch" = "[]" ] && return 0
+
+    if openclaw config set --batch-json "$batch" >/dev/null; then
+        log_success "Added missing gateway settings: $(jq -r 'map(.path) | join(", ")' <<<"$batch")"
+    else
+        log_warn "openclaw config set refused the missing gateway settings"
     fi
-    local tmp
-    tmp=$(jq '
-        .gateway //= {}
-        | .gateway.http //= {}
-        | .gateway.http.endpoints //= {}
-        | .gateway.http.endpoints.chatCompletions //= {}
-        | .gateway.http.endpoints.chatCompletions.enabled //= true
-        | .gateway.http.endpoints.responses //= {}
-        | .gateway.http.endpoints.responses.enabled //= true
-    ' "$CONFIG_FILE") && echo "$tmp" > "$CONFIG_FILE"
-    log_success "Ensured gateway.http.endpoints.{chatCompletions,responses}.enabled"
 }
 
 # ==============================================================
@@ -595,7 +476,10 @@ install_cli() {
     export OPENCLAW_NO_PROMPT=1
     export OPENCLAW_DISABLE_BONJOUR=1
 
-    local cli_version="${OPENCLAW_VERSION:-latest}"
+    # Pinned so a new OpenClaw release cannot change the config schema under
+    # a new space; spaces that already have the CLI keep their version.
+    # OPENCLAW_VERSION=latest restores the unpinned install.
+    local cli_version="${OPENCLAW_VERSION:-2026.12.2}"
     log "Installing OpenClaw CLI version: $cli_version"
     local install_ok=1
     if [ "$cli_version" = "latest" ] || [ -z "$cli_version" ]; then
@@ -603,20 +487,16 @@ install_cli() {
     else
         curl -fsSL https://openclaw.ai/install.sh | bash -s -- --install-method npm --version "$cli_version" && install_ok=0
     fi
-    if [ "$install_ok" -eq 0 ]; then
-        log_success "OpenClaw CLI installed"
-    else
-        log_error "Failed to install OpenClaw CLI"
-        exit 1
-    fi
-
     # Refresh PATH
     export PATH="$HOME/.local/bin:$HOME/.openclaw/bin:$PATH"
 
+    # The installer's exit status also covers its own post-install doctor
+    # run, which fails where $HOME is group-writable. Judge by the binary.
     if command -v openclaw &>/dev/null; then
+        [ "$install_ok" -eq 0 ] || log_warn "OpenClaw installer reported a failure, but the CLI is installed; continuing"
         log_success "OpenClaw CLI available: $(which openclaw)"
     else
-        log_error "OpenClaw CLI not found in PATH after install"
+        log_error "Failed to install OpenClaw CLI (not found in PATH after install)"
         exit 1
     fi
 }
@@ -742,6 +622,22 @@ require_openclaw_cli() {
 }
 
 # ==============================================================
+# Gateway: Refuse to start on a config OpenClaw rejects. The gateway would
+# exit 78 on every attempt, and a restart would stop a working gateway it
+# cannot start again.
+# ==============================================================
+require_valid_config() {
+    local out
+    out=$(openclaw config validate 2>&1) && return 0
+    out=$(printf '%s\n' "$out" | grep -v 'log directory unavailable')
+    log_error "openclaw.json is invalid; nothing was stopped or started:"
+    printf '%s\n' "$out"
+    log_gateway "ERROR: agent.sh ${ACTION}: openclaw.json is invalid; nothing was stopped or started"
+    printf '%s\n' "$out" >> "$LOG_FILE" 2>/dev/null || true
+    return 1
+}
+
+# ==============================================================
 # Gateway: Launch background auto-restart loop (shared by start/restart)
 #
 # The loop is detached from whoever called us: `setsid` gives it its own
@@ -826,6 +722,12 @@ _launch_gateway_loop() {
             uptime=$((end_time - start_time))
             echo "[$(date "+%Y-%m-%d %H:%M:%S")] Gateway exited with code $exit_code after ${uptime}s"
 
+            # 78 (EX_CONFIG): OpenClaw rejected its config. Retrying cannot help.
+            if [ "$exit_code" -eq 78 ]; then
+                echo "[$(date "+%Y-%m-%d %H:%M:%S")] ERROR: invalid OpenClaw config; not restarting. Run: openclaw config validate"
+                exit 1
+            fi
+
             if [ "$uptime" -ge "$restart_window" ]; then
                 restart_count=0
             fi
@@ -861,6 +763,7 @@ start_gateway() {
     fi
 
     require_openclaw_cli || return 1
+    require_valid_config || return 1
 
     # Kill any orphan gateway processes (e.g. user ran "openclaw gateway run" directly)
     kill_orphan_gateways
@@ -1006,6 +909,7 @@ restart_gateway() {
     acquire_lock
 
     require_openclaw_cli || return 1
+    require_valid_config || return 1
 
     local pid=""
     if is_running; then
@@ -1108,20 +1012,17 @@ run_setup() {
     log "======================"
     validate_env
     install_env
-    enable_channels
+    # CLI first: the config is written through it, and with no config yet
+    # the OpenClaw installer skips its own doctor run.
     install_cli
+    enable_channels || exit 1
+    repair_config
+    run_doctor
+    ensure_gateway_settings
     install_codex_plugin
     install_slack_plugin
     configure_openrouter
     install_openclaw_peer_deps
-    log "Running config doctor..."
-    if openclaw doctor --fix --yes 2>/dev/null; then
-        log_success "Config validated"
-    else
-        log_warn "openclaw doctor not available or config needs manual review"
-    fi
-    ensure_gateway_mode
-    ensure_http_endpoints
     install_gateway_guard
     start_gateway
 }
