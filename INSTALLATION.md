@@ -228,7 +228,7 @@ Every value is overridable from the environment:
 |---|---|
 | `PORT` | `5002` |
 | `HOST` | `127.0.0.1` |
-| `XO_PROJECTS_ROOT` | the launch directory |
+| `XO_PROJECTS_ROOT` | installer: the launch directory. `server.py` without it falls back to `~` |
 | `QUIRQ_STATE_ROOT` | `./.quirq` |
 | `QUIRQ_APP_DIR` | `./xo-space` |
 | `QUIRQ_SOURCE_REF` | `main` |
@@ -268,6 +268,65 @@ directory directly inside the projects root, as `./.quirq` is. Project
 enumeration skips dot-prefixed entries, so it can never be mistaken for a
 project. A visible `./quirq` state root, or one nested deeper, is still
 rejected.
+
+## Installer trust
+
+The installer only runs from a checkout nobody else can change. It checks
+the script's directory (and, when you run the one-liner from inside a
+checkout, the launch directory) for owner, world-writable parents, and
+ACLs, then **stops** rather than fall back to a managed clone over an
+untrusted tree. It never `git reset`s an untrusted tree. A managed, clean
+checkout on the tracked branch still fast-forwards with
+`git reset --hard FETCH_HEAD`.
+
+## Health checks
+
+`GET /api/doctor` is the read-only health report for the state root
+(Setup → Server → Technical details). Concurrent pages share one run; past
+60 s a caller gets `503 doctor_timeout` while the run continues. The one
+write is `POST /api/doctor/runtime-leftovers/{key}/move-aside`, which moves
+orphaned runtime history aside. It is refused with `409 doctor_identity_lost`
+when the folder is the earlier history of a project that still exists.
+
+Once a day, `services/upkeep/` looks at log shape and starts a repair only
+when it is needed. The repair packs and dedupes command and turn logs; it
+deletes no content.
+
+## OpenClaw gateway
+
+`config/agents/openclaw/agent.sh` owns setup, start, stop and restart.
+
+- **New config** is written with `openclaw config set --batch-json`, which
+  validates and refuses retired keys. The old hand-written templates are
+  gone (they set `channels.whatsapp.debounceMs`, which the gateway has
+  rejected since 2026.10: exit 78, ten retries, then give up).
+- **New installs** pin the CLI at 2026.12.2 (`OPENCLAW_VERSION` overrides;
+  `latest` restores the unpinned install).
+- **`agent.sh stop`** waits up to 90 s, then SIGKILL, so a busy gateway can
+  close plugins. **`restart`** always uses 10 s to fit `/gateway/restart`'s
+  30 s timeout. Start and restart refuse an invalid config; a gateway that
+  exits 78 is not retried.
+- Hermes is a separate gateway (`hermes gateway run` on `:8642`).
+
+## Remote Control
+
+API-only in this repo; Space UI has no button.
+
+- **Claude Code:** `POST /api/remote-control/start` runs
+  `claude remote-control` in `XO_RC_DIR` (default `~`). Native login only:
+  `~/.claude/.credentials.json` is required; token env vars are stripped.
+- **Codex:** the same routes start the app-server daemon. Pairing codes
+  from `POST /api/remote-control/pair` are credentials (body, never the URL,
+  never logged). `start`/`stop` may answer `pending` if they outlast 20 s;
+  `GET /api/remote-control/status` follows.
+
+## Antigravity CLI
+
+`agy` installs through Google's own installer
+(`curl -fsSL https://antigravity.google/cli/install.sh | bash`), which
+writes `~/.local/bin/agy` and runs `agy install` for PATH setup. XO lists
+models live (`agy --output-format json models`); there is no hard-coded
+catalog. `agy` has no uninstall or logout subcommand.
 
 ## Windows
 

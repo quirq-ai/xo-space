@@ -139,7 +139,7 @@ the clone itself your workspace and puts state in `./.quirq` — both are
 gitignored. To boot a specific backend:
 
 ```bash
-AGENT_NAME=claude_code venv/bin/python server.py   # or codex, openclaw, hermes, antigravity
+AGENT_NAME=claude_code venv/bin/python server.py   # or codex, openclaw, hermes, antigravity, grok_build, grokbot
 ```
 
 The server runs its boot hooks (`config/agents/<name>/setup.sh`,
@@ -153,7 +153,8 @@ These are the invariants the architecture depends on. They are enforced in
 review, and some by tests.
 
 1. **The modularity invariant.** Core code never names a specific agent
-   (`claude_code`, `codex`, `openclaw`, `hermes`, `antigravity`). Agent-specific
+   (`claude_code`, `codex`, `openclaw`, `hermes`, `antigravity`, `grok_build`,
+   `grokbot`). Agent-specific
    code lives in exactly two trees: `services/cowork_agent/adapters/<name>/`
    and `config/agents/<name>/`. Everything else
    resolves the active agent from `AGENT_NAME` through one seam,
@@ -202,7 +203,8 @@ No core edits. `config/agents/<name>/manifest.json` + `capabilities.json`, and
 `services/cowork_agent/adapters/<name>/adapter.py` with a `BaseAgentAdapter`
 subclass implementing `run`, `stream`, `adapter_name`. Add only the optional
 capability modules you need (`usage.py`, `models.py`, `sessions.py`,
-`routes.py`); the rest degrade to empty/501. Boot it with
+`routes.py`, or a `runtime/` package to chat on storm); the rest degrade to
+empty/501. A runtime ships no `routes.py`. Boot it with
 `AGENT_NAME=<name>` and run the validation below. Walkthrough: DEVELOPING.md §4.
 
 ### Changing the Space UI
@@ -229,7 +231,7 @@ venv/bin/python -m unittest discover -s tests -t .
 
 # 2. Import gate: the app must build under every runtime, and route counts
 #    differ by design — read them, don't assert them.
-for a in claude_code codex openclaw hermes antigravity grokbot; do
+for a in claude_code codex openclaw hermes antigravity grokbot grok_build; do
   AGENT_NAME=$a venv/bin/python -c "import server; print('$a', len(server.app.openapi()['paths']))"
 done
 
