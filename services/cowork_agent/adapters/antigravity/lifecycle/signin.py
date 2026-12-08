@@ -2,7 +2,10 @@
 in a browser to log in with Google:`` and a Google OAuth URL, then reads the
 pasted authorization code (or the landing page's full URL) from stdin. A
 rejected code prints ``couldn't log in: token exchange failed: …
-"invalid_grant" …`` and exits 1. Success is agy's token file landing."""
+"invalid_grant" …`` and exits 1. Signed in, it prints ``Logged in as …``
+and exits 0. It runs over a login already there too (a fresh link; one left
+unfinished keeps the old token), so "Sign in again" refreshes or switches
+the account: ``relogin``, success being its exit 0 with the token file there."""
 
 from __future__ import annotations
 
@@ -37,4 +40,4 @@ def code(pasted: str) -> str:
 
 
 SIGN_IN = SignIn(style="paste_code", argv=("acp", "--login"), auth_url=auth_url, code=code, landed=own_login,
-                 env={"AGY_CLI_DISABLE_AUTO_UPDATE": "true"})        # agy reads "true"; it ignores "1"
+                 relogin=True, env={"AGY_CLI_DISABLE_AUTO_UPDATE": "true"})        # agy reads "true"; it ignores "1"

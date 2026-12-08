@@ -77,8 +77,10 @@ echo "Then paste the authorization code, or the full URL of the page you land on
 read -r code
 if [ "$code" = "good-code" ]; then
   mkdir -p "$(dirname "$token")"
-  printf '{"token": {"refresh_token": "r"}, "auth_method": "consumer"}' > "$token"
-  sleep 30
+  printf '{"token": {"refresh_token": "r2"}, "auth_method": "consumer"}' > "$token"
+  echo "Logged in as a@b.c."
+  sleep 0.3
+  exit 0
 fi
 echo "couldn't log in: token exchange failed: oauth2: \\"invalid_grant\\" \\"Bad Request\\""
 sleep 0.3
@@ -114,7 +116,7 @@ SCENARIOS = {
     "codex_already_signed_in": ("/connect/codex", [], {"codex": CODEX.replace("{exit}", "0")}, "logins"),
     "agy_success": ("/connect/antigravity", ["good-code"], {"agy": AGY.replace("{fail}", "0")}, None),
     "agy_rejected": ("/connect/antigravity", ["bad-code"], {"agy": AGY.replace("{fail}", "0")}, None),
-    "agy_already_signed_in": ("/connect/antigravity", ["unused"], {"agy": AGY.replace("{fail}", "0")}, "token"),
+    "agy_already_signed_in": ("/connect/antigravity", ["good-code"], {"agy": AGY.replace("{fail}", "0")}, "token"),
     "agy_update": ("/connect/antigravity/update", [], {"agy": AGY.replace("{fail}", "0")}, None),
     "agy_update_fails": ("/connect/antigravity/update", [], {"agy": AGY.replace("{fail}", "1")}, None),
 }
@@ -205,9 +207,9 @@ class GoldenConnectTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(record(name), golden[name])
 
-    def test_claude_and_codex_sign_in_again_over_a_login(self) -> None:
+    def test_claude_codex_and_agy_sign_in_again_over_a_login(self) -> None:
         golden = json.loads(GOLDEN.read_text())
-        for runtime in ("claude", "codex"):
+        for runtime in ("claude", "codex", "agy"):
             with self.subTest(runtime):
                 self.assertEqual(golden[f"{runtime}_already_signed_in"], golden[f"{runtime}_success"])
 

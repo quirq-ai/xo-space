@@ -336,14 +336,17 @@ class AccountTests(unittest.TestCase):
             token = Path(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
             token.parent.mkdir(parents=True)
 
-            def write(access: str, email: str = "a@b.c") -> None:
+            def write(access: str, email: str = "a@b.c", refresh: str = "r") -> None:
                 token.write_text(json.dumps({"auth_method": "consumer", "id_token_email": email,
-                                             "token": {"access_token": access, "refresh_token": "r"}}))
+                                             "token": {"access_token": access, "refresh_token": refresh}}))
             env = {"HOME": home}
             write("one")
             first = login.login_fingerprint(env)
             write("two")
             self.assertEqual(login.login_fingerprint(env), first)
+            write("two", refresh="r2")                                   # signed in again, same account
+            self.assertNotEqual(login.login_fingerprint(env), first)
+            write("two")
             write("two", email="x@y.z")
             self.assertNotEqual(login.login_fingerprint(env), first)
             self.assertTrue(login.logged_in(env))

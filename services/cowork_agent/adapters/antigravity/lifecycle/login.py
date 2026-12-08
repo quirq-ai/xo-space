@@ -5,9 +5,11 @@ variables only, never a vendor call (storm ch 04 §10).
   access token itself) or an access token not yet expired, or ADC or a
   gateway key is configured.
 * ``login_fingerprint``: a digest of who agy is signed in as (its token
-  file's sign-in method and account email, and the key variables). agy
-  rewrites the file each time it refreshes its access token (hourly), so the
-  tokens themselves are left out: a refresh is not a new login. A session
+  file's sign-in method, account email and a digest of its refresh token,
+  and the key variables). agy rewrites the file each time it refreshes its
+  access token (hourly) but keeps the refresh token, so the access token is
+  left out: a refresh is not a new login, while signing in again (even to
+  the same account) issues a new refresh token and is one. A session
   compares it at each turn boundary; a change means the person connected,
   disconnected or switched accounts, and the engine recycles the session.
 * ``account_fingerprint``: a stable, non-secret label of the account, so the
@@ -53,8 +55,10 @@ def _identity(environ: Mapping[str, str] | None) -> str:
     if data.get("unreadable"):
         return "unreadable"
     token = data.get("token") if isinstance(data.get("token"), dict) else {}
-    return "\0".join((str(data.get("auth_method") or ""), str(data.get("id_token_email") or ""),
-                      "refresh" if token.get("refresh_token") else "access" if token.get("access_token") else ""))
+    refresh = token.get("refresh_token")
+    held = ("refresh:" + hashlib.sha256(str(refresh).encode()).hexdigest() if refresh
+            else "access" if token.get("access_token") else "")
+    return "\0".join((str(data.get("auth_method") or ""), str(data.get("id_token_email") or ""), held))
 
 
 def login_fingerprint(environ: Mapping[str, str] | None = None) -> str:
