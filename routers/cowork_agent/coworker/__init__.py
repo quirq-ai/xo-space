@@ -5,5 +5,6 @@ Space's core routes so the core stays small."""
 from fastapi import APIRouter
 
 from .versions import router as versions_router
+from .apps import router as apps_router
 
-coworker_routers: list[APIRouter] = [versions_router]
+coworker_routers: list[APIRouter] = [versions_router, apps_router]

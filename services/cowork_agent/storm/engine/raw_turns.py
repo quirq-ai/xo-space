@@ -191,7 +191,7 @@ class RawTurnLog:
         folder.mkdir(mode=FOLDER_MODE, parents=True, exist_ok=True)
         if folder.stat().st_mode & 0o777 != FOLDER_MODE:
             folder.chmod(FOLDER_MODE)
-        fd = os.open(folder / f"{turn_id}.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, FILE_MODE)
+        fd = os.open(folder / f"{turn_id}.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_CLOEXEC", 0), FILE_MODE)
         self._file = (turn_id, fd)
         return fd
 

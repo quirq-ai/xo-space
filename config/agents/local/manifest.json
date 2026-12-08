@@ -1,0 +1,15 @@
+{
+  "name": "local",
+  "binary": "",
+  "install_url": "https://github.com/ggml-org/llama.cpp",
+  "home_dir": "~/.quirq/local-model",
+  "env_file": "~/.quirq/local-model/.env",
+  "config_file": "~/.quirq/local-model/config.json",
+  "agents_dir": "~/.quirq/local-model/sessions",
+  "workspace_dir": "~",
+  "cwd": "~",
+  "api": {"session_header": ""},
+  "model_prefix": "local",
+  "model_capabilities": {"function_calling": true, "vision": false, "reasoning": false, "json_output": true},
+  "project_config_paths": []
+}

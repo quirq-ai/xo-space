@@ -24,7 +24,7 @@ in place is left untouched.
 from __future__ import annotations
 
 import contextlib
-import fcntl
+from services.storage import filelock as fcntl
 import hashlib
 import json
 import os

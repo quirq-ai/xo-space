@@ -43,6 +43,22 @@ curl -fsSL https://quirq.ai/install | sh      # then open http://localhost:5002/
 
 ---
 
+## Local model runtime
+
+Set `AGENT_NAME=local`, `XO_LOCAL_ENABLED=true`,
+`XO_LOCAL_BASE_URL=http://127.0.0.1:8090/v1`, and `XO_LOCAL_MODEL` to the loaded
+model ID to connect an OpenAI-compatible server on this computer. Coworker's
+**Settings > Runtimes > Local model** can discover models, test the connection,
+and save it. Requests go through Space, including streamed replies, XO's
+coordination tools, and permission-checked file tools. No cloud key is needed
+for a local server without authentication.
+
+This runtime provides text and scoped file work; shell commands, web tools,
+images, and subagents are unavailable. Optional model-server credentials are
+kept in the state root's secrets folder and never returned to the browser.
+The local Windows launcher uses `scripts/local_server.py` with explicit state
+and project roots to start chat without integration installers or pollers.
+
 ## Key capabilities
 
 - 👀 **Watch your agents work** — see which agent is active in which project right now, what it touched, and what it's been doing session by session.

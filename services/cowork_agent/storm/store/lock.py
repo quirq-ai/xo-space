@@ -11,7 +11,7 @@ leaves it stuck.
 
 from __future__ import annotations
 
-import fcntl
+from services.storage import filelock as fcntl
 import os
 from pathlib import Path
 
@@ -45,11 +45,15 @@ class EngineLock:
     def acquire(cls, path: Path | None = None) -> "EngineLock":
         path = path or lock_path()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0), 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            holder = os.pread(fd, 32, 0).decode(errors="replace").strip()
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                holder = os.read(fd, 32).decode(errors="replace").strip()
+            except OSError:  # Windows also denies reads of another process's locked byte.
+                holder = ""
             os.close(fd)
             raise EngineElsewhere(path, f"pid {holder}" if holder.isdigit() else "unknown pid") from None
         except BaseException:
@@ -57,7 +61,8 @@ class EngineLock:
             raise
         # Only for a person reading the file: the lock itself is the flock.
         os.ftruncate(fd, 0)
-        os.pwrite(fd, f"{os.getpid()}\n".encode(), 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, f"{os.getpid()}\n".encode())
         return cls(path, fd)
 
     @property

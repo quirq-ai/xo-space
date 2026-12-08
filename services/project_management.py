@@ -56,7 +56,7 @@ CHECK_TIMEOUT = 15.0
 DISPLAY_NAME_MAX = 200
 DESCRIPTION_MAX = 4000
 _RESERVED = frozenset({"agents", "memory", "state", "projects"})
-_OPEN_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_OPEN_DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 
 
 def _error(code: str, message: str, status: int = 409) -> ServiceError:
@@ -96,6 +96,8 @@ def _git_config_stamp(path: Path) -> tuple | None:
 
 @contextmanager
 def _opened(project_id: str):
+    if os.open not in os.supports_dir_fd:
+        raise _error("platform_unsupported", "Project removal requires directory-relative filesystem support.", 501)
     project_id = _project_id(project_id)
     root = _root()
     root_fd = project_fd = None

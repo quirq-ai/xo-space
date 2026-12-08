@@ -370,6 +370,9 @@ class Chats:
         async with self._lock(chat["id"]):
             # Read now: a chat retired since the caller read it starts nothing (§0.102).
             self.writable(await self.chat(chat["id"]))
+            if chat["kind"] == rows.PROJECT and chat.get("project") not in await asyncio.to_thread(project_folders):
+                raise ChatRefused("no_such_project", "This project's folder is not in the current workspace; "
+                                  "its chat history is kept but no coordinator can run here.", status=404)
             live = await self.engine.store.read(lambda conn: live_coordinator(conn, chat["id"]))
             if live is None:
                 return await self._start_coordinator(chat, fn, predecessor=None, why=None)
@@ -447,6 +450,8 @@ class Chats:
         runtime's feature list, and for a pinned model the catalog (bounded;
         when it can't be read now, the prompt and settings aren't judged
         changed)."""
+        if chat["kind"] == rows.PROJECT and chat.get("project") not in await asyncio.to_thread(project_folders):
+            return None
         session = await self.engine.get_session(session_id)
         if session["state"] not in recycle.BETWEEN_INPUTS or session["paused"]:
             return None             # a paused one waits for the person (the loop breaker), with its wakes
@@ -459,7 +464,12 @@ class Chats:
             stored = await self.engine.store.read(lambda conn: conn.execute(
                 "SELECT spec FROM sessions WHERE id = ?", (session_id,)).fetchone()[0])
             fresh = self._preset(chat, session["agent"], runtime, intelligence)
-            changed = fresh.fingerprint != presets.fingerprint(spec_from_json(stored))
+            previous = spec_from_json(stored)
+            # A root change must not resume a coordinator in its old folder.
+            # The role fingerprint deliberately excludes cwd, so judge the
+            # session's scope separately and use the same safe replacement.
+            changed = (fresh.fingerprint != presets.fingerprint(previous)
+                       or Path(fresh.spec.cwd).resolve() != Path(previous.cwd).resolve())
         features = runtime.features() if runtime is not None else None
 
         def why(conn) -> str | None:

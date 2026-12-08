@@ -129,9 +129,9 @@ MAX_SHOWN_BYTES = 256 * 1024
 #: The longest ``.git`` file or ``commondir`` read: one line naming a folder.
 MAX_POINTER_BYTES = 4096
 _CHUNK = 1 << 16
-_NO_FOLLOW = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
-_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
-_SUBDIR = _DIR | os.O_NOFOLLOW
+_NO_FOLLOW = os.O_RDONLY | sum(getattr(os, name, 0) for name in ("O_NOFOLLOW", "O_NONBLOCK", "O_NOCTTY", "O_CLOEXEC"))
+_DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+_SUBDIR = _DIR | getattr(os, "O_NOFOLLOW", 0)
 #: What a read meets when the entry changed under it: gone, a folder on the
 #: way gone or made a file, or made a link (``O_NOFOLLOW``).
 _CHANGED_MEANWHILE = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)

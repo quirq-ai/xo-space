@@ -54,8 +54,8 @@ VERSION_PREFIX = "sha256:"
 #: What a save must carry to change a ``runs_code`` file.
 RUNS_CODE_CONFIRM = "runs_code"
 
-_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
-_SUBDIR = _DIR | os.O_NOFOLLOW
+_DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+_SUBDIR = _DIR | getattr(os, "O_NOFOLLOW", 0)
 
 
 class Place(IntEnum):
@@ -228,6 +228,8 @@ def parent_dir(target: Target) -> Iterator[int]:
     the project root one folder at a time without following a link. 409
     ``place_changed`` when a folder on the way became a link or a file,
     404 ``folder_not_found`` when one is missing."""
+    if os.open not in os.supports_dir_fd:
+        raise FileRefused("platform_unsupported", "The project file editor requires directory-relative filesystem support.", status=501)
     opened: list[int] = []
     try:
         try:

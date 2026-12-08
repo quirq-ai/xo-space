@@ -28,7 +28,7 @@ cut at ``MAX_LOG_LINES``.
 from __future__ import annotations
 
 import contextlib
-import fcntl
+from services.storage import filelock as fcntl
 import json
 import logging
 import os
@@ -253,9 +253,14 @@ def kept_version(project_id: str, version: str) -> bytes | None:
 
 def _current_version(file: Path) -> str | None:
     """The version on disk now, read without following a final link; None
-    when there is no regular file (or it is too large to have one)."""
+    when there is no regular file, it is too large, or no-follow opens are
+    unavailable. A platform without the safe editor must not follow a link
+    just to decorate the edit history with an optional version."""
+    nofollow = getattr(os, "O_NOFOLLOW", None)
+    if not nofollow:
+        return None
     try:
-        fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(file, os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0))
     except OSError:
         return None
     try:

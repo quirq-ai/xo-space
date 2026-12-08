@@ -653,11 +653,19 @@ async def _blob_sizes(repo: _Repo, listed: list[Change]) -> dict[str, int]:
 
 
 def _version(folder: Path, change: Change) -> str | None:
-    """The new side's version on disk, for an edit started from the diff."""
+    """The new side's optional edit version; omitted without no-follow opens.
+
+    In particular Windows can show changes without supporting the POSIX
+    directory-relative editor. Never replace O_NOFOLLOW with a following open.
+    """
     if change.status == "deleted" or change.new_mode in (SYMLINK, GITLINK, ABSENT):
         return None
+    nofollow = getattr(os, "O_NOFOLLOW", None)
+    if not nofollow:
+        return None
     try:
-        fd = os.open(folder / change.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(folder / change.path, os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0)
+                     | getattr(os, "O_CLOEXEC", 0))
     except OSError:
         return None
     try:

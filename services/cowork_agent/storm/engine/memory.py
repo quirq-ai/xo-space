@@ -19,7 +19,10 @@ from __future__ import annotations
 
 import asyncio
 import os
-import resource
+try:
+    import resource
+except ImportError:  # No POSIX descriptor limits on Windows.
+    resource = None
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -80,10 +83,14 @@ def read_memory() -> MemoryReading:
         fds = len(os.listdir("/proc/self/fd"))
     except OSError:
         fds = None
-    soft, _hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    soft = None
+    if resource is not None:
+        soft, _hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft == resource.RLIM_INFINITY:
+            soft = None
     return MemoryReading(
         limit_bytes=limit, used_bytes=used, pressure_avg10=_pressure(), fds=fds,
-        fd_limit=soft if soft != resource.RLIM_INFINITY else None,
+        fd_limit=soft,
         pids=_int_file(cgroup / "pids.current") if cgroup else None,
         pid_limit=_int_file(cgroup / "pids.max") if cgroup else None)
 

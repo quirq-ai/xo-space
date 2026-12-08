@@ -24,7 +24,7 @@ API. Pin the claude CLI version and run a start→url→stop smoke test on upgra
 """
 from __future__ import annotations
 
-import fcntl
+from services.storage import filelock as fcntl
 import json
 import logging
 import os

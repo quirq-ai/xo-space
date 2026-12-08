@@ -5,7 +5,7 @@ BFF API endpoints.
 
 from __future__ import annotations
 
-import fcntl
+from services.storage import filelock as fcntl
 import hashlib
 import logging
 import time
