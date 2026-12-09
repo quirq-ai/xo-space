@@ -23,7 +23,9 @@ Every project, session, todo and cost on one screen. Measure output, not just to
 [![Issues](https://img.shields.io/github/issues/quirq-ai/xo-space?style=flat-square)](https://github.com/quirq-ai/xo-space/issues)
 [![Good first issues](https://img.shields.io/github/issues/quirq-ai/xo-space/good%20first%20issue?style=flat-square&label=good%20first%20issues)](https://github.com/quirq-ai/xo-space/labels/good%20first%20issue)
 
-<img src="brand/screenshots/dashboard-todos.png" alt="XO Space dashboard: every project as a node, todos orbiting the selected one" width="880">
+<img src="brand/screenshots/demo.gif" alt="XO Space in 26 seconds: the project graph, the project list, and the git timeline playing back across five open-source projects" width="880">
+
+<sub>XO Space on five open-source projects (click, gum, ky, tqdm, typer). No agent connected, so the Agents tab is left out.</sub>
 
 </div>
 
