@@ -65,6 +65,29 @@ class RowsTests(unittest.TestCase):
         with self.assertLogs("services.cowork_agent.storm.engine.catalog_rows", "WARNING"):
             self.assertEqual(catalog_rows.http_models("rt", SimpleNamespace(name="rt", models=broken), catalogs), [])
 
+    def test_the_api_models_route_lists_a_runtimes_rows_else_the_agents_capability(self) -> None:
+        from fastapi.testclient import TestClient
+        from fastapi import FastAPI
+        from routers.cowork_agent import config
+        from services.cowork_agent.storm import engine as storm_engine
+
+        async def models():
+            return MODELS
+        app = FastAPI()
+        app.include_router(config.router)
+        client, catalogs = TestClient(app), Catalogs()
+        with mock.patch.object(config, "try_load_capability", return_value=None), \
+                mock.patch.object(config, "get_active_agent", return_value=SimpleNamespace(name="rt")), \
+                mock.patch.object(config, "load_runtime", return_value=SimpleNamespace(name="rt", models=models)), \
+                mock.patch.object(storm_engine, "catalogs", return_value=catalogs):
+            self.assertEqual([r["id"] for r in client.get("/api/models").json()], ["rt/big", "rt/local/q"])
+            self.assertEqual(catalogs.label("rt", "big", "low"), "Low")         # read through the engine's store
+            with mock.patch.object(config, "load_runtime", return_value=None):
+                self.assertEqual(client.get("/api/models").json(), [])
+        listed = SimpleNamespace(list_models=lambda: [{"id": "profile"}])
+        with mock.patch.object(config, "try_load_capability", return_value=listed):
+            self.assertEqual(client.get("/api/models").json(), [{"id": "profile"}])
+
     def test_last_used(self) -> None:
         def runtime(behaviour):
             return SimpleNamespace(features=lambda: SimpleNamespace(features={"models": SimpleNamespace(

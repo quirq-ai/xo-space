@@ -54,6 +54,7 @@ EFFORT_ID_MAX = 32
 def effort_id_ok(eid: object) -> bool:
     return isinstance(eid, str) and len(eid) <= EFFORT_ID_MAX and re.fullmatch(EFFORT_ID_PATTERN, eid) is not None
 
+
 #: A neutral tool name, never a CLI's own: "read" "search" "list" "edit"
 #: "create" "delete" "shell" "shell:<exact command prefix>" "web_fetch"
 #: "web_search" "subagents" "ask_user" "plan" "worktree" "schedule"

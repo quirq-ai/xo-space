@@ -118,24 +118,27 @@ async def update_chat(chats: Chats, chat_id: str, *, routing: Any = UNSET, agent
             await engine.write(save)
             await _apply_permissions(chats, chat, None, was=was)
     if wanted:
-        await _apply_pin(chats, chat, wanted)       # as asked: the engine applies the catalog's meaning too
+        applied = await _apply_pin(chats, chat, wanted)     # as asked: the engine applies the catalog's meaning too
+        if reset is not None:
+            reset["applied"] = applied is not False         # the pin holds it; a live coordinator may refuse it
     view = await get_chat(chats, chat_id)
     return with_reset(view, reset)
 
 
-async def _apply_pin(chats: Chats, chat: Mapping[str, Any], wanted: Mapping[str, Any]) -> None:
-    """A model or effort reaches the live coordinator from its next turn;
-    another agent recycles it at its next boundary (ch 10 §3.3)."""
+async def _apply_pin(chats: Chats, chat: Mapping[str, Any], wanted: Mapping[str, Any]) -> bool | None:
+    """A model or effort reaches the live coordinator from its next turn; another agent recycles it at its next
+    boundary (ch 10 §3.3). Whether the live coordinator took an effort reset; None when it made none."""
     coordinator = await chats.engine.store.read(lambda conn: live_coordinator(conn, chat["id"]))
     if coordinator is None:
-        return
+        return None
     session = await chats.engine.get_session(coordinator)
     if wanted.get("agent") and wanted["agent"] != session["agent"]:
         await chats.recycle_if_due(chat)
-        return
+        return None
     changes = {k: wanted[k] for k in ("model", "effort") if wanted.get(k)}
-    if changes:
-        await chats.engine.update(coordinator, **changes)
+    if not changes:
+        return None
+    return ((await chats.engine.update(coordinator, **changes)).get("effort_reset") or {}).get("applied")
 
 
 # ── messages, hops, memory ───────────────────────────────────────────────────

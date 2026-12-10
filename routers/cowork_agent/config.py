@@ -29,9 +29,8 @@ from services.cowork_agent.registry.agent_settings import (
 from services.cowork_agent.project_layout import xo_projects_root
 from services.cowork_agent.adapters.loader import try_load_capability
 from services.cowork_agent.storm import engine as storm_engine
-from services.cowork_agent.storm.engine import EngineUnavailable, load_runtime
+from services.cowork_agent.storm.engine import load_runtime
 from services.cowork_agent.storm.engine import catalog_rows
-from services.cowork_agent.storm.engine.catalog import Catalogs
 
 router = APIRouter()
 
@@ -190,15 +189,7 @@ def list_models():
         return mod.list_models()
     agent = get_active_agent().name
     runtime = load_runtime(agent)
-    return catalog_rows.http_models(agent, runtime, _catalogs()) if runtime is not None else []
-
-
-def _catalogs() -> Catalogs:
-    """The engine's catalogs, so a read here labels its views too; a throwaway store when no engine runs."""
-    try:
-        return storm_engine.current().catalogs
-    except EngineUnavailable:
-        return Catalogs()
+    return catalog_rows.http_models(agent, runtime, storm_engine.catalogs()) if runtime is not None else []
 
 
 # ── /api/config/* routes ─────────────────────────────────────────────────────

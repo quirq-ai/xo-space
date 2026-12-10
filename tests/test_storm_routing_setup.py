@@ -409,8 +409,9 @@ class PersonsPinTests(SetupTestCase):
         with self.switch_models():
             await self.patch(f"/api/chat/chats/{chat['id']}", {"model": "haiku", "effort": "low"})
             pinned = await self.patch(f"/api/chat/chats/{chat['id']}", {"model": "big"})
+        self.assertEqual({k: pinned["effort_reset"][k] for k in ("from", "to", "applied")},
+                         {"from": "low", "to": "high", "applied": True})                  # the thread's shape
         self.assertEqual(pinned["pin"], {"agent": None, "model": "big", "effort": "high"})
-        self.assertEqual({k: pinned["effort_reset"][k] for k in ("from", "to")}, {"from": "low", "to": "high"})
         self.assertIn("big doesn't take effort low, so it runs at effort high, its default.",
                       self.system_notes(chat["id"], None))
 
