@@ -65,6 +65,7 @@ class OffsetStore:
             else legacy_store_path
         )
         self._data: dict[str, dict] = {}
+        self._cursors: dict[str, list] = {}     # a database-backed source's place, by its own key
         self._dirty = False
         self._loaded = False
 
@@ -96,6 +97,9 @@ class OffsetStore:
             # The next source flush copies the parsed cursor map into
             # ~/.quirq without ever writing the legacy directory.
             self._dirty = loaded_legacy
+        cursors = raw.get("cursors") if isinstance(raw, dict) else None
+        if isinstance(cursors, dict):
+            self._cursors = {str(k): v for k, v in cursors.items() if isinstance(v, list)}
 
     def get(self, path: Path) -> Optional[tuple[int, int]]:
         """Return ``(offset, inode)`` for ``path`` or ``None``."""
@@ -113,6 +117,16 @@ class OffsetStore:
         self._data[str(path)] = {"offset": offset, "inode": inode}
         self._dirty = True
 
+    def cursor(self, key: str) -> Optional[list]:
+        self._load()
+        return self._cursors.get(key)
+
+    def move(self, key: str, cursor: list) -> None:
+        self._load()
+        if self._cursors.get(key) != cursor:
+            self._cursors[key] = cursor
+            self._dirty = True
+
     def drop(self, path: Path) -> None:
         """Remove an entry — used when a jsonl file is deleted."""
         self._load()
@@ -129,7 +143,7 @@ class OffsetStore:
         write_json_atomic(
             self.store_path,
             # ``schema`` replaced ``version``; the reader only needs ``offsets``.
-            {"schema": 1, "offsets": self._data},
+            {"schema": 1, "offsets": self._data, **({"cursors": self._cursors} if self._cursors else {})},
         )
         self._dirty = False
 
