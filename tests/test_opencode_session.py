@@ -10,7 +10,7 @@ from unittest import mock
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.opencode.runtime import screen, session as session_module
 from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
-from services.cowork_agent.adapters.opencode.runtime.session import OpencodeSession
+from services.cowork_agent.adapters.opencode.runtime.session import OpencodeSession, elicit, steer
 from services.cowork_agent.storm.review.tiers import OTHER, Assessment, Part, Tier
 from tests.fakes.host import ScriptedHost
 from tests.fakes.opencode import acp
@@ -21,6 +21,41 @@ ALLOW = c.PermissionDecision(allow=True)
 EDIT = {"filePath": "a.py", "oldString": "a", "newString": "b"}
 NOT_UNASKED = [("shell", {"command": "git push --force origin main"}), ("shell", {"command": 'eval "$X"'}),
                ("read", {"filePath": ".env"}), ("write", {"filePath": ".git/hooks/pre-commit", "content": "x"})]
+
+
+class Dialect:
+    tool_kinds: dict = {}
+    internal_tools: frozenset = frozenset()
+    steer = staticmethod(steer)
+
+    def requests(self):
+        return {"elicitation/create": elicit}
+
+    def tool_name(self, data):
+        return None
+
+    def invoked(self, tool, args):
+        return tool, args
+
+
+def effort_option(*values):
+    return {"id": "effort", "type": "select", "currentValue": values[0], "options": [{"value": v, "name": v} for v in values]}
+
+
+class OpencodeCli(FakeCli):
+    def __init__(self, *, steering=None, options=()):
+        super().__init__()
+        self.steering = steering or {"outcome": "injected"}
+        self.options = list(options)
+        self.wire: list[dict] = []
+
+    async def write(self, data):
+        await super().write(data)
+        msg = self.sent[-1]
+        method = msg.get("method")
+        if method in ("_session/steering", "session/set_config_option", "session/delete"):
+            self.wire.append(msg)
+            self.reply(msg["id"], self.steering if method == "_session/steering" else {"configOptions": self.options})
 
 
 def evaluate(tool, input, *, call="c1"):
@@ -37,13 +72,14 @@ def selected(reply):
 
 
 class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
-    async def make(self, mode, *, decide=None, guard=None):
+    async def make(self, mode, *, decide=None, guard=None, cli=None, answers=None, persist=True, spec_args=None):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        cli = FakeCli()
-        host = ScriptedHost(decide=decide or (lambda req: ALLOW))
-        spec = c.SessionSpec(cwd=folder.name, permissions=c.PermissionPolicy(mode=mode), mcp_servers=(COMMS,))
-        session = OpencodeSession("cse_1", spec, host, None, cli, guard=guard)
+        cli = cli or FakeCli()
+        host = ScriptedHost(decide=decide or (lambda req: ALLOW), answers=answers or {})
+        spec = c.SessionSpec(cwd=folder.name, permissions=c.PermissionPolicy(mode=mode), mcp_servers=(COMMS,),
+                             persist=persist, **(spec_args or {}))
+        session = OpencodeSession("cse_1", spec, host, None, cli, guard=guard, dialect=Dialect())
         self.addAsyncCleanup(session.close, 1)
         await session.start("2.5.0", {}, identity="login")
         await session.send(c.UserInput(text="go"))
@@ -221,6 +257,86 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.state, "closed")
         self.assertTrue(session._closed.is_set())
         self.assertFalse(gate.folder.exists())
+
+
+class OpencodeControlTests(unittest.IsolatedAsyncioTestCase):
+    make = OpencodeSessionTests.make
+
+    def elicitation(self, properties):
+        return {"mode": "form", "sessionId": "native-1", "toolCallId": "call_1", "message": "Questions",
+                "requestedSchema": {"type": "object", "properties": properties, "required": []}}
+
+    async def test_elicitation_becomes_a_question(self):
+        cli = OpencodeCli()
+        _cli, host, _session = await self.make("ask", cli=cli, answers={"q0": "Beta (Recommended)", "q1_custom": "my own"})
+        pick = {"type": "string", "title": "Pick", "description": "Pick one?", "oneOf": [
+            {"const": "alpha", "title": "Alpha", "description": "a"},
+            {"const": "beta", "title": "Beta (Recommended)", "description": "b"}]}
+        reply = await asyncio.wait_for(cli.request("elicitation/create", self.elicitation({
+            "q0": pick, "q0_custom": {"type": "string", "title": "Pick (other)"},
+            "q1_custom": {"type": "string", "title": "Name", "description": "Your name?"}})), 5)
+        self.assertEqual(reply["result"], {"action": "accept", "content": {"q0": "beta", "q1_custom": "my own"}})
+        first, second = host.questions[0].questions
+        self.assertEqual((first["id"], first["header"], first["question"], first["multi"], first["secret"]),
+                         ("q0", "Pick", "Pick one?", False, False))
+        self.assertEqual([o["label"] for o in first["options"]], ["Alpha", "Beta"])
+        self.assertEqual((second["id"], second["question"], second["options"]), ("q1_custom", "Your name?", []))
+
+    async def test_elicitation_typed_text_and_no_answer(self):
+        cli = OpencodeCli()
+        _cli, _host, _session = await self.make("ask", cli=cli, answers={"q0": "something else"})
+        pick = {"type": "string", "title": "Pick", "oneOf": [{"const": "alpha", "title": "Alpha"}]}
+        schema = self.elicitation({"q0": pick, "q0_custom": {"type": "string", "title": "Pick (other)"}})
+        reply = await asyncio.wait_for(cli.request("elicitation/create", schema), 5)
+        self.assertEqual(reply["result"], {"action": "accept", "content": {"q0_custom": "something else"}})
+        _cli, _host, _session = await self.make("ask", cli=(cli := OpencodeCli()), answers={})
+        reply = await asyncio.wait_for(cli.request("elicitation/create", schema), 5)
+        self.assertEqual(reply["result"], {"action": "cancel"})
+
+    async def test_steer_injects(self):
+        cli, _host, session = await self.make("ask", cli=OpencodeCli())
+        self.assertTrue(await steer(session, "faster"))
+        self.assertEqual(cli.wire[-1]["params"], {"sessionId": "native-1", "prompt": [{"type": "text", "text": "faster"}]})
+        cli.steering = {"outcome": "queued"}
+        self.assertFalse(await steer(session, "again"))
+
+    async def test_update_uses_set_config_option(self):
+        cli = OpencodeCli(options=[effort_option("low", "medium", "high")])
+        _cli, _host, session = await self.make("ask", cli=cli)
+        report = await session.update(model="fake/m2", effort="xhigh")
+        self.assertEqual([m["params"] for m in cli.wire], [
+            {"sessionId": "native-1", "configId": "model", "value": "fake/m2"},
+            {"sessionId": "native-1", "configId": "effort", "value": "high"}])
+        self.assertEqual([(i.feature, i.support) for i in report.items], [("update.model", "native"), ("update.effort", "native")])
+        self.assertEqual((session.spec.model, session.spec.effort), ("fake/m2", "high"))
+
+    async def test_update_effort_below_every_offer_is_ignored(self):
+        cli = OpencodeCli(options=[effort_option("medium", "high")])
+        _cli, _host, session = await self.make("ask", cli=cli, spec_args={"model": "fake/m1"})
+        await session.update(model="fake/m1")
+        cli.wire.clear()
+        report = await session.update(effort="low")
+        self.assertEqual(cli.wire, [])
+        self.assertEqual([(i.feature, i.support) for i in report.items], [("update.effort", "ignored")])
+        self.assertIsNone(session.spec.effort)
+        notice = [e async for e in self.drain(session) if isinstance(e, c.Notice)]
+        self.assertEqual([n.code for n in notice], ["effort_unsupported"])
+        self.assertIn("fake/m1", notice[0].message)
+
+    async def drain(self, session):
+        await session.close(1)
+        async for event in session.events():
+            yield event
+
+    async def test_ephemeral_close_deletes(self):
+        cli, _host, session = await self.make("ask", cli=OpencodeCli(), persist=False)
+        await session.close(1)
+        self.assertEqual([m["params"] for m in cli.wire if m["method"] == "session/delete"], [{"sessionId": "native-1"}])
+
+    async def test_persistent_close_keeps_the_session(self):
+        cli, _host, session = await self.make("ask", cli=OpencodeCli())
+        await session.close(1)
+        self.assertEqual([m for m in cli.wire if m["method"] == "session/delete"], [])
 
 
 class ScreenTests(unittest.TestCase):
