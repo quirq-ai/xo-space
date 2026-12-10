@@ -22,6 +22,7 @@ from unittest import mock
 
 import services.decision_models as dm
 from services.cowork_agent.adapters import contract as c
+from services.cowork_agent.adapters import kept_check
 from services.cowork_agent.storm import chats as storm_chats
 from services.cowork_agent.storm.chats import ON_DEFAULT, router
 from services.cowork_agent.storm.comms import tools
@@ -248,6 +249,26 @@ class CatalogToolTests(SetupTestCase):
             again = await self.call(token, "list_models", agent=AGENT)  # joins the read still running
         self.assertIn("haiku", [m["id"] for m in again["models"]])
         self.assertEqual(self.probes(), 1)                              # the first call's read ran on and answered it
+
+    async def test_after_a_restart_a_bounded_read_gets_the_saved_list_while_the_warm_up_reads(self) -> None:
+        """M1: right after a restart, a coordinator's bounded read needn't wait out a cold probe for its
+        preset's effort: the last run's saved list answers while the warm-up reads anew."""
+        await self.boot()
+        self.kit.scenario(SLOW_PROBE)                           # installed first: the binary is part of the key
+        await self.chats.thread_catalog()                       # a run that read the list, so it's saved
+        probe = self.kit.engine.runtime(AGENT)._models
+        probe.forget()
+        probe._saved = kept_check._UNREAD                       # as after a restart: nothing in memory
+        warm = self.chats.warm_catalogs()
+        await self.settle(lambda: self.probes() == 2)           # the warm-up's own probe runs (slow)
+        with mock.patch.object(storm_chats, "CATALOG_WAIT_S", SHORT_WAIT_S):
+            began = asyncio.get_running_loop().time()
+            catalog = await self.chats.thread_catalog(bounded=True)
+            self.assertLess(asyncio.get_running_loop().time() - began, SHORT_WAIT_S)
+        self.assertIn("haiku", [m.id for m in catalog.models])
+        self.assertEqual(Intelligence().informed(catalog).efforts, catalog.efforts(None))
+        await warm
+        self.assertEqual(self.probes(), 2)                      # the saved list started no probe of its own
 
     async def test_an_empty_catalog_is_one_nothing_can_be_chosen_from(self) -> None:
         await self.boot()

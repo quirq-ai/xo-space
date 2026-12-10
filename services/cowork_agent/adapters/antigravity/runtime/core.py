@@ -37,7 +37,7 @@ from services.cowork_agent.adapters.antigravity.lifecycle.login import AUTH_VARS
 from services.cowork_agent.adapters.antigravity.runtime.env import probe_env
 from services.cowork_agent.adapters.antigravity.runtime.hooks import socket_folder
 from services.cowork_agent.adapters.antigravity.runtime.session import AgySession
-from services.cowork_agent.adapters.kept_check import KeptProbe
+from services.cowork_agent.adapters.kept_check import KeptProbe, saved_models
 from services.cowork_agent.adapters.contract import (
     CONTRACT_VERSION,
     EffortOption,
@@ -158,7 +158,8 @@ class AgyRuntime:
         # the usage windows of the current account, read again after USAGE_TTL_S. One probe of each at a
         # time, shared across event loops; a failure kept FAILURE_TTL_S.
         self._versions = KeptProbe[str]("agy's version", retry_after_s=0)
-        self._models = KeptProbe[list[ModelInfo]]("agy's model list", retry_after_s=lambda: FAILURE_TTL_S)
+        self._models = KeptProbe[list[ModelInfo]]("agy's model list", retry_after_s=lambda: FAILURE_TTL_S,
+                                                 persist="antigravity-models", restore=saved_models)
         self._usage = KeptProbe[None]("agy's usage", retry_after_s=lambda: FAILURE_TTL_S,
                                       answer_for_s=lambda: USAGE_TTL_S)
         self._plugin_ok: set[tuple] = set()

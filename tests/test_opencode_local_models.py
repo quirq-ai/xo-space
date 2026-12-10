@@ -11,6 +11,8 @@ from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.opencode import lifecycle, local_models, model_servers as ms, models, models_status, providers_status
 from services.cowork_agent.adapters.opencode.runtime import OpencodeRuntime, probe, runtime
 from services.cowork_agent.adapters.opencode.runtime.config import session_config
+from services.cowork_agent.storm.engine.catalog import Catalogs
+from services.cowork_agent.storm.engine.catalog_rows import http_models
 from tests.fakes import install, scenario
 from tests.fakes.agy import acp as base
 from tests.fakes.host import ScriptedHost
@@ -19,6 +21,11 @@ from tests.fakes.opencode.servers import LMSTUDIO, OLLAMA, Servers, ollama, serv
 
 KEY = "sekrit-key"
 LOCAL = "xo-home/qwen"
+
+
+def api_models() -> list[dict]:
+    """/api/models as the route serves OpenCode's: the core row builder over its runtime."""
+    return http_models("opencode", runtime(), Catalogs())
 
 
 @pytest.fixture(autouse=True)
@@ -114,7 +121,7 @@ def test_picker_rows_say_which_server_they_run_on(monkeypatch, home):
         save()
     fake = install("opencode", home / "bin", catalog(local_options()))
     monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
-    rows = {row["metadata"]["model"]: row["metadata"] for row in models.list_models()}
+    rows = {row["metadata"]["model"]: row["metadata"] for row in api_models()}
     assert (rows[LOCAL]["via"], rows[LOCAL]["local"]) == ("Ollama", True)
     assert "via" not in rows["fake/m1"] and "local" not in rows["fake/m1"]
 
@@ -163,7 +170,7 @@ def test_several_servers_with_several_models(monkeypatch, home):
     ids = [f"xo-home/{m}" for m in home_windows] + [f"xo-studio/{m}" for m in studio_windows]
     fake = install("opencode", home / "bin", catalog(cases.options(models=[(i, i) for i in ids], current=ids[0]), runs=2))
     monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
-    rows = {row["id"]: row["metadata"] for row in models.list_models()}
+    rows = {row["id"]: row["metadata"] for row in api_models()}
     assert {i: rows[f"opencode/{i}"]["via"] for i in ids} == {
         "xo-home/qwen": "Ollama", "xo-home/shared": "Ollama", "xo-studio/llama": "LM Studio", "xo-studio/shared": "LM Studio"}
     assert len(rows) == 4

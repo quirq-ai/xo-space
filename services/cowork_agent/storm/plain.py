@@ -76,7 +76,7 @@ from services.cowork_agent.storm.engine import (
     Wake,
     Writes,
 )
-from services.cowork_agent.storm.engine.catalog import Catalog
+from services.cowork_agent.storm.engine.catalog import Catalog, Catalogs
 from services.cowork_agent.storm.engine.specs import spec_from_json
 from services.cowork_agent.storm.presets import Intelligence, PresetContext
 from services.cowork_agent.storm.redact import redact
@@ -413,7 +413,7 @@ async def _start(engine: Engine, to: Route, req: Prompt, wake: Wake, claim) -> s
                                               "continued; start a new chat.", status=409)
     await _logged_in(agent, runtime)
     result = presets.build(PresetContext(preset=PRESET, agent=agent, cwd=cwd,
-                                         intelligence=await _intelligence(runtime, req.model, req.effort),
+                                         intelligence=await _intelligence(runtime, req.model, req.effort, engine.catalogs),
                                          comms=server_for(ROLE) if req.comms else None,
                                          request={"permission_mode": req.permission_mode, "comms": bool(req.comms)}),
                            runtime.features())
@@ -471,7 +471,8 @@ def _folder(cwd: str | None) -> str:
     return str(real)
 
 
-async def _intelligence(runtime: c.Runtime, model: str | None, effort: str | None) -> Intelligence:
+async def _intelligence(runtime: c.Runtime, model: str | None, effort: str | None,
+                        catalogs: Catalogs | None = None) -> Intelligence:
     """A new session's model and effort, as its CLI runs them. The model
     rule (ch 10 §4.1): only one of the runtime's own model ids is honoured;
     anything else (a profile id such as ``<agent>/main``) is ignored. Then
@@ -481,7 +482,7 @@ async def _intelligence(runtime: c.Runtime, model: str | None, effort: str | Non
     no model override."""
     if model is None and effort is None:
         return Intelligence()
-    catalog = await _catalog(runtime)
+    catalog = await _catalog(runtime, catalogs)
     model = _own_model(catalog, model)
     if catalog.problem(model, effort) is not None:
         raise PlainRefused("unsupported_effort", f"Effort {effort} isn't offered here: "
@@ -489,9 +490,9 @@ async def _intelligence(runtime: c.Runtime, model: str | None, effort: str | Non
     return Intelligence(*catalog.running(model, effort)).informed(catalog)
 
 
-async def _catalog(runtime: c.Runtime) -> Catalog:
+async def _catalog(runtime: c.Runtime, catalogs: Catalogs | None = None) -> Catalog:
     try:
-        return Catalog.of(runtime.name, await runtime.models())
+        return await (catalogs or Catalogs()).read(runtime)
     except c.RuntimeFailure as exc:
         raise PlainRefused("runtime_unavailable", f"{runtime.name}'s models can't be read now ({exc.message}); try "
                                                   "again shortly.", status=503) from exc
@@ -519,7 +520,7 @@ async def _update(engine: Engine, session: Session, req: Prompt) -> None:
     and mode, and the model rule applies as for a new session."""
     model = None
     if req.model is not None and req.model != session.model:
-        model = _own_model(await _catalog(await engine.session_runtime(session.id)), req.model)
+        model = _own_model(await _catalog(await engine.session_runtime(session.id), engine.catalogs), req.model)
     changes = {k: v for k, v in (("model", model), ("effort", req.effort), ("permission_mode", req.permission_mode))
                if v is not None and v != getattr(session, k)}
     if changes:

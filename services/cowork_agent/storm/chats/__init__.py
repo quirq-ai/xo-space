@@ -29,7 +29,7 @@ from services.cowork_agent.storm.chats import attachments, recycle, router as ch
 from services.cowork_agent.storm.engine import runtime_providers
 from services.cowork_agent.storm.comms.tools import server_for
 from services.cowork_agent.storm.engine import Engine, EngineUnavailable, IntentRefused, Writes
-from services.cowork_agent.storm.engine.catalog import Catalog
+from services.cowork_agent.storm.engine.catalog import Catalog, Catalogs
 from services.cowork_agent.storm.engine.specs import spec_from_json
 from services.cowork_agent.storm.presets import Intelligence, PresetContext
 from services.cowork_agent.storm.presets.common import DEFAULT_SETTING, persona_record
@@ -134,18 +134,18 @@ def pid_keys(pids: Mapping[str, str | None], holders: Mapping[str, str]) -> dict
     return keys
 
 
-async def read_catalog(runtime: c.Runtime) -> Catalog:
-    """The runtime's catalog; ``ChatRefused`` (503) when its models can't be
+async def read_catalog(runtime: c.Runtime, catalogs: Catalogs | None = None) -> Catalog:
+    """The runtime's catalog, kept in ``catalogs`` (the engine's); ``ChatRefused`` (503) when its models can't be
     read now."""
     try:
-        models = await runtime.models()
+        return await (catalogs or Catalogs()).read(runtime)
     except c.RuntimeFailure as exc:
         raise ChatRefused("runtime_unavailable", f"{runtime.name}'s models can't be read now ({exc.message})",
                           status=503) from exc
-    return Catalog.of(runtime.name, models)
 
 
-async def check_pin(runtime: c.Runtime, pin: Mapping[str, Any], wanted: Mapping[str, Any]) -> dict[str, Any]:
+async def check_pin(runtime: c.Runtime, pin: Mapping[str, Any], wanted: Mapping[str, Any],
+                    catalogs: Catalogs | None = None) -> dict[str, Any]:
     """The person's chat pin after ``wanted`` (ch 10 §3.3), checked and as
     stored: a pinned model must be one of the runtime's, and an effort one it
     offers for that model. A picked model is stored as picked (an alias as
@@ -157,7 +157,7 @@ async def check_pin(runtime: c.Runtime, pin: Mapping[str, Any], wanted: Mapping[
     if model is None and effort is None:
         return dict(wanted)
     try:
-        catalog = await read_catalog(runtime)
+        catalog = await read_catalog(runtime, catalogs)
     except ChatRefused as exc:
         raise ChatRefused(exc.code, f"{exc.message}; try again shortly.", status=exc.status) from exc
     found = catalog.model(model)
@@ -189,7 +189,7 @@ ON_DEFAULT = "so this thread runs on the default model and effort"
 
 
 async def routed_intelligence(runtime: c.Runtime, chosen: Intelligence, *, refuse_wrong: bool,
-                              unchosen: str | None) -> tuple[Intelligence, str | None]:
+                              unchosen: str | None, catalogs: Catalogs | None = None) -> tuple[Intelligence, str | None]:
     """The chosen model and effort of a new thread, as it will run (§0.105,
     ch 11 §3.3): taken whole when the agent's catalog has it, as a pin is.
     A model left out runs None (the CLI's own); ``unchosen`` is why a
@@ -202,7 +202,7 @@ async def routed_intelligence(runtime: c.Runtime, chosen: Intelligence, *, refus
     if chosen.model is None and chosen.effort is None:
         return chosen, f"{unchosen}, {ON_DEFAULT}." if unchosen else None
     try:
-        catalog = await read_catalog(runtime)
+        catalog = await read_catalog(runtime, catalogs)
     except ChatRefused as exc:
         return Intelligence(), f"{exc.message}, {ON_DEFAULT}."
     if not catalog.models:
@@ -574,7 +574,8 @@ class Chats:
             chosen = Intelligence(chosen.model or persona.model, chosen.effort or persona.effort, chosen.takes_effort)
         where = await asyncio.to_thread(place, self.folder(chat), ts)
         agent, runtime, runtime_note = await self.choose_runtime(chat, agent, THREAD_PURPOSE)
-        intelligence, note = await routed_intelligence(runtime, chosen, refuse_wrong=refuse_wrong, unchosen=unchosen)
+        intelligence, note = await routed_intelligence(runtime, chosen, refuse_wrong=refuse_wrong, unchosen=unchosen,
+                                                     catalogs=self.engine.catalogs)
         intelligence = await self._informed(agent, intelligence)
 
         def effective(conn) -> str:
@@ -674,10 +675,10 @@ class Chats:
         answer."""
         runtime = self._runtime(agent, purpose)
         if not bounded:
-            return await read_catalog(runtime)
+            return await read_catalog(runtime, self.engine.catalogs)
         read = self._catalog_reads.get(agent)
         if read is None or read.done():
-            read = self.spawn(self._catalog_outcome(runtime), f"catalog:{agent}")
+            read = self.spawn(self._catalog_outcome(runtime, self.engine.catalogs), f"catalog:{agent}")
             if read is None:
                 raise EngineUnavailable("engine_not_running", "Storm's chats have stopped; retry shortly.")
             self._catalog_reads[agent] = read
@@ -691,8 +692,8 @@ class Chats:
         return outcome
 
     def warm_catalogs(self) -> asyncio.Task | None:
-        """Read every allowed, signed-in runtime's catalog in the background (at start), so the bounded reads of
-        the first coordinators and threads find it kept; failures are logged, the start never waits."""
+        """Read every allowed, signed-in runtime's catalog in the background (at start), one runtime at a time;
+        a bounded read meanwhile gets the runtime's saved list at once, if it saved one. Failures are logged."""
         return self.spawn(self._warm_catalogs(), "catalog-warm")
 
     async def _warm_catalogs(self) -> None:
@@ -707,21 +708,21 @@ class Chats:
     async def _warm_catalog(self, agent: str) -> None:
         purpose = "read its models"
         try:
-            info = await self._runtime(agent, purpose).describe()
+            runtime = self._runtime(agent, purpose)
+            info = await runtime.describe()
             if info.cli_path and info.logged_in:
-                await self.catalog(agent, purpose, bounded=True)
+                await read_catalog(runtime, self.engine.catalogs)     # unbounded: the next runtime waits for it
         except ChatRefused as exc:
-            if exc.code != "catalog_slow":                  # slow: the shared read runs on and is kept
-                log.info("storm chats: %s's catalog wasn't warmed (%s): %s", agent, exc.code, exc.message)
+            log.info("storm chats: %s's catalog wasn't warmed (%s): %s", agent, exc.code, exc.message)
         except (ServiceError, c.RuntimeFailure) as exc:
             log.info("storm chats: %s's catalog wasn't warmed: %s", agent, exc)
 
     @staticmethod
-    async def _catalog_outcome(runtime: c.Runtime) -> Catalog | ChatRefused:
+    async def _catalog_outcome(runtime: c.Runtime, catalogs: Catalogs) -> Catalog | ChatRefused:
         """The catalog, or why not, as a value: a shared read whose waiters
         all gave up still ends without an unretrieved error."""
         try:
-            return await read_catalog(runtime)
+            return await read_catalog(runtime, catalogs)
         except ChatRefused as exc:
             return exc
 

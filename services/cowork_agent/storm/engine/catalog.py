@@ -4,17 +4,19 @@ checked against it: the person's pins, a live session's change
 (``Engine.update``) and the router's choice of a new thread's model and
 effort (§0.105). One rule: a model takes the efforts it lists, nothing is
 mapped or clamped, and a model's alias resolves to it everywhere. A model
-that takes effort but lists none is unknown: any shaped id passes. Pure: the
-caller reads ``Runtime.models()``.
+that takes effort but lists none is unknown: any shaped id passes. ``Catalog``
+is pure; ``Catalogs`` (one per engine) reads a runtime's and keeps its last good one.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import re
+import threading
 from dataclasses import dataclass
 from typing import Any
 
+from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, EFFORT_ID_PATTERN, Effort, EffortOption, ModelInfo
 
 
@@ -32,18 +34,6 @@ def _storable(m: ModelInfo) -> ModelInfo:
                                aliases={a: e if _fits(e) else None for a, e in m.aliases.items()})
 
 
-_KEPT: dict[str, "Catalog"] = {}
-
-
-def effort_label(agent: str | None, model: str | None, effort: str | None) -> str | None:
-    """The CLI's own word for ``effort`` on ``model`` from ``agent``'s last read catalog; None when none is kept."""
-    catalog = _KEPT.get(agent) if agent and effort else None
-    if catalog is None:
-        return None
-    option = next((o for o in catalog.options(model) if o.id == effort), None) or catalog.effort_option(effort)
-    return option.label if option else None
-
-
 @dataclass(frozen=True)
 class Catalog:
     agent: str
@@ -51,9 +41,7 @@ class Catalog:
 
     @classmethod
     def of(cls, agent: str, models: list[ModelInfo]) -> "Catalog":
-        catalog = cls(agent, tuple(_storable(m) for m in models))
-        _KEPT[agent] = catalog                  # the latest read, for labels in views that can't wait on a CLI
-        return catalog
+        return cls(agent, tuple(_storable(m) for m in models))
 
     def resolve(self, model: str | None, effort: str | None) -> tuple[str | None, str | None]:
         """An alias as its model, at the effort it implies unless one is given; anything else as given."""
@@ -153,3 +141,33 @@ class Catalog:
                  for m in rows if set(self.efforts(m.id)) != set(every)]
         return (f"the models {models or 'none'}, at effort {', '.join(every) or 'none'}"
                 + (f" ({'; '.join(fewer)})" if fewer else ""))
+
+
+class Catalogs:
+    """Each runtime's last good catalog (one store per engine): every read goes through ``read``, and a read that
+    lists models is kept, for views that label an effort without waiting on a CLI."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()           # /api/models reads on worker threads
+        self._kept: dict[str, Catalog] = {}
+
+    async def read(self, runtime: c.Runtime, agent: str | None = None) -> Catalog:
+        """The runtime's catalog now (its ``RuntimeFailure`` raised as is); an empty read keeps the last good one.
+        ``agent``: the name it is kept under, when not ``runtime.name``."""
+        catalog = Catalog.of(agent or runtime.name, await runtime.models())
+        if catalog.models:
+            with self._lock:
+                self._kept[catalog.agent] = catalog
+        return catalog
+
+    def kept(self, agent: str | None) -> Catalog | None:
+        with self._lock:
+            return self._kept.get(agent) if agent else None
+
+    def label(self, agent: str | None, model: str | None, effort: str | None) -> str | None:
+        """The CLI's own word for ``effort`` on ``model`` from ``agent``'s kept catalog; None when none is kept."""
+        catalog = self.kept(agent) if effort else None
+        if catalog is None:
+            return None
+        option = next((o for o in catalog.options(model) if o.id == effort), None) or catalog.effort_option(effort)
+        return option.label if option else None

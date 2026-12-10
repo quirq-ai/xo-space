@@ -80,12 +80,19 @@ class TurnTests(EngineTestCase):
         live = engine._live[sid]
         view = await engine.get_session(sid)
         self.assertEqual((view["running"]["model"], view["running"]["effort"]), live.session.running())
-        # The label is the CLI's word from the agent's last read catalog (process-wide): read one here, so the
-        # view doesn't depend on which test read that agent's catalog before.
-        Catalog.of(view["agent"], [c.ModelInfo(id="m-1", effort_options=(c.EffortOption(id="high", label="High"),))])
+        listed = [c.ModelInfo(id="m-1", effort_options=(c.EffortOption(id="high", label="High"),))]
+        runtime = unittest.mock.Mock(models=unittest.mock.AsyncMock(side_effect=lambda: listed))
+        runtime.name = view["agent"]
+        Catalog.of(view["agent"], listed)                       # pure: another engine's or test's read labels nothing
         with unittest.mock.patch.object(live.session, "running", return_value=("m-1", "high")):
+            self.assertIsNone((await engine.get_session(sid))["running"]["effort_label"])      # this engine read none
+            await engine.catalogs.read(runtime)
             self.assertEqual((await engine.get_session(sid))["running"], {"model": "m-1", "effort": "high", "effort_label": "High"})
-            Catalog.of(view["agent"], [c.ModelInfo(id="m-1")])           # listed without that effort: no label
+            listed = []
+            await engine.catalogs.read(runtime)                 # an empty read keeps the last good catalog
+            self.assertEqual((await engine.get_session(sid))["running"]["effort_label"], "High")
+            listed = [c.ModelInfo(id="m-1")]                    # listed without that effort: no label
+            await engine.catalogs.read(runtime)
             self.assertIsNone((await engine.get_session(sid))["running"]["effort_label"])
 
     async def test_view_running_none_when_cold(self) -> None:

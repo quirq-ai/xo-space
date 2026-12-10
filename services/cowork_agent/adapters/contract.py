@@ -37,7 +37,7 @@ Rules for this module (ch 01 §2):
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Any, AsyncIterator, ClassVar, Literal, Mapping, Protocol, Sequence
 
@@ -279,6 +279,11 @@ class EffortOption:
     def plain(*ids: str) -> tuple[EffortOption, ...]:
         return tuple(EffortOption(id=i, label=i) for i in ids)
 
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> EffortOption:
+        """An option as ``dataclasses.asdict`` wrote it."""
+        return cls(id=raw["id"], label=raw["label"], description=raw.get("description"))
+
 
 @dataclass(frozen=True, kw_only=True)
 class ModelInfo:
@@ -293,11 +298,22 @@ class ModelInfo:
     family: str | None = None             # the family of models the runtime puts this one in (None: none)
     family_default: bool = False          # the model the runtime names for its family: exactly one per family
     description: str | None = None        # what the runtime says the model is for, in a sentence
-    aliases: Mapping[str, str | None] = field(default_factory=dict)   # another id the runtime takes for this model -> the effort it implies
+    # Another id the runtime takes for this model -> the effort it implies (one of effort_options' ids; None: none).
+    # An alias is unique within a runtime's models and never a model's own id.
+    aliases: Mapping[str, str | None] = field(default_factory=dict)
     cli_choice: bool = False              # the row is the CLI's own choice of model
+    source: str | None = None             # who serves the model, when it runs locally (a model server's title)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "efforts", tuple(o.id for o in self.effort_options))
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> ModelInfo:
+        """A model as ``dataclasses.asdict`` wrote it (``efforts`` is derived, so it's not read)."""
+        names = {f.name for f in fields(cls) if f.init} - {"effort_options", "aliases"}
+        return cls(**{k: v for k, v in raw.items() if k in names},
+                   effort_options=tuple(EffortOption.from_dict(o) for o in raw.get("effort_options") or ()),
+                   aliases=dict(raw.get("aliases") or {}))
 
 
 @dataclass(frozen=True, kw_only=True)

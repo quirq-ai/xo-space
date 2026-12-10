@@ -34,7 +34,7 @@ from services.cowork_agent.adapters.codex.runtime.account import (
 from services.cowork_agent.adapters.codex.runtime.env import codex_home, credential_vars, session_env
 from services.cowork_agent.adapters.codex.runtime.rpc import Rpc, classify, initialize_params
 from services.cowork_agent.adapters.codex.runtime.session import CodexSession
-from services.cowork_agent.adapters.kept_check import KeptProbe
+from services.cowork_agent.adapters.kept_check import KeptProbe, saved_models
 from services.cowork_agent.adapters.contract import (
     CONTRACT_VERSION,
     EffortOption,
@@ -83,7 +83,7 @@ class CodexRuntime:
         self._versions = KeptProbe[str]("codex's version", retry_after_s=0)
         self._models = KeptProbe[list[ModelInfo]](
             "codex's model list", retry_after_s=lambda: MODELS_FAILURE_TTL_S,
-            wait_s=lambda: PROBE_TIMEOUT_S * 3 + KILL_GRACE_S)
+            wait_s=lambda: PROBE_TIMEOUT_S * 3 + KILL_GRACE_S, persist="codex-models", restore=saved_models)
         self._cli_version: str | None = None
 
     @property

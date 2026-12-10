@@ -15,8 +15,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from services.cowork_agent.adapters.contract import RuntimeFailure
-from services.cowork_agent.adapters.kept_check import RETRY_AFTER_S, KeptCheck, KeptProbe, stamp
+from services.cowork_agent.adapters import kept_check
+from services.cowork_agent.adapters.contract import EffortOption, ModelInfo, RuntimeFailure
+from services.cowork_agent.adapters.kept_check import RETRY_AFTER_S, KeptCheck, KeptProbe, saved_models, stamp
 from services.cowork_agent.adapters.loader import try_load_capability
 
 
@@ -135,6 +136,27 @@ class KeptProbeTest(unittest.IsolatedAsyncioTestCase):
                 raise outcome
             return outcome
         return run
+
+    async def test_a_saved_answer_serves_waiters_after_a_restart_until_the_probe_answers(self) -> None:
+        listed = [ModelInfo(id="big", is_default=True, aliases={"big-x": "high"}, context_window=200,
+                            effort_options=(EffortOption(id="low", label="Low", description="fast"),
+                                            EffortOption(id="high", label="High")))]
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(kept_check, "SAVED_DIR", folder):
+            before = KeptProbe("the list", persist="rt-models", restore=saved_models)
+            self.assertEqual(await before.get(("bin", 1), self.probe(listed)), listed)
+            with self.assertRaises(RuntimeFailure):        # a failure is never saved
+                await KeptProbe("the list", persist="rt-models", retry_after_s=0).get(
+                    ("bin", 1), self.probe(RuntimeFailure("timeout", "no")))
+            after, gate = KeptProbe("the list", persist="rt-models", restore=saved_models), asyncio.Event()
+            first = asyncio.ensure_future(after.get(("bin", 1), self.probe(["fresh"], gate=gate)))
+            await asyncio.sleep(0.05)
+            self.assertEqual(await after.get(("bin", 1), self.probe(["unused"])), listed)   # at once, read back whole
+            moved = asyncio.ensure_future(after.get(("bin", 2), self.probe(["other"])))    # another key: its own probe
+            self.assertEqual(await moved, ["other"])
+            gate.set()
+            self.assertEqual(await first, ["fresh"])          # the first caller waits for the probe itself
+            self.assertEqual(await after.get(("bin", 1), self.probe(["later"])), ["fresh"])
+            self.assertNotIn("bin", Path(folder, "rt-models.json").read_text())             # the key as a digest
 
     async def test_an_answer_is_kept_until_the_key_moves_and_a_failure_only_a_while(self) -> None:
         kept = self.kept(retry_after_s=30)

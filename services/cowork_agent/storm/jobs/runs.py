@@ -111,12 +111,12 @@ async def project_chat(chats: Chats, chat_id: str) -> dict[str, Any]:
     return chat
 
 
-async def fitting(runtime: Any, wanted: Intelligence) -> tuple[Intelligence, list[str]]:
+async def fitting(runtime: Any, wanted: Intelligence, catalogs: Any = None) -> tuple[Intelligence, list[str]]:
     """``wanted`` without what the runtime no longer offers, and why each was dropped."""
     model, effort, why = wanted.model, wanted.effort, []
     for _attempt in range(2):           # a model, then an effort
         try:
-            await check_pin(runtime, {}, {"model": model, "effort": effort})
+            await check_pin(runtime, {}, {"model": model, "effort": effort}, catalogs)
             break
         except ChatRefused as exc:
             if exc.code == "unsupported_model":
@@ -195,7 +195,7 @@ async def open_run(chats: Chats, job: Mapping[str, Any], fire_at: str, trigger: 
                                                      f"first: {'; '.join(p.message for p in persona.problems)}",
                              status=409)
     runtime = engine.runtime(job.get("agent") or getattr(persona, "runtime", None) or default_runtime())
-    intelligence, dropped = (await fitting(runtime, Intelligence(job.get("model"), job.get("effort")))
+    intelligence, dropped = (await fitting(runtime, Intelligence(job.get("model"), job.get("effort")), engine.catalogs)
                              if runtime is not None else (Intelligence(None, None), []))
     ts = rows.new_id("cmsg")
     review = (job.get("approved_by") or {}).get("review_id")

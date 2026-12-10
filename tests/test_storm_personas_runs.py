@@ -101,7 +101,7 @@ class RunTests(PersonaRunsTestCase):
                                      ModelInfo(id="grok-4.5", effort_options=EffortOption.plain("low", "high"),
                                                default_effort="high")])
 
-        async def read(runtime):
+        async def read(runtime, catalogs=None):
             return catalog
         root = await self.owner_message(self.chat, "Review it")
         with mock.patch.object(storm_chats, "read_catalog", read):
