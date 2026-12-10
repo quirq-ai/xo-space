@@ -98,7 +98,8 @@ def test_open_writes_config_and_env(monkeypatch, home):
     asyncio.run(main())
     assert seen["argv"] == ["acp"]
     assert (seen["OPENROUTER_API_KEY"], seen["FROM_SPEC"]) == ("or-secret", "1")
-    assert seen["OPENCODE_DISABLE_AUTOUPDATE"] == "1" and seen["XO_OPENCODE_SOCKET"].endswith("gate.sock")
+    assert (seen["OPENCODE_DISABLE_AUTOUPDATE"], seen["OPENCODE_FLAGS"]) == ("1", "-console_watches,-artifacts")
+    assert seen["XO_OPENCODE_SOCKET"].endswith("gate.sock")
     assert "OPENCODE_DB" not in seen and "OPENCODE_DISABLE_FREE_MODELS" not in seen
     config = json.loads(seen["config"])
     assert config["update"] == "disable" and config["share"] == "disabled" and config["plugins"][0].endswith("index.js")
@@ -187,3 +188,40 @@ def test_history_is_read_from_the_db(monkeypatch, home):
     listed, runs, page, missing = asyncio.run(main())
     assert [s.native_id for s in listed] == [root] and [r.run_id for r in runs] == [child]
     assert page.items and missing.code == "session_not_found"
+
+
+def probe_steps(models=cases.options()):
+    return [*base.call("initialize", {"protocolVersion": 1, "authMethods": []}),
+            *base.call("session/new", {"sessionId": base.SID, "configOptions": models}, mcpServers=[]),
+            *base.call("session/delete", {}, sessionId=base.SID)]
+
+
+def test_no_model_offered_is_retryable(monkeypatch, home):
+    fake = install("opencode", home / "bin", scenario(probe_steps(models=[]), argv=cases.probes()))
+    monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
+    with pytest.raises(c.RuntimeFailure) as failed:
+        asyncio.run(OpencodeRuntime().models())
+    assert (failed.value.retryable, failed.value.message) == (True, "Couldn't list OpenCode's models")
+
+
+def test_models_are_listed_again_when_a_provider_key_changes(monkeypatch, home):
+    fake = install("opencode", home / "bin", {"runs": [probe_steps(), probe_steps()], "argv": cases.probes()})
+    monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
+    runtime = OpencodeRuntime()
+
+    async def main():
+        await runtime.models()
+        await runtime.models()
+        monkeypatch.setenv("OPENROUTER_API_KEY", "or-secret")
+        await runtime.models()
+    asyncio.run(main())
+    assert len([run for run in fake.invocations() if run["argv"] == ["acp"]]) == 2
+
+
+def test_an_auth_error_from_session_new_is_auth_required(monkeypatch, home):
+    steps = [*base.call("initialize", {"protocolVersion": 1, "agentCapabilities": {}, "authMethods": [{"id": "opencode-login"}]}),
+             *base.refuse("session/new", "authentication required", code=-32000)]
+    installed(monkeypatch, home, steps)
+    with pytest.raises(c.RuntimeFailure) as failed:
+        opened(home)
+    assert failed.value.code == "auth_required" and "opencode auth login" in failed.value.message

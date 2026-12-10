@@ -251,8 +251,10 @@ def _agy_transcript(home: Path) -> tuple[str, str]:
 def _opencode_transcript(home: Path) -> tuple[str, str]:
     import sqlite3
     from tests.fakes.opencode import db
-    root, child = db.write_session(home / ".local" / "share", with_child=True)
-    conn = sqlite3.connect(db.path_in(home / ".local" / "share"))
+    share = home / ".local" / "share"
+    os.environ.pop("XDG_DATA_HOME", None)       # the runtime reads HOME's share folder
+    root, child = db.write_session(share, with_child=True)
+    conn = sqlite3.connect(db.path_in(share))
     done = {"time": {"created": db.T0, "completed": db.T0 + 1}, "agent": "general", "content": []}
     db.add_message(conn, child, "msg_c2", "assistant", 2, done, [
         db.tool_part("call_c", "shell", "completed", {"command": "ls"}, "a.txt\n"), {"type": "text", "text": "child done"}])

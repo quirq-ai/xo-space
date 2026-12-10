@@ -21,6 +21,7 @@ from services.cowork_agent.adapters.opencode.runtime.session import OpencodeSess
 
 PLUGIN = Path(__file__).with_name("plugin")
 MODELS_FAILURE_TTL_S = 30
+KEEP_WAITING_S = 5
 
 
 class OpencodeRuntime(AcpRuntime):
@@ -37,7 +38,8 @@ class OpencodeRuntime(AcpRuntime):
 
     def __init__(self):
         super().__init__()
-        self._models = KeptProbe[list[c.ModelInfo]]("OpenCode's model list", retry_after_s=MODELS_FAILURE_TTL_S)
+        self._models = KeptProbe[list[c.ModelInfo]]("OpenCode's model list", retry_after_s=MODELS_FAILURE_TTL_S,
+                                                       wait_s=probe.TIMEOUT_S + probe.DELETE_TIMEOUT_S + KEEP_WAITING_S)
 
     @property
     def config_globs(self):
@@ -59,7 +61,9 @@ class OpencodeRuntime(AcpRuntime):
     async def models(self):
         binary = self.binary()
         await self._current()
-        key = (await asyncio.to_thread(stamp, [binary]), tuple(await asyncio.to_thread(active_logins)))
+        keys = {name: value for name, value in (await asyncio.to_thread(base_env, names=self.auth_env)).items()
+                if name in self.auth_env}
+        key = (await asyncio.to_thread(stamp, [binary], keys), tuple(await asyncio.to_thread(active_logins)))
 
         async def read():
             with tempfile.TemporaryDirectory(prefix="xo-opencode-probe-") as folder:
@@ -68,9 +72,10 @@ class OpencodeRuntime(AcpRuntime):
 
     def _write_session_files(self, spec, gate):
         plugin = Path(shutil.copytree(PLUGIN, gate.folder / "plugin")) / "index.js"
-        prompt = gate.folder / "role.md" if role_text(spec) else None
+        role = role_text(spec)
+        prompt = gate.folder / "role.md" if role else None
         if prompt:
-            prompt.write_text(role_text(spec), encoding="utf-8")
+            prompt.write_text(role, encoding="utf-8")
         isolated = spec.isolation != "user"
         config = write_config(gate.folder, session_config(spec, plugin=plugin, prompt_file=prompt), isolated=isolated)
         return session_env(spec, config_path=config, isolated=isolated, socket=gate.socket)
@@ -101,6 +106,11 @@ class OpencodeRuntime(AcpRuntime):
                                        "calls can't be checked; the session was not opened")
             if spec.model or spec.effort:
                 await session.update(model=spec.model, effort=spec.effort)
+        except c.RuntimeFailure as error:
+            await session.close()
+            if getattr(error, "rpc_code", None) == -32000 and "auth" in error.message.lower():
+                raise c.RuntimeFailure("auth_required", f"Sign in using {self.login_command}") from error
+            raise
         except BaseException:
             await session.close()
             raise

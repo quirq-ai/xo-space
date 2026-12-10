@@ -29,7 +29,7 @@ def secret_env(servers: tuple[McpServer, ...]) -> dict[str, str]:
     return env
 
 
-def _config_location(config_path: Path, isolated: bool) -> dict[str, str]:
+def config_location(config_path: Path, isolated: bool) -> dict[str, str]:
     if isolated:
         return {"OPENCODE_CONFIG_DIR": str(config_path.parent), "OPENCODE_DISABLE_PROJECT_CONFIG": "1"}
     return {"OPENCODE_CONFIG": str(config_path)}
@@ -38,7 +38,7 @@ def _config_location(config_path: Path, isolated: bool) -> dict[str, str]:
 def session_env(spec: SessionSpec, *, config_path: Path, isolated: bool, socket: Path) -> dict[str, str]:
     reviewed = spec.permissions.mode in REVIEWED_BY_HOST
     return {
-        **_config_location(config_path, isolated),
+        **config_location(config_path, isolated),
         "XO_OPENCODE_SOCKET": str(socket),
         "XO_OPENCODE_REVIEW": "1" if reviewed else "0",
         **secret_env(spec.mcp_servers),

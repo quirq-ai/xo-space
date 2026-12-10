@@ -61,8 +61,10 @@ def _prompt(spec: SessionSpec, prompt_file: Path | None) -> dict[str, Any]:
     return {"instructions": [str(prompt_file)]} if prompt_file else {}
 
 
-def session_config(spec: SessionSpec, *, plugin: Path, prompt_file: Path | None, servers=()) -> dict[str, Any]:
-    config: dict[str, Any] = {"plugins": [str(plugin)], "update": "disable", "share": "disabled"}
+def session_config(spec: SessionSpec, *, plugin: Path | None, prompt_file: Path | None, servers=()) -> dict[str, Any]:
+    config: dict[str, Any] = {"update": "disable", "share": "disabled"}
+    if plugin:
+        config["plugins"] = [str(plugin)]
     rules = permissions.rules(spec.permissions.mode)
     if rules:
         config["permissions"] = rules
