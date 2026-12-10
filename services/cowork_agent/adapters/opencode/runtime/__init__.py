@@ -40,6 +40,7 @@ class OpencodeRuntime(AcpRuntime):
     auth_env = support.AUTH_ENV
     takes_effort = True
     tool_kinds = tools.TOOL_KINDS
+    modes = support.MODES
     steer = staticmethod(steer)
 
     def __init__(self):

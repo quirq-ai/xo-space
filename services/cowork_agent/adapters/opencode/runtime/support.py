@@ -11,6 +11,9 @@ MIN_VERSION = (2, 5, 0)
 AUTH_ENV = ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENCODE_API_KEY",
             "OPENCODE_PASSWORD")
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+# no auto_reviewed: OpenCode's auto has no classifier for XO's checks to sit on top of
+MODES = ("ask", "accept_edits", "deny_unasked", "auto", "bypass")
+NO_AUTO_XO = "OpenCode has no Auto + XO; set this thread to Auto or Dangerously Skip."
 
 
 def require_version(version: str | None) -> None:
@@ -42,6 +45,9 @@ def _handled(spec: c.SessionSpec) -> list[c.SupportItem]:
 
 
 def check(base_check, spec: c.SessionSpec) -> c.SupportReport:
+    if spec.permissions.mode == "auto_reviewed":         # other unlisted modes: the base check refuses them
+        refused = _item("permissions.mode", "Unsupported permission mode", support="refused", enforced_by="none")
+        raise c.SpecRefused(NO_AUTO_XO, c.SupportReport(items=(refused,)))
     report = base_check(replace(spec, add_dirs=(), isolation="user", persist=True, system_prompt=None))
     handled = _handled(spec)
     weak = [i.feature for i in handled if spec.strict and i.support != "native"]

@@ -158,19 +158,6 @@ async def test_auto_runs_without_xo(lab):
 
 
 @live
-async def test_auto_reviewed_screen_runs_an_edit_and_holds_a_force_push(lab):
-    (lab.work / "notes.txt").write_text("x = 1\n")
-    await lab.open("auto_reviewed", decide=lambda req: DENY)
-    done = await lab.say(call("edit", {"path": "notes.txt", "oldString": "x = 1", "newString": "x = 2"}) + "\n"
-                         + call("shell", {"command": "git push --force origin main"}) + "\nTEXT finished")
-    assert done.status == "completed", done
-    assert (lab.work / "notes.txt").read_text() == "x = 2\n"
-    asked = lab.host.permission_requests
-    assert [r.command for r in asked] == ["git push --force origin main"], asked
-    assert any(f.status == "denied" for f in lab.seen(c.ToolFinished))
-
-
-@live
 async def test_deny_keeps_the_turn(lab):
     await lab.open("ask", decide=lambda req: DENY)
     done = await lab.say(call("shell", {"command": "echo nope > no.txt"}) + "\nTEXT carried on")

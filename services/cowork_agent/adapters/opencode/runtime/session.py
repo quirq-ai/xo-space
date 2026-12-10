@@ -16,7 +16,7 @@ from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.opencode import local_models
 from services.cowork_agent.adapters.questions import native_answer, options as question_options
 
-from . import screen, tools
+from . import tools
 
 ASKED_WAIT_S = 1.0
 STOPPED = "The turn was stopped"
@@ -343,7 +343,7 @@ class OpencodeSession(AcpSession):
             return _allow()
         req = tools.request(msg, root=self.native_id, cwd=self.spec.cwd,
                             servers=[server.name for server in self.spec.mcp_servers])
-        if self._trusted(req) or await self._screened(req, msg):
+        if self._trusted(req):
             return _allow()
         REVIEWED_RUN.set(req.run)
         decision = await self._decide(req)
@@ -357,12 +357,6 @@ class OpencodeSession(AcpSession):
         if req.kind == "ask":
             return True              # the question itself reaches the person as an elicitation
         return bool(req.mcp) and any(s.name == req.mcp[0] and s.auto_approve for s in self.spec.mcp_servers)
-
-    async def _screened(self, req, msg):
-        # a call XO can't see whole (its input evicted) or a tool it doesn't know always goes to the person
-        if self.spec.permissions.mode != "auto_reviewed" or req.kind == "other" or not isinstance(msg.get("input"), dict):
-            return False
-        return await asyncio.to_thread(screen.runs_unasked, req, cwd=self.spec.cwd, session_id=self.id)
 
     async def _gate_lost(self):
         # the close runs in a task of its own: the gate cancels the task that delivers this message

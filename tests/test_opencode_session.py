@@ -8,10 +8,9 @@ import unittest
 from unittest import mock
 
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters.opencode.runtime import screen, session as session_module
+from services.cowork_agent.adapters.opencode.runtime import session as session_module
 from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
 from services.cowork_agent.adapters.opencode.runtime.session import OpencodeSession, elicit, steer
-from services.cowork_agent.storm.review.tiers import OTHER, Assessment, Part, Tier
 from tests.fakes.host import ScriptedHost
 from tests.fakes.opencode import acp
 from tests.test_acp_session import FakeCli
@@ -19,8 +18,6 @@ from tests.test_acp_session import FakeCli
 COMMS = c.McpServer(name="xo_comms", transport="http", url="http://127.0.0.1:1/mcp", auto_approve=True)
 ALLOW = c.PermissionDecision(allow=True)
 EDIT = {"filePath": "a.py", "oldString": "a", "newString": "b"}
-NOT_UNASKED = [("shell", {"command": "git push --force origin main"}), ("shell", {"command": 'eval "$X"'}),
-               ("read", {"filePath": ".env"}), ("write", {"filePath": ".git/hooks/pre-commit", "content": "x"})]
 
 
 class Dialect:
@@ -158,43 +155,16 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await session.tool_hook(evaluate("xo_comms_post", {"text": "hi"})), {"effect": "allow"})
         self.assertEqual(host.permission_requests, [])
 
-    async def test_auto_xo_notable_edit_runs(self):
-        _cli, host, session = await self.make("auto_reviewed")
-        self.assertEqual(await session.tool_hook(evaluate("edit", EDIT)), {"effect": "allow"})
-        self.assertEqual(host.permission_requests, [])
-
-    async def test_auto_xo_a_routine_read_runs(self):
-        _cli, host, session = await self.make("auto_reviewed")
-        self.assertEqual(await session.tool_hook(evaluate("read", {"filePath": "a.py"})), {"effect": "allow"})
-        self.assertEqual(host.permission_requests, [])
-
-    async def test_auto_xo_force_push_asks(self):
-        await self.assert_asked(*NOT_UNASKED[0])
-
-    async def test_auto_xo_uncheckable_asks(self):
-        await self.assert_asked(*NOT_UNASKED[1])
-
-    async def test_auto_xo_env_read_asks(self):
-        await self.assert_asked(*NOT_UNASKED[2])
-
-    async def test_auto_xo_protected_write_denied(self):
-        await self.assert_asked(*NOT_UNASKED[3])
-
-    async def assert_asked(self, tool, args):
-        _cli, host, session = await self.make("auto_reviewed", decide=lambda req: c.PermissionDecision(allow=False, message="no"))
-        self.assertEqual(await session.tool_hook(evaluate(tool, args)), {"effect": "deny", "message": "no"})
-        self.assertEqual(len(host.permission_requests), 1)
-
-    async def test_auto_xo_a_delete_in_another_folder_asks_and_shows_the_folder(self):
-        _cli, host, session = await self.make("auto_reviewed", decide=lambda req: c.PermissionDecision(allow=False, message="no"))
+    async def test_a_delete_in_another_folder_asks_and_shows_the_folder(self):
+        _cli, host, session = await self.make("ask", decide=lambda req: c.PermissionDecision(allow=False, message="no"))
         other = tempfile.TemporaryDirectory()
         self.addCleanup(other.cleanup)
         await session.tool_hook(evaluate("shell", {"command": "rm -rf src", "workdir": other.name}))
         self.assertEqual([(r.cwd, r.summary) for r in host.permission_requests],
                          [(other.name, f"run `rm -rf src` in `{other.name}`")])
 
-    async def test_auto_xo_an_external_directory_call_asks(self):
-        _cli, host, session = await self.make("auto_reviewed", decide=lambda req: c.PermissionDecision(allow=False, message="no"))
+    async def test_an_external_directory_call_asks(self):
+        _cli, host, session = await self.make("ask", decide=lambda req: c.PermissionDecision(allow=False, message="no"))
         other = tempfile.TemporaryDirectory()
         self.addCleanup(other.cleanup)
         msg = {**evaluate("shell", {"command": "rm -rf src", "workdir": other.name}), "action": "external_directory",
@@ -202,8 +172,8 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await session.tool_hook(msg), {"effect": "deny", "message": "no"})
         self.assertEqual(host.permission_requests[0].paths, (other.name + "/*",))
 
-    async def test_auto_xo_a_call_without_its_input_goes_to_the_person(self):
-        _cli, host, session = await self.make("auto_reviewed")
+    async def test_a_call_without_its_input_goes_to_the_person(self):
+        _cli, host, session = await self.make("ask")
         await session.tool_hook(evaluate("shell", None))
         self.assertEqual(len(host.permission_requests), 1)
 
@@ -276,18 +246,6 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         await cli.terminate(0)
         await session.tool_hook({"op": "gate_lost"})
         self.assertEqual([e for e in await self.closed_events(session) if isinstance(e, c.Error)], [])
-
-    async def test_a_search_for_secret_files_asks(self):
-        await self.assert_asked("grep", {"pattern": ".", "include": ".env*"})
-
-    async def test_a_search_with_any_glob_asks(self):
-        # STORM can't tell what a glob reads, so it flags it as a possible secret read
-        await self.assert_asked("grep", {"pattern": "x", "include": "*.py"})
-
-    async def test_a_search_without_a_glob_runs_unasked(self):
-        _cli, host, session = await self.make("auto_reviewed")
-        self.assertEqual(await session.tool_hook(evaluate("grep", {"pattern": "x"})), {"effect": "allow"})
-        self.assertEqual(host.permission_requests, [])
 
     async def test_a_call_without_an_id_is_never_remembered_as_allowed(self):
         cli, host, session = await self.make("ask")
@@ -660,23 +618,3 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(session.close(1), session.close(1))
         self.assertEqual([m["params"]["sessionId"] for m in cli.wire if m["method"] == "session/delete"],
                          ["ses_child", "ses_two", "native-1"])
-
-
-class ScreenTests(unittest.TestCase):
-    def runs(self, found):
-        req = c.PermissionRequest(request_id="r", run=None, call_id="c", tool="shell", kind="command", summary="x",
-                                  input={}, cwd="/tmp", command="ls")
-        with mock.patch("services.cowork_agent.storm.review.policy.assess", return_value=found):
-            return screen.runs_unasked(req, cwd="/tmp", session_id="s")
-
-    def test_nothing_flagged_runs(self):
-        self.assertTrue(self.runs(Assessment((Part(Tier.NOTABLE, OTHER),))))
-
-    def test_each_flag_alone_stops_it(self):
-        for found in (Assessment((Part(Tier.NOTABLE, OTHER),), refused="x"),
-                      Assessment((Part(Tier.NOTABLE, OTHER, unverifiable=True),)),
-                      Assessment((Part(Tier.NOTABLE, OTHER, protected=(".git/**",)),)),
-                      Assessment((Part(Tier.NOTABLE, OTHER, secret_read=True),)),
-                      Assessment((Part(Tier.DESTRUCTIVE, OTHER),))):
-            with self.subTest(found=found):
-                self.assertFalse(self.runs(found))
