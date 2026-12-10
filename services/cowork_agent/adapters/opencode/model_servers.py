@@ -17,16 +17,20 @@ from services.storage.atomic_write import write_text_durable
 from services.storage.layout import secrets_dir, settings_dir
 
 MIN_WINDOW = 65_536
-OLLAMA_DEFAULT_WINDOW = 4096
 TRY_TIMEOUT_S = 90
 SAVE_DEADLINE_S = 100
 MIN_TRY_S = 1         # less time than this left is too little to test a model
 READ_TIMEOUT_S = 5
+MAX_MODELS = 50
+MAX_ID = 256
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 TITLES = {"ollama": "Ollama", "lmstudio": "LM Studio", "vllm": "vLLM", "llamacpp": "llama.cpp",
           "other": "OpenAI-compatible server"}
-KNOWN = [f"http://127.0.0.1:{port}/v1" for port in (11434, 1234, 8000, 8080)]
-KIND_PROBES = [("ollama", "/api/version"), ("lmstudio", "/api/v0/models"), ("vllm", "/version"), ("llamacpp", "/props")]
+PORTS = {"ollama": 11434, "lmstudio": 1234, "vllm": 8000, "llamacpp": 8080}
+KNOWN = [f"http://127.0.0.1:{port}/v1" for port in PORTS.values()]
+# Each kind's own endpoint, and the field its answer must carry: a page served for every path is no kind.
+KIND_PROBES = [("ollama", "/api/version", "version", str), ("lmstudio", "/api/v0/models", "data", list),
+               ("vllm", "/version", "version", str), ("llamacpp", "/props", "default_generation_settings", dict)]
 UNREACHABLE = "XO can't reach {title} at {base_url}. Start it, or check the address. XO looks on the machine it runs on."
 SMALL_OLLAMA = ("Ollama runs {model} with a {n:,}-token window; agents need at least 65,536. "
                 "Set OLLAMA_CONTEXT_LENGTH=65536 and restart Ollama.")
@@ -37,7 +41,7 @@ NO_TOOLS = "{model} didn't call a tool when asked. Agents need tool calls; pick 
 REFUSED = "{title} refused the key."
 TIMED_OUT = "{title} didn't answer {model} within {seconds} seconds. Try again once the model has loaded."
 HTTP_ERROR = "{title} answered HTTP {status} for {model}. Check that it can run this model."
-OUT_OF_TIME = "XO ran out of time before it could test {model}. Connect fewer models at once."
+OUT_OF_TIME = "XO ran out of time before it could test {models}. Connect fewer models at once."
 NO_MODELS = "{title} has no models loaded."
 PING_TOOL = {"type": "function", "function": {"name": "ping", "description": "Reply to the user.",
                                               "parameters": {"type": "object", "properties": {}}}}
@@ -111,15 +115,13 @@ async def _get(client: httpx.AsyncClient, url: str, headers: dict | None = None)
 
 
 async def _kind(client: httpx.AsyncClient, base_url: str, key: str | None = None) -> str | None:
-    answers = await asyncio.gather(*(_get(client, _root(base_url) + path, _auth(key)) for _, path in KIND_PROBES))
-    for (kind, _), (status, _) in zip(KIND_PROBES, answers):
-        if status == 200:
-            return kind
-    return None
+    answers = await asyncio.gather(*(_get(client, _root(base_url) + path, _auth(key)) for _, path, _, _ in KIND_PROBES))
+    return next((kind for (kind, _, field, shape), (status, body) in zip(KIND_PROBES, answers)
+                 if status == 200 and isinstance(body, dict) and isinstance(body.get(field), shape)), None)
 
 
 async def detect() -> list[dict]:
-    taken = {server["base_url"] for server in _read()}
+    taken = {server["base_url"] for server in await asyncio.to_thread(_read)}
     urls = [url for url in KNOWN if url not in taken]
     async with _client(1) as client:
         kinds = await asyncio.gather(*(_kind(client, url) for url in urls))
@@ -130,37 +132,47 @@ def _auth(key: str | None) -> dict:
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
-async def _running_windows(client, base_url: str, key: str | None = None) -> dict:
-    _, ps = await _get(client, _root(base_url) + "/api/ps", _auth(key))
+async def _running_windows(client, root: str, key: str | None) -> dict:
+    _, ps = await _get(client, root + "/api/ps", _auth(key))
     return {m.get("model"): m.get("context_length") for m in (ps or {}).get("models", [])}
 
 
-async def _ollama_configured(client, root: str, key: str | None, model: str) -> int:
+async def _ollama_configured(client, root: str, key: str | None, model: str) -> int | None:
+    # The Modelfile's num_ctx; without one the window depends on how Ollama was started, so it is unknown.
     try:
         shown = (await client.post(root + "/api/show", json={"model": model}, headers=_auth(key))).json()
         found = re.search(r"^num_ctx\s+(\d+)", shown.get("parameters") or "", re.M)
     except (httpx.HTTPError, ValueError, AttributeError):
         found = None
-    return int(found.group(1)) if found else OLLAMA_DEFAULT_WINDOW
+    return int(found.group(1)) if found else None
 
 
-async def _windows(client, base_url, kind, ids, listed, key=None) -> dict[str, int | None]:
-    root = _root(base_url)
+def _window(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+async def _windows(client, base_url, kind, ids, key=None, listed=None) -> dict[str, int | None]:
+    # Each kind's window for each model, or None where the server doesn't say.
+    root, auth = _root(base_url), _auth(key)
+    windows = {}
     if kind == "ollama":
-        running, *configured = await asyncio.gather(_running_windows(client, base_url, key),
+        # A model in /api/ps is loaded and runs with that window; one that isn't runs with its Modelfile's.
+        running, *configured = await asyncio.gather(_running_windows(client, root, key),
                                                     *(_ollama_configured(client, root, key, m) for m in ids))
-        return {m: running.get(m) or window for m, window in zip(ids, configured)}
-    if kind == "lmstudio":
-        _, body = await _get(client, root + "/api/v0/models", _auth(key))
-        loaded = {m.get("id"): m.get("loaded_context_length") for m in (body or {}).get("data", [])}
-        return {m: loaded.get(m) for m in ids}
-    if kind == "vllm":
-        return {m: listed[m].get("max_model_len") for m in ids}
-    if kind == "llamacpp":
-        _, props = await _get(client, root + "/props", _auth(key))
+        windows = {m: running.get(m) or window for m, window in zip(ids, configured)}
+    elif kind == "lmstudio":
+        _, body = await _get(client, root + "/api/v0/models", auth)
+        windows = {m.get("id"): m.get("loaded_context_length") for m in (body or {}).get("data", [])}
+    elif kind == "vllm":
+        if listed is None:
+            _, body = await _get(client, base_url + "/models", auth)
+            listed = _listed(body) if isinstance(body, dict) else {}
+        windows = {m: info.get("max_model_len") for m, info in listed.items()}
+    elif kind == "llamacpp":
+        _, props = await _get(client, root + "/props", auth)
         window = ((props or {}).get("default_generation_settings") or {}).get("n_ctx")
-        return {m: window for m in ids}
-    return {m: None for m in ids}
+        windows = {m: window for m in ids}
+    return {m: _window(windows.get(m)) for m in ids}
 
 
 def _small_window_fix(kind: str, model: str, window: int) -> str | None:
@@ -172,6 +184,13 @@ def _small_window_fix(kind: str, model: str, window: int) -> str | None:
 def _check_key(key: str | None) -> None:
     if key and (len(key) > 8192 or any(ord(c) < 32 or ord(c) > 126 for c in key) or key != key.strip(" '\"")):
         raise ModelServerError("bad_key", "A key is one line of printable ASCII, without a leading or trailing space or quote.")
+
+
+def _check_models(models: list[str] | None) -> None:
+    if models is not None and len(models) > MAX_MODELS:
+        raise ModelServerError("too_many_models", f"Connect at most {MAX_MODELS} models at once.")
+    if any(not model or len(model) > MAX_ID for model in models or []):
+        raise ModelServerError("bad_model", f"A model id is 1 to {MAX_ID} characters.")
 
 
 def _listing_fix(status, body, title: str, base_url: str) -> str | None:
@@ -215,7 +234,7 @@ async def check(base_url: str, key: str | None) -> dict:
         result["fix"] = _listing_fix(status, body, title, base_url)
         if result["fix"] is None:
             listed = _listed(body)
-            windows = await _windows(client, base_url, kind, list(listed), listed, key)
+            windows = await _windows(client, base_url, kind, list(listed), key, listed)
             result["models"] = [{"id": m, "window": w, "tools": None, "fix": _small_window_fix(kind, m, w)}
                                 for m, w in windows.items()]
     return result
@@ -225,6 +244,7 @@ async def try_model(base_url: str, key: str | None, model: str, *, deadline: flo
                     kind: str | None = None) -> dict:
     base_url = normalize_base_url(base_url)
     _check_key(key)
+    _check_models([model])
     loop = asyncio.get_running_loop()
 
     def within(seconds: float) -> float:
@@ -247,20 +267,22 @@ async def try_model(base_url: str, key: str | None, model: str, *, deadline: flo
         return {**answer, "fix": UNREACHABLE.format(title=title, base_url=base_url)}
     if response.status_code in (401, 403):
         return {**answer, "fix": REFUSED.format(title=title)}
-    if response.status_code >= 400 and not (kind == "vllm" and response.status_code == 400):
+    # vLLM started without tool calling refuses the request and names the flag it lacks.
+    if kind == "vllm" and response.status_code == 400 and "enable-auto-tool-choice" in response.text:
+        return {**answer, "fix": NO_TOOLS_VLLM}
+    if response.status_code >= 400:
         return {**answer, "fix": HTTP_ERROR.format(title=title, status=response.status_code, model=model)}
     try:
         calls = response.json()["choices"][0]["message"].get("tool_calls")
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         calls = None
     if not calls:
-        return {**answer, "fix": NO_TOOLS_VLLM if kind == "vllm" else NO_TOOLS.format(model=model)}
+        return {**answer, "fix": NO_TOOLS.format(model=model)}
     answer["tools"] = True
-    if kind == "ollama":
-        # The request loaded the model, so /api/ps now says what window it runs with.
-        async with _client(within(READ_TIMEOUT_S)) as short:
-            answer["window"] = (await _running_windows(short, base_url, key)).get(model)
-        answer["fix"] = _small_window_fix(kind, model, answer["window"])
+    # The try loaded the model, so the server now says what window it runs with.
+    async with _client(within(READ_TIMEOUT_S)) as short:
+        answer["window"] = (await _windows(short, base_url, kind, [model], key))[model]
+    answer["fix"] = _small_window_fix(kind, model, answer["window"])
     return answer
 
 
@@ -281,8 +303,7 @@ def _read() -> list[dict]:
 
 def saved() -> list[dict]:
     env = keys()
-    return [{**server, "provider_id": "xo-" + server["name"], "key_env": key_env(server["name"]),
-             "has_key": key_env(server["name"]) in env} for server in _read()]
+    return [{**server, "provider_id": "xo-" + server["name"], "has_key": key_env(server["name"]) in env} for server in _read()]
 
 
 def keys() -> dict[str, str]:
@@ -293,24 +314,17 @@ def _write(servers: list[dict], env: dict[str, str]) -> None:
     # The keys go first: a crash between the two files leaves a stale key, never a server without its key.
     write_text_durable(_keys_path(), "".join(f"{name}={value}\n" for name, value in env.items()))
     write_text_durable(_path(), json.dumps({"servers": servers}, indent=2) + "\n")
-    # Imported here: the runtime's config will read this module.
-    from services.cowork_agent.adapters.opencode.runtime import runtime
-    runtime().forget_models()
 
 
 async def _tried(base_url: str, key: str | None, kind: str, ids: list[str], deadline: float) -> dict[str, dict]:
+    # One model at a time: each try may load a model, and loading several at once can exhaust the server's memory.
     loop = asyncio.get_running_loop()
-
-    async def attempt(model):
-        # A model with too little time left is not reached: it has no result.
-        if deadline - loop.time() >= MIN_TRY_S:
-            return await try_model(base_url, key, model, deadline=deadline, kind=kind)
-    # Each Ollama load may evict the last, so its models are tried one at a time.
-    if kind == "ollama":
-        results = [await attempt(m) for m in ids]
-    else:
-        results = await asyncio.gather(*(attempt(m) for m in ids))
-    return {m: result for m, result in zip(ids, results) if result}
+    tried = {}
+    for model in ids:
+        if deadline - loop.time() < MIN_TRY_S:
+            break      # the rest are not reached: they have no result
+        tried[model] = await try_model(base_url, key, model, deadline=deadline, kind=kind)
+    return tried
 
 
 def _check_owner(servers: list[dict], name: str, base_url: str) -> None:
@@ -334,19 +348,19 @@ def _store(name: str, entry: dict, key: str | None) -> None:
         _write(servers, env)
 
 
-def _fix_of(model: str, info: dict, result: dict | None, *, unloaded: bool, kind: str, explicit: bool) -> str | None:
-    # A window Check already knows is too small is refused without a try, except an unloaded Ollama model.
-    if info["fix"] and not unloaded:
-        return info["fix"]
-    if result is None:
-        return OUT_OF_TIME.format(model=model) if explicit else None
-    return result["fix"] or _small_window_fix(kind, model, result["window"] or info["window"])
+def _not_ready(fixes: dict[str, str | None], unreached: list[str], title: str) -> str:
+    # Every reason once, and the models not reached: the answer carries only a message.
+    reasons = list(dict.fromkeys(fix for fix in fixes.values() if fix))
+    if unreached:
+        reasons.append(OUT_OF_TIME.format(models=", ".join(unreached)))
+    return " ".join(reasons) or NO_MODELS.format(title=title)
 
 
 async def save(name: str, base_url: str, key: str | None, models: list[str] | None) -> dict:
     deadline = asyncio.get_running_loop().time() + SAVE_DEADLINE_S
     _check_name(name)
     base_url = normalize_base_url(base_url)
+    _check_models(models)
     current = await asyncio.to_thread(_read)
     _check_owner(current, name, base_url)
     if key is None and any(s["name"] == name for s in current):
@@ -356,18 +370,19 @@ async def save(name: str, base_url: str, key: str | None, models: list[str] | No
     if found["fix"]:
         raise ModelServerError("not_ready", found["fix"])
     kind, title, by_id = found["kind"], found["title"], {m["id"]: m for m in found["models"]}
-    unloaded = {m for m, info in by_id.items() if kind == "ollama" and info["window"] == OLLAMA_DEFAULT_WINDOW}
     explicit = models is not None
     missing = [m for m in models or [] if m not in by_id]
     if explicit and (missing or not models):
         raise ModelServerError("unknown_model", f"{title} does not list {missing[0]}." if missing else "Choose at least one model.")
     asked = models if explicit else list(by_id)
-    tried = await _tried(base_url, key, kind, [m for m in asked if not by_id[m]["fix"] or m in unloaded], deadline)
-    fixes = {m: _fix_of(m, by_id[m], tried.get(m), unloaded=m in unloaded, kind=kind, explicit=explicit) for m in asked}
-    chosen = [m for m in asked if fixes[m] is None and m in tried]
-    if (explicit and any(fixes.values())) or not chosen:
-        refusals = [fix for fix in fixes.values() if fix] or [OUT_OF_TIME.format(model=m) for m in asked if m not in tried]
-        raise ModelServerError("not_ready", refusals[0] if refusals else NO_MODELS.format(title=title))
+    # A window Check already knows is too small is refused without a try.
+    to_try = [m for m in asked if not by_id[m]["fix"]]
+    tried = await _tried(base_url, key, kind, to_try, deadline)
+    fixes = {m: by_id[m]["fix"] or (tried[m]["fix"] if m in tried else None) for m in asked}
+    unreached = [m for m in to_try if m not in tried]
+    chosen = [m for m in tried if not fixes[m]]
+    if (explicit and (unreached or any(fixes.values()))) or not chosen:
+        raise ModelServerError("not_ready", _not_ready(fixes, unreached, title))
     entry = {"name": name, "base_url": base_url, "kind": kind, "title": title,
              "models": [{"id": m, "window": tried[m]["window"] or by_id[m]["window"]} for m in chosen]}
     await asyncio.to_thread(_store, name, entry, key)
@@ -377,8 +392,9 @@ async def save(name: str, base_url: str, key: str | None, models: list[str] | No
 def remove(name: str) -> None:
     _check_name(name)
     with _lock:
-        servers = [s for s in _read() if s["name"] != name]
-        if len(servers) == len(_read()):
+        current = _read()
+        servers = [s for s in current if s["name"] != name]
+        if len(servers) == len(current):
             raise ModelServerError("not_found", f"No saved server named {name}.", 404)
         env = keys()
         env.pop(key_env(name), None)

@@ -10,7 +10,6 @@ from services.cowork_agent.adapters.opencode import model_servers
 PACKAGE = "@opencode/ai/providers/openai-compatible"
 UP_TIMEOUT_S = 1.5      # a loopback answer is quick; a slow one is as good as down
 OUTPUT_CAP = 8192
-DISCOVERED = {"ollama": 11434, "lmstudio": 1234, "vllm": 8000}      # the ports OpenCode's own discovery looks at
 MISSING = "{title} no longer lists {model}. Load it in {title} again, or connect the server again to update its models."
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
@@ -24,7 +23,7 @@ def _model(entry: dict) -> dict:
 def provider(server: dict) -> dict:
     settings = {"baseURL": server["base_url"]}
     if server["has_key"]:
-        settings["apiKey"] = "{env:%s}" % server["key_env"]
+        settings["apiKey"] = "{env:%s}" % model_servers.key_env(server["name"])
     return {"name": server["title"], "package": PACKAGE, "settings": settings,
             "models": {m["id"]: _model(m) for m in server["models"]}}
 
@@ -40,10 +39,10 @@ def owner(model: str | None, servers: list[dict]) -> dict | None:
 async def server_fixes(server: dict, key_values: dict[str, str], models: list[str] | None = None) -> dict[str, str | None]:
     # A server-level fix (down, key refused) lands on every model; a model the server no longer lists gets its own.
     wanted = models if models is not None else [m["id"] for m in server["models"]]
+    key = key_values.get(model_servers.key_env(server["name"]))
     try:
         async with asyncio.timeout(UP_TIMEOUT_S):
-            fix, listed = await model_servers.listing(server["base_url"], key_values.get(server["key_env"]),
-                                                      server["title"], UP_TIMEOUT_S)
+            fix, listed = await model_servers.listing(server["base_url"], key, server["title"], UP_TIMEOUT_S)
     except TimeoutError:
         fix, listed = model_servers.UNREACHABLE.format(title=server["title"], base_url=server["base_url"]), set()
     except model_servers.ModelServerError as error:
@@ -73,6 +72,7 @@ async def fix_for(model: str | None) -> str | None:
 
 
 def discovered_twin(model: str, servers: list[dict]) -> bool:
-    port = DISCOVERED.get(provider_id(model))
+    # A model OpenCode found on its own at a known kind's port, when XO has that server saved too.
+    port = model_servers.PORTS.get(provider_id(model))
     return port is not None and any(urlsplit(s["base_url"]).port == port and urlsplit(s["base_url"]).hostname in LOOPBACK
                                     for s in servers)

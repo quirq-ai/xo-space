@@ -10,7 +10,7 @@ from fastapi.routing import APIRoute
 
 from routers.browser_guard import origin_allowed
 from routers.cowork_agent.bff.errors import ForbidExtra, http_error
-from routers.cowork_agent.runtimes.lifecycle import _runtime
+from routers.cowork_agent.runtimes.lifecycle import lookup
 from services.cowork_agent.adapters.loader import try_load_capability
 from services.errors import ServiceError
 
@@ -55,7 +55,7 @@ def _guard(request: Request) -> None:
 
 
 def _capability(name: str):
-    rt = _runtime(name)
+    rt = lookup(name)
     mod = try_load_capability("model_servers", agent=name)
     if mod is None:
         raise HTTPException(status_code=404, detail={"code": "no_model_servers", "message": f"{rt.spec.title} doesn't use local model servers."})

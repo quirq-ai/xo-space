@@ -37,7 +37,6 @@ def home(monkeypatch):
         monkeypatch.setenv("HOME", f"{root}/home")
         monkeypatch.setenv("XDG_DATA_HOME", f"{root}/data")
         (Path(root) / "work").mkdir()
-        runtime().forget_models()
         yield Path(root)
 
 
