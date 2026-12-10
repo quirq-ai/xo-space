@@ -18,7 +18,7 @@ def spec(mode="ask", **kw):
 
 
 def build(s, prompt_file=None):
-    return config.session_config(s, plugin=Path("/p/plugin.js"), prompt_file=prompt_file)
+    return config.session_config(s, plugin=Path("/p/plugin.js"), prompt_file=prompt_file, role=config.role_text(s))
 
 
 @pytest.mark.parametrize("mode", ["auto", "bypass"])
@@ -122,7 +122,7 @@ def test_role_text_adds_coordinator_and_subagent_notes():
 
 def test_paths_with_spaces_and_unicode(tmp_path):
     folder = tmp_path / "my dir é"
-    cfg = config.session_config(spec(), plugin=Path("/p q/plügin.js"), prompt_file=folder / "role é.md")
+    cfg = config.session_config(spec(), plugin=Path("/p q/plügin.js"), prompt_file=folder / "role é.md", role="")
     path = config.write_config(folder, cfg, isolated=True)
     assert json.loads(path.read_text(encoding="utf-8"))["plugins"] == ["/p q/plügin.js"]
     out = env.session_env(spec(), config_path=path, isolated=True, socket=folder / "s é.sock")

@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from services.cowork_agent.adapters.opencode import local_models
 from services.cowork_agent.adapters.opencode.lifecycle import account, landed
-from services.cowork_agent.providers_status_lib import _leaf_enabled, _read_xo_models
+from services.cowork_agent.providers_status_lib import leaf_enabled, read_xo_models
 
 _AGENT = "opencode"
 
 
+def _oauth() -> dict[str, dict]:
+    if not leaf_enabled(read_xo_models(_AGENT), "oauth", _AGENT):
+        return {}
+    return {_AGENT: {"connected": landed(), "label": account()}}
+
+
 async def get_providers_status() -> dict[str, Any]:
-    oauth: dict[str, dict] = {}
-    if _leaf_enabled(_read_xo_models(_AGENT), "oauth", _AGENT):
-        oauth[_AGENT] = {"connected": landed(), "label": account()}
+    oauth = await asyncio.to_thread(_oauth)         # xo.json and OpenCode's database are files: read off the loop
     tiles = {name: {"connected": fix is None, "label": name.removeprefix("xo-")}
              for name, fix in (await local_models.fixes()).items()}
     return {"agent": _AGENT, "oauth": oauth, "api_keys": tiles}

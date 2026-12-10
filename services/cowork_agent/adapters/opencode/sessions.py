@@ -1,7 +1,6 @@
 from pathlib import Path
 
 from services.cowork_agent.acp.observations import Observations
-from services.cowork_agent.adapters import contract as c
 
 from . import history
 from .lifecycle.logins import db_path
@@ -11,13 +10,7 @@ USES_PROJECT_SESSIONS = True
 
 class _DbObservations(Observations):
     def resolve_native_file(self, meta, session_id):
-        try:
-            history.page(meta.get("nativeSessionId") or session_id, after=None, limit=1)
-        except c.RuntimeFailure as failure:
-            if failure.code == "session_not_found":
-                return None
-            raise
-        return db_path()
+        return db_path() if history.exists(meta.get("nativeSessionId") or session_id) else None
 
     def _items(self, session_id, path: Path):
         after = None

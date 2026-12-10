@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
+from services.cowork_agent.adapters.cli_status import CliStatusError
 from services.cowork_agent.adapters.contract import ModelInfo
 from services.cowork_agent.adapters.opencode import local_models
 from services.cowork_agent.adapters.opencode.models import available_models, model_id, prefixed
@@ -23,8 +25,18 @@ def _row(row_id: str, fix: str | None) -> dict[str, str]:
     return {"id": row_id, "status": "error", "fix": fix} if fix else {"id": row_id, "status": "ok"}
 
 
-async def get_models_status(timeout: float | None = None) -> dict[str, Any]:
+async def _read() -> dict[str, Any]:
     return build_status_view(await available_models(), await local_models.model_fixes())
+
+
+async def get_models_status(timeout: float | None = None) -> dict[str, Any]:
+    reading = asyncio.ensure_future(_read())
+    reading.add_done_callback(lambda done: done.cancelled() or done.exception())
+    try:
+        # a caller that gives up leaves the model list to finish for the next one
+        return await asyncio.wait_for(asyncio.shield(reading), timeout)
+    except TimeoutError as error:
+        raise CliStatusError(f"OpenCode's model list wasn't read within {timeout:g} s", code="timeout") from error
 
 
 __all__ = ["build_status_view", "get_models_status"]

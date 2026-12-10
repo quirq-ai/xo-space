@@ -1,11 +1,9 @@
 // XO's OpenCode plugin: sends permission decisions to XO over the unix socket in XO_OPENCODE_SOCKET.
-import fs from "node:fs";
 import net from "node:net";
 
 const EVERY_TOOL = ["*"];     // blocked in review until XO's welcome names its list: no tool runs unreviewed
 const EFFECTS = ["allow", "deny", "ask"];
 const MAX_REMEMBERED_CALLS = 32;
-const VERSION = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8")).version;
 const UNAVAILABLE = { effect: "deny", message: "XO policy unavailable" };
 
 const isBlocked = (tool, blocked) => blocked.some((name) => (name.endsWith("*") ? tool.startsWith(name.slice(0, -1)) : tool === name));
@@ -64,7 +62,7 @@ class Gate {
   hello() {
     return new Promise((resolve) => {
       this.welcomed = resolve;
-      if (!this.send({ op: "hello", version: VERSION })) resolve(null);
+      if (!this.send({ op: "hello" })) resolve(null);
     });
   }
 

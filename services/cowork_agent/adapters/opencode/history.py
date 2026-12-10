@@ -40,6 +40,11 @@ def stamp(millis: int | None) -> str | None:
     return iso(datetime.fromtimestamp(millis / 1000, timezone.utc)) if millis else None
 
 
+def exists(native_id: str) -> bool:
+    with connect() as db:
+        return bool(db and db.execute("SELECT 1 FROM session_v2 WHERE id = ?", (native_id,)).fetchone())
+
+
 def sessions(*, cwd: str | None, limit: int) -> list[c.SessionInfo]:
     with connect() as db:
         if db is None:

@@ -8,8 +8,6 @@ from dataclasses import replace
 from services.cowork_agent.adapters import contract as c
 
 MIN_VERSION = (2, 5, 0)
-AUTH_ENV = ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENCODE_API_KEY",
-            "OPENCODE_PASSWORD")
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 # no auto_reviewed: OpenCode's auto has no classifier for XO's checks to sit on top of
 MODES = ("ask", "accept_edits", "deny_unasked", "auto", "bypass")

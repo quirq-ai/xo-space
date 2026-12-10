@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -10,9 +11,9 @@ from services.cowork_agent.adapters.contract import McpServer, SessionSpec
 from services.cowork_agent.adapters.opencode import local_models
 from services.cowork_agent.adapters.opencode.runtime import permissions
 from services.cowork_agent.adapters.opencode.runtime.env import server_token, stdio_secret
-from services.storage.atomic_write import write_text_durable
 
 AGENT_NAME = "xo"
+GLOBAL_FILES = ("config.json", "opencode.json", "opencode.jsonc")
 COORDINATOR_ADDENDUM = ("You can't change files: XO denies edits and any command that writes. Read code yourself "
                         "with read-only shell commands (rg, sed -n, git log, git show); for wide reading you may use "
                         "sub-agents. Never guess.")
@@ -53,16 +54,22 @@ def _mcp_entry(server: McpServer) -> dict[str, Any]:
     return entry | {"codemode": False}
 
 
-def _prompt(spec: SessionSpec, prompt_file: Path | None) -> dict[str, Any]:
-    text = role_text(spec)
-    if not text:
+def global_files() -> list[Path]:
+    # the person's own config, which OpenCode reads under the one XO writes for a probe
+    folder = Path(os.environ.get("XDG_CONFIG_HOME") or "~/.config").expanduser() / "opencode"
+    return [folder / name for name in GLOBAL_FILES]
+
+
+def _prompt(spec: SessionSpec, role: str, prompt_file: Path | None) -> dict[str, Any]:
+    if not role:
         return {}
     if spec.system_prompt and spec.system_prompt.mode == "replace":
-        return {"agents": {AGENT_NAME: {"mode": "primary", "system": text}}, "default_agent": AGENT_NAME}
+        return {"agents": {AGENT_NAME: {"mode": "primary", "system": role}}, "default_agent": AGENT_NAME}
     return {"instructions": [str(prompt_file)]} if prompt_file else {}
 
 
-def session_config(spec: SessionSpec, *, plugin: Path | None, prompt_file: Path | None, servers=()) -> dict[str, Any]:
+def session_config(spec: SessionSpec, *, plugin: Path | None, prompt_file: Path | None, role: str,
+                   servers=()) -> dict[str, Any]:
     config: dict[str, Any] = {"update": "disable", "share": "disabled"}
     if plugin:
         config["plugins"] = [str(plugin)]
@@ -72,10 +79,14 @@ def session_config(spec: SessionSpec, *, plugin: Path | None, prompt_file: Path 
     config["mcp"] = {"servers": {s.name: _mcp_entry(s) for s in spec.mcp_servers}}
     if servers:
         config["providers"] = {s["provider_id"]: local_models.provider(s) for s in servers}
-    return config | _prompt(spec, prompt_file)
+    return config | _prompt(spec, role, prompt_file)
 
 
 def write_config(folder: Path, config: dict[str, Any], *, isolated: bool) -> Path:
     path = folder / "config" / "opencode.jsonc" if isolated else folder / "opencode.jsonc"
-    write_text_durable(path, json.dumps(config, indent=2, ensure_ascii=False) + "\n")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # a throwaway in a folder of its own: written once, read by one process, so never fsync'd
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w",
+                   encoding="utf-8") as handle:
+        handle.write(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
     return path

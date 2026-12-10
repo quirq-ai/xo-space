@@ -50,7 +50,7 @@ def save(key=None):
 
 
 def config(**fields):
-    return session_config(c.SessionSpec(cwd="/", **fields), plugin=None, prompt_file=None, servers=ms.saved())
+    return session_config(c.SessionSpec(cwd="/", **fields), plugin=None, prompt_file=None, role="", servers=ms.saved())
 
 
 def installed(monkeypatch, home, steps):

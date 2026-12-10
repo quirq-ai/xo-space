@@ -49,7 +49,6 @@ class OpencodeGate:
         self._temp = tempfile.TemporaryDirectory(prefix="opencode-", dir=root)
         self.folder = Path(self._temp.name)
         self.socket = self.folder / "gate.sock"
-        self.hello: str | None = None
         self.mcp: dict[str, Any] = {}
         self._handler: Handler | None = None
         self._server: asyncio.Server | None = None
@@ -131,7 +130,7 @@ class OpencodeGate:
             logger.warning("opencode gate: dropped a malformed line")
             return
         if op == "hello":
-            await self._greet(message)
+            await self._greet()
         elif op == "mcp":
             async with self._mcp_changed:
                 self.mcp = _servers(message.get("servers"))
@@ -141,8 +140,7 @@ class OpencodeGate:
         else:
             self._track(asyncio.create_task(self._handle(message)))
 
-    async def _greet(self, message: dict[str, Any]) -> None:
-        self.hello = message.get("version")
+    async def _greet(self) -> None:
         await self.send(WELCOME)
         self._greeted.set()
 

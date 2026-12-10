@@ -24,7 +24,7 @@ def handshake(*, hello: bool = True, servers: list[dict[str, Any]] | None = None
     steps = base.call("initialize", {"protocolVersion": 1, "agentCapabilities": {"loadSession": True},
                                      "authMethods": [{"id": "opencode-login"}]}, clientCapabilities=CLIENT_CAPABILITIES)
     if hello:
-        steps += [{"gate_hello": {"version": acp.VERSION}}, {"gate": {"send": {"op": "mcp", "servers": servers or []}}}]
+        steps += [{"gate_hello": {}}, {"gate": {"send": {"op": "mcp", "servers": servers or []}}}]
     return [*steps, *base.call("session/new", {"sessionId": base.SID, "configOptions": configured or options()},
                                mcpServers=[], **params)]
 

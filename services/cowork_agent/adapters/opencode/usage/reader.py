@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from services.cowork_agent.adapters.opencode import history
-from services.cowork_agent.adapters.opencode.lifecycle.logins import db_path
+from services.cowork_agent.adapters.opencode.lifecycle.logins import db_path, stamp
 from services.telemetry.records import Call, Prompt, Record, Session
 
 READ = "keyed"
@@ -23,17 +22,6 @@ RUNTIME = {
 
 def discover() -> list[str]:
     return [str(db_path())] if db_path().is_file() else []
-
-
-def stamp(path: str) -> tuple:
-    out = []
-    for name in (path, f"{path}-wal"):
-        try:
-            st = os.stat(name)
-            out.append((st.st_ino, st.st_size, st.st_mtime_ns))
-        except OSError:
-            out.append((0, 0, 0))
-    return tuple(out)
 
 
 def _number(value: object) -> int:

@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -50,6 +51,22 @@ def test_active_logins_never_reads_value(data_home, monkeypatch):
     assert logins.active_logins() == [logins.Login("c1", "opencode", "device", "Team")]
     assert statements and not any("value" in s.lower() for s in statements)
     assert "mode=ro" in uris[0]
+
+
+def test_one_state_read_opens_the_database_once(data_home, monkeypatch):
+    make_db(data_home, [("c1", "opencode", "Team", "device", 1)])
+    monkeypatch.setenv("OPENCODE_DISABLE_FREE_MODELS", "1")
+    opened, real = [], sqlite3.connect
+    monkeypatch.setattr(logins.sqlite3, "connect", lambda *args, **kwargs: (opened.append(args), real(*args, **kwargs))[1])
+    assert lifecycle.logged_in() and lifecycle.account() == "Team" and lifecycle.workspace() == "Team"
+    assert len(opened) == 1
+    path = data_home / "opencode" / "opencode.db"
+    db = real(path)
+    db.execute("UPDATE credential SET label = 'Other'")
+    db.commit()
+    db.close()
+    os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 1_000_000))     # a coarse clock can't hide it
+    assert lifecycle.workspace() == "Other" and len(opened) == 2
 
 
 def test_missing_db_is_no_login(data_home):

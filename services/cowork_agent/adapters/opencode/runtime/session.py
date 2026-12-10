@@ -18,13 +18,12 @@ from services.cowork_agent.adapters.opencode import local_models
 from services.cowork_agent.adapters.questions import native_answer, options as question_options
 
 from . import tools
+from .probe import DELETE_TIMEOUT_S, EFFORT_OPTION
 
 STOPPED = "The turn was stopped"
 UNLOADED = "OpenCode unloaded XO's plugin, so XO can no longer review its calls. Start a new session."
 CLOSE_GRACE_S = 5
 OWN_MODES = ("auto", "bypass")
-EFFORT_OPTION = "effort"
-DELETE_TIMEOUT_S = 5
 TURN_FLUSH_S = 2.0     # a bound only: OpenCode's ACP writes a turn's last chunks after its bus reports the end
 LIVE = ("idle", "running", "waiting_host")
 CLIENT_CAPABILITIES = {"elicitation": {"form": {}}, "_meta": {"opencode/child-session-updates": True}}
@@ -93,8 +92,6 @@ class _Wire:
                 if fix:
                     raise c.RuntimeFailure("protocol", fix, retryable=True) from error
                 raise
-            if method in ("session/new", "session/load") and isinstance(result.get("configOptions"), list):
-                self._session._options = result["configOptions"]
             return result
         turn = self._session._injected
         exited = asyncio.ensure_future(self._inner.process.wait())
@@ -162,7 +159,6 @@ class OpencodeSession(AcpSession):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._native_prompt = True      # the role text is in the session config
-        self._options: list[dict[str, Any]] = []
         self._rpc = _Wire(self._rpc, self)
         self._runs: dict[str, _Run] = {}
         self._children: list[str] = []

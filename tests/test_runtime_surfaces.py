@@ -167,7 +167,7 @@ class OauthTests(unittest.TestCase):
         space = mock.Mock(read_runtimes=mock.AsyncMock(return_value=facts))
         with mock.patch.object(providers.advisory, "current", return_value=space), \
                 mock.patch.object(providers, "runtimes", return_value=ranked), \
-                mock.patch.object(providers, "_read_xo_models", return_value=models), \
+                mock.patch.object(providers, "read_xo_models", return_value=models), \
                 mock.patch.object(providers, "own_oauth", side_effect=lambda name: dict.fromkeys(owned[name])):
             asyncio.run(providers._add_runtimes_oauth(status, "space"))
         self.assertEqual(status["oauth"], {"space": {"connected": True}, "b": {"connected": True},
@@ -181,7 +181,7 @@ class OauthTests(unittest.TestCase):
         manifest.name = "space"
         with mock.patch.object(providers.advisory, "current") as current, \
                 mock.patch.object(providers, "runtimes", return_value=[manifest]), \
-                mock.patch.object(providers, "_read_xo_models", return_value={}), \
+                mock.patch.object(providers, "read_xo_models", return_value={}), \
                 mock.patch.object(providers, "own_oauth", return_value={"space": {}}):
             asyncio.run(providers._add_runtimes_oauth(status, "space"))
         current.assert_not_called()

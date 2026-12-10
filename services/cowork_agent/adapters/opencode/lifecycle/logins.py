@@ -26,8 +26,34 @@ def read_only_uri(path: Path) -> str:
     return Path(path).absolute().as_uri() + "?mode=ro"
 
 
+def stamp(path: str | Path) -> tuple:
+    # what moves when OpenCode writes its database: the file, and its -wal, which takes new rows first
+    out = []
+    for name in (str(path), f"{path}-wal"):
+        try:
+            st = os.stat(name)
+            out.append((st.st_ino, st.st_size, st.st_mtime_ns))
+        except OSError:
+            out.append((0, 0, 0))
+    return tuple(out)
+
+
+_kept: tuple[tuple, list[Login]] | None = None
+
+
 def active_logins(path: Path | None = None) -> list[Login]:
-    uri = read_only_uri(path or db_path())
+    # read again only when the database moved: one state read asks for the logins more than once
+    global _kept
+    path = path or db_path()
+    key = (str(path), stamp(path))
+    kept = _kept
+    if kept is None or kept[0] != key:
+        kept = _kept = key, _read(path)
+    return list(kept[1])
+
+
+def _read(path: Path) -> list[Login]:
+    uri = read_only_uri(path)
     try:
         db = sqlite3.connect(uri, uri=True, timeout=0.2)
         try:

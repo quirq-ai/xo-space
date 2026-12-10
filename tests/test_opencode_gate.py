@@ -58,8 +58,8 @@ class Plugin:
     async def read(self):
         return json.loads(await self.reader.readline())
 
-    async def hello(self, version="1.0.0"):
-        self.send(op="hello", version=version)
+    async def hello(self):
+        self.send(op="hello")
         return await self.read()
 
 
@@ -76,12 +76,12 @@ def test_hello_activates_and_the_welcome_carries_xos_lists():
     async def scenario_fn(gate):
         await gate.listen(allow_all)
         assert stat.S_IMODE(gate.folder.stat().st_mode) == 0o700
-        assert not gate.alive and gate.hello is None
+        assert not gate.alive
         plugin = await Plugin.connect(gate)
-        assert await plugin.hello("1.0.0") == {"op": "welcome", "events": list(session.EVENTS),
+        assert await plugin.hello() == {"op": "welcome", "events": list(session.EVENTS),
                                                "blocked": list(permissions.CODE_MODE_BUILTINS)}
         assert await gate.activated() is True
-        assert gate.alive and gate.hello == "1.0.0" and gate.mcp == {}
+        assert gate.alive and gate.mcp == {}
     run(scenario_fn)
 
 
@@ -250,7 +250,7 @@ def test_fake_cli_gate_steps(tmp_path):
         answers.append(message)
         return {"effect": "deny", "message": "no"}
 
-    steps = [{"gate_hello": {"version": "2.5.0"}},
+    steps = [{"gate_hello": {}},
              {"gate": {"send": evaluate(1)}},
              {"gate": {"expect": {"op": "answer", "id": 1}, "bind": {"effect": "effect"}}},
              {"gate": {"send": {"op": "event", "type": "permission.asked", "properties": {"id": "$effect"}}}},

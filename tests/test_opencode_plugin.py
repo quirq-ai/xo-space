@@ -82,7 +82,7 @@ def run(scenario_fn, *, socket_down=False, review="1", handler=deny_with_xo_mess
 
 def test_hello_is_sent_and_mcp_status_follows():
     async def scenario_fn(gate, harness, seen):
-        assert gate.hello == json.loads(PLUGIN.with_name("package.json").read_text())["version"]
+        assert gate.alive
         await asyncio.wait_for(gate.mcp_until(bool), 5)
         assert gate.mcp == {"xo_comms": {"status": "connected"}}
     run(scenario_fn)

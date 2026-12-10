@@ -11,6 +11,7 @@ import pytest
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.opencode import runtime as runtime_module
 from services.cowork_agent.adapters.opencode.runtime import OpencodeRuntime
+from services.cowork_agent.adapters.opencode.runtime import env as env_module
 from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
 from tests.fakes import install, scenario
 from tests.fakes.agy import acp as base
@@ -18,14 +19,21 @@ from tests.fakes.host import ScriptedHost
 from tests.fakes.opencode import cases
 
 
+PROVIDERS = {"openrouter": {"env": ["OPENROUTER_API_KEY"]}, "deepseek": {"env": ["DEEPSEEK_API_KEY"], "models": {}}}
+
+
 @pytest.fixture(autouse=True)
 def home(monkeypatch):
     with tempfile.TemporaryDirectory(prefix="xr-", dir="/tmp") as root:
-        for name in ("OPENCODE_DB", "OPENCODE_DISABLE_FREE_MODELS", "XDG_DATA_HOME", "OPENROUTER_API_KEY"):
+        for name in ("OPENCODE_DB", "OPENCODE_DISABLE_FREE_MODELS", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
+                     "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"):
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("QUIRQ_STATE_ROOT", f"{root}/state")
         monkeypatch.setenv("HOME", f"{root}/home")
         (Path(root) / "work").mkdir()
+        listed = Path(root) / "home" / ".cache" / "opencode" / "models.json"
+        listed.parent.mkdir(parents=True)
+        listed.write_text(json.dumps(PROVIDERS))
         yield Path(root)
 
 
@@ -185,7 +193,7 @@ def test_a_failed_open_deletes_only_a_session_it_created(monkeypatch, home):
     created = [*cases.handshake(servers=listed("failed")), *DELETED]
     resumed = [*base.call("initialize", {"protocolVersion": 1, "agentCapabilities": {"loadSession": True},
                                          "authMethods": [{"id": "opencode-login"}]}),
-               {"gate_hello": {"version": cases.acp.VERSION}}, {"gate": {"send": {"op": "mcp", "servers": listed("failed")}}},
+               {"gate_hello": {}}, {"gate": {"send": {"op": "mcp", "servers": listed("failed")}}},
                *base.call("session/load", {"configOptions": cases.options()}, sessionId=base.SID)]
     for steps, resume, deletes in ((created, None, 1), (resumed, base.SID, 0)):
         fake = installed(monkeypatch, home, steps)
@@ -355,6 +363,31 @@ def test_models_are_listed_again_when_a_provider_key_changes(monkeypatch, home):
     assert len([run for run in fake.invocations() if run["argv"] == ["acp"]]) == 2
 
 
+def test_models_are_listed_again_for_any_listed_providers_key_and_the_global_config(monkeypatch, home):
+    fake = install("opencode", home / "bin", {"runs": [probe_steps()] * 3, "argv": cases.probes()})
+    monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
+    runtime = OpencodeRuntime()
+    own = home / "home" / ".config" / "opencode" / "opencode.jsonc"
+
+    async def main():
+        await runtime.models()
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "ds-secret")
+        await runtime.models()
+        own.parent.mkdir(parents=True)
+        own.write_text('{"provider": {}}')
+        await runtime.models()
+        await runtime.models()
+    asyncio.run(main())
+    assert len([run for run in fake.invocations() if run["argv"] == ["acp"]]) == 3
+    assert "DEEPSEEK_API_KEY" in runtime.auth_env and "OPENCODE_API_KEY" in runtime.auth_env
+
+
+def test_with_no_provider_list_the_secrets_stores_names_are_read(monkeypatch, home):
+    (home / "home" / ".cache" / "opencode" / "models.json").unlink()
+    monkeypatch.setattr(env_module, "stored_env", lambda: {"MY_PROVIDER_KEY": "k"})
+    assert set(OpencodeRuntime().auth_env) == {"MY_PROVIDER_KEY", *env_module.OWN_ENV}
+
+
 def test_an_auth_error_from_session_new_is_auth_required(monkeypatch, home):
     steps = [*base.call("initialize", {"protocolVersion": 1, "agentCapabilities": {}, "authMethods": [{"id": "opencode-login"}]}),
              *base.refuse("session/new", "authentication required", code=-32000)]
@@ -402,7 +435,6 @@ def test_probe_partial_on_timeout(monkeypatch, home):
     monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
     deepseek, mimo = asyncio.run(runtime.models())
     assert deepseek.efforts == ("low", "high", "max") and (mimo.efforts, mimo.takes_effort) == ((), True)
-    assert runtime._unread == 1
     later = runtime._models._clock() + 3600                 # a partial answer is kept like a whole one
     runtime._models._clock = lambda: later
     assert [m.id for m in asyncio.run(runtime.models())] == [DEEPSEEK, MIMO]

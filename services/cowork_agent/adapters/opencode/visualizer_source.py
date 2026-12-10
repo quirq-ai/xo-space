@@ -6,11 +6,10 @@ import json
 import logging
 
 from services.cowork_agent.acp.history import ActivitySource
-from services.cowork_agent.adapters.opencode.lifecycle.logins import db_path
+from services.cowork_agent.adapters.opencode.lifecycle.logins import db_path, stamp
 from services.cowork_agent.visualizer.state import watcher_state_dir
 
 from . import history
-from .usage.reader import stamp as store_stamp
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +54,7 @@ class Source(ActivitySource):
             logger.warning("opencode source: old cursors not moved: %s", error)
 
     def stamp(self):
-        return store_stamp(str(db_path()))
+        return stamp(db_path())
 
     def changes(self, native, cursor):
         updated, part, message = cursor if _valid(cursor) else (0, 0, 0)
