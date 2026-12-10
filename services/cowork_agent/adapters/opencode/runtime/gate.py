@@ -14,6 +14,9 @@ from typing import Any, Awaitable, Callable
 from services.cowork_agent.adapters.contract import RuntimeFailure
 from services.storage.layout import run_dir
 
+from .permissions import CODE_MODE_BUILTINS
+from .session import EVENTS
+
 logger = logging.getLogger(__name__)
 
 LINE_LIMIT = 64 * 1024 * 1024
@@ -21,6 +24,7 @@ SOCKET_PATH_LIMIT = 104
 DENIED = {"effect": "deny", "message": "XO couldn't review this call"}
 
 EFFECTS = ("allow", "deny", "ask")
+WELCOME = {"op": "welcome", "events": EVENTS, "blocked": CODE_MODE_BUILTINS}    # the plugin's lists: XO's, never a copy
 
 Handler = Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]]
 
@@ -45,7 +49,6 @@ class OpencodeGate:
         self._temp = tempfile.TemporaryDirectory(prefix="opencode-", dir=root)
         self.folder = Path(self._temp.name)
         self.socket = self.folder / "gate.sock"
-        self.hello: str | None = None
         self.mcp: dict[str, Any] = {}
         self._handler: Handler | None = None
         self._server: asyncio.Server | None = None
@@ -53,6 +56,7 @@ class OpencodeGate:
         self._write_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
         self._greeted = asyncio.Event()
+        self._mcp_changed = asyncio.Condition()
         self._lost = False
         self._closing = False
 
@@ -72,6 +76,10 @@ class OpencodeGate:
         except TimeoutError:
             return False
         return True
+
+    async def mcp_until(self, settled: Callable[[dict[str, Any]], bool]) -> None:
+        async with self._mcp_changed:
+            await self._mcp_changed.wait_for(lambda: settled(self.mcp))
 
     async def send(self, message: dict[str, Any]) -> bool:
         writer = self._writer
@@ -122,18 +130,18 @@ class OpencodeGate:
             logger.warning("opencode gate: dropped a malformed line")
             return
         if op == "hello":
-            await self._greet(message)
+            await self._greet()
         elif op == "mcp":
-            self.mcp = _servers(message.get("servers"))
+            async with self._mcp_changed:
+                self.mcp = _servers(message.get("servers"))
+                self._mcp_changed.notify_all()
         elif op == "gate_unloaded":
             self._lose()
         else:
             self._track(asyncio.create_task(self._handle(message)))
 
-    async def _greet(self, message: dict[str, Any]) -> None:
-        self.hello = message.get("version")
-        self.mcp = _servers(message.get("mcp"))
-        await self.send({"op": "welcome"})
+    async def _greet(self) -> None:
+        await self.send(WELCOME)
         self._greeted.set()
 
     def _lose(self) -> None:

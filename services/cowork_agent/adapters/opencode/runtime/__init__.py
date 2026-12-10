@@ -1,6 +1,7 @@
 """OpenCode over ACP (`opencode acp`), with XO's plugin and gate in front of its tool calls."""
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -17,8 +18,8 @@ from services.cowork_agent.adapters.opencode import history, lifecycle, local_mo
 from services.cowork_agent.adapters.opencode.lifecycle import BINARIES, PATH_ENV
 from services.cowork_agent.adapters.opencode.lifecycle.logins import active_logins
 from services.cowork_agent.adapters.opencode.runtime import probe, support, tools
-from services.cowork_agent.adapters.opencode.runtime.config import role_text, session_config, write_config
-from services.cowork_agent.adapters.opencode.runtime.env import session_env
+from services.cowork_agent.adapters.opencode.runtime.config import global_files, role_text, session_config, write_config
+from services.cowork_agent.adapters.opencode.runtime.env import known_env, session_env
 from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
 from services.cowork_agent.adapters.opencode.runtime.session import UNLOADED, OpencodeSession, elicit, steer
 
@@ -27,7 +28,6 @@ MODELS_FAILURE_TTL_S = 30
 KEEP_WAITING_S = 5
 MODEL_STATE = Path("opencode") / "model.json"
 COMMS_WAIT_S = 10
-COMMS_POLL_S = 0.25
 
 
 class OpencodeRuntime(AcpRuntime):
@@ -37,9 +37,9 @@ class OpencodeRuntime(AcpRuntime):
     login_command = "opencode auth login"
     path_env = PATH_ENV
     binaries = BINARIES
-    auth_env = support.AUTH_ENV
     takes_effort = True
     tool_kinds = tools.TOOL_KINDS
+    modes = support.MODES
     steer = staticmethod(steer)
 
     def __init__(self):
@@ -47,7 +47,10 @@ class OpencodeRuntime(AcpRuntime):
         self._models = KeptProbe[list[c.ModelInfo]]("OpenCode's model list", retry_after_s=MODELS_FAILURE_TTL_S,
                                                        wait_s=probe.MAX_PROBE_S + probe.DELETE_TIMEOUT_S + KEEP_WAITING_S,
                                                        persist="opencode-models", restore=saved_models)
-        self._unread = 0
+
+    @property
+    def auth_env(self):
+        return known_env()
 
     @property
     def config_globs(self):
@@ -62,9 +65,6 @@ class OpencodeRuntime(AcpRuntime):
     def check(self, spec):
         return support.check(super().check, spec)
 
-    def forget_models(self):
-        self._models.forget()
-
     async def _current(self):
         await self.describe()
         support.require_version(self.version)
@@ -72,16 +72,17 @@ class OpencodeRuntime(AcpRuntime):
     async def models(self):
         binary = self.binary()
         await self._current()
-        keys = {name: value for name, value in (await asyncio.to_thread(base_env, names=self.auth_env)).items()
-                if name in self.auth_env}
+        names = await asyncio.to_thread(known_env)
+        keys = {name: value for name, value in (await asyncio.to_thread(base_env, names=names)).items()
+                if name in names}
         servers = await asyncio.to_thread(model_servers.saved)
-        key = (await asyncio.to_thread(stamp, [binary], keys | await asyncio.to_thread(model_servers.keys)),
+        read_files = [binary, *global_files()]
+        key = (await asyncio.to_thread(stamp, read_files, keys | await asyncio.to_thread(model_servers.keys)),
                tuple(await asyncio.to_thread(active_logins)), json.dumps(servers, sort_keys=True))
 
         async def read():
             with tempfile.TemporaryDirectory(prefix="xo-opencode-probe-") as folder:
-                found, self._unread = await probe.models(binary, cwd=folder)
-                return found
+                return await probe.models(binary, cwd=folder)
         listed = [replace(m, source=server["title"]) if (server := local_models.owner(m.id, servers)) else m
                   for m in await self._models.get(key, read)]          # a local model says who serves it
         last = await asyncio.to_thread(self._last_used)
@@ -106,8 +107,8 @@ class OpencodeRuntime(AcpRuntime):
             prompt.write_text(role, encoding="utf-8")
         isolated = spec.isolation != "user"
         servers = model_servers.saved()
-        config = write_config(gate.folder, session_config(spec, plugin=plugin, prompt_file=prompt, servers=servers),
-                              isolated=isolated)
+        config = write_config(gate.folder, session_config(spec, plugin=plugin, prompt_file=prompt, role=role,
+                                                          servers=servers), isolated=isolated)
         return session_env(spec, config_path=config, isolated=isolated, socket=gate.socket) | model_servers.keys()
 
     async def open(self, spec, host, *, session_id):
@@ -115,7 +116,8 @@ class OpencodeRuntime(AcpRuntime):
         binary = self.binary()
         await self._current()
         await self._require_server(spec.model)
-        env = await asyncio.to_thread(base_env, names=self.extra_env + self.auth_env)
+        names = await asyncio.to_thread(known_env)
+        env = await asyncio.to_thread(base_env, names=self.extra_env + names)
         env.update(spec.env)
         gate = OpencodeGate()
         session = None
@@ -149,12 +151,12 @@ class OpencodeRuntime(AcpRuntime):
             if spec.model:
                 self._require_model(spec.model, session)
         except c.RuntimeFailure as error:
-            await session.close()
+            await session.abandon()
             if getattr(error, "rpc_code", None) == -32000 and "auth" in error.message.lower():
                 raise c.RuntimeFailure("auth_required", f"Sign in using {self.login_command}") from error
             raise
         except BaseException:
-            await session.close()
+            await session.abandon()
             raise
         return session
 
@@ -165,21 +167,21 @@ class OpencodeRuntime(AcpRuntime):
 
     @staticmethod
     async def _require_comms(spec, gate):
-        deadline = asyncio.get_running_loop().time() + COMMS_WAIT_S
-        for server in (s for s in spec.mcp_servers if s.terminal_tools):
-            while True:
-                status = gate.mcp.get(server.name, {}).get("status", "pending")
-                if status == "connected":
-                    break
-                if status != "pending" or asyncio.get_running_loop().time() >= deadline:
-                    raise c.RuntimeFailure("protocol", f"OpenCode can't use the conversation tools on {server.name} "
-                                           f"({status}); XO will retry with backoff", retryable=True)
-                await gate.send({"op": "mcp_status"})
-                await asyncio.sleep(COMMS_POLL_S)
+        names = [server.name for server in spec.mcp_servers if server.terminal_tools]
+
+        def status(listed, name):
+            return listed.get(name, {}).get("status", "pending")
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(gate.mcp_until(lambda listed: all(status(listed, n) != "pending" for n in names)),
+                                   COMMS_WAIT_S)
+        for name in names:
+            if (found := status(gate.mcp, name)) != "connected":
+                raise c.RuntimeFailure("protocol", f"OpenCode can't use the conversation tools on {name} "
+                                       f"({found}); XO will retry with backoff", retryable=True)
 
     @staticmethod
     def _require_model(asked, session):
-        got = next((o.get("currentValue") for o in session._options if o.get("id") == "model"), None)
+        got = session.running()[0]
         if got != asked:
             raise c.RuntimeFailure("spec_refused", f"Your OpenCode workspace replaced the model {asked} with {got}")
 

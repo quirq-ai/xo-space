@@ -59,7 +59,7 @@ def acp_bypassed(argv: list[str]) -> bool:
 
 def opencode_line(spec: c.SessionSpec) -> list[str]:
     # opencode's argv is only `acp`: its approvals live in the session config (the ask rule) and the mode
-    config = session_config(spec, plugin=None, prompt_file=None)
+    config = session_config(spec, plugin=None, prompt_file=None, role="")
     return ["acp", json.dumps({"mode": spec.permissions.mode, "config": config})]
 
 

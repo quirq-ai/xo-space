@@ -721,5 +721,90 @@ class MergedTests(_ServiceTest):
             self.assertEqual(self.dashboard()["total_tokens"]["input"], 5)
 
 
+
+class KeyedTests(_ServiceTest):
+    # a store holding many sources (one database of conversations)
+    def setUp(self) -> None:
+        super().setUp()
+        from types import SimpleNamespace
+        from services.telemetry.records import Call
+        from services.telemetry.runtimes import _describe
+        self.store_file = self.root / "sessions.db"
+        self.store_file.write_text("")
+        self.stamp, self.sources, self.reads = 1, {}, []
+
+        def read_source(path, key):
+            self.reads.append(key)
+            if key not in self.sources:
+                return None
+            tokens = self.sources[key][1]
+            return [Call(key, _at(0, 9), "model", tokens, 0, id=f"{key}-call")]
+        self.module = SimpleNamespace(
+            READ="keyed", RUNTIME={"cost": "reported"}, discover=lambda: [str(self.store_file)],
+            stamp=lambda path: self.stamp, sources=lambda path: {k: v[0] for k, v in self.sources.items()},
+            read_source=read_source,
+            read_whole=lambda path: [Call(k, _at(0, 9), "model", v[1], 0, id=f"{k}-call") for k, v in self.sources.items()])
+        self.runtimes = [_describe("keyed_fake", self.module)]
+
+    def tokens(self) -> int:
+        self.reads.clear()
+        return self.dashboard()["total_tokens"]["input"]
+
+    def test_only_a_changed_source_is_read_again(self) -> None:
+        self.sources = {"a": (1, 10), "b": (1, 20)}
+        self.assertEqual(self.tokens(), 30)
+        self.assertEqual(sorted(self.reads), ["a", "b"])
+        self.sources["a"] = (2, 15)
+        self.assertEqual(self.tokens(), 30)       # the store's stamp didn't move: nothing is asked
+        self.assertEqual(self.reads, [])
+        self.stamp += 1
+        self.assertEqual(self.tokens(), 35)
+        self.assertEqual(self.reads, ["a"])
+
+    def test_a_source_that_disappears_keeps_its_usage(self) -> None:
+        self.sources = {"a": (1, 10), "b": (1, 20)}
+        self.assertEqual(self.tokens(), 30)
+        del self.sources["b"]
+        self.stamp += 1
+        self.assertEqual(self.tokens(), 30)
+        self.sources = {"a": (2, 11)}
+        self.module.sources = lambda path: {"a": 2, "b": 2}       # listed, then gone before it is read
+        self.stamp += 1
+        self.assertEqual(self.tokens(), 31)
+        self.assertEqual(sorted(self.reads), ["a", "b"])
+
+    def test_switching_from_whole_to_keyed_counts_each_call_once(self) -> None:
+        from types import SimpleNamespace
+        from services.telemetry.runtimes import _describe
+        self.sources = {"a": (1, 10), "b": (1, 20)}
+        self.runtimes = [_describe("keyed_fake", SimpleNamespace(**{**vars(self.module), "READ": "whole",
+                                                                     "sources": None, "read_source": None}))]
+        self.assertEqual(self.tokens(), 30)
+        self.runtimes = [_describe("keyed_fake", self.module)]
+        self.assertEqual(self.tokens(), 30)
+        self.assertEqual(sorted(self.reads), ["a", "b"])
+        self.sources["b"] = (2, 25)
+        self.stamp += 1
+        self.assertEqual(self.tokens(), 35)
+        self.assertEqual(self.reads, ["b"])
+
+    def test_a_store_moved_with_its_home_is_read_as_the_same_store(self) -> None:
+        self.module.source_identity = lambda path: "one store"
+        self.sources = {"a": (1, 10), "b": (1, 20)}
+        self.assertEqual(self.tokens(), 30)
+        moved = self.root / "moved.db"
+        self.store_file.rename(moved)
+        self.module.discover = lambda: [str(moved)]
+        self.assertEqual(self.tokens(), 30)
+        self.assertEqual(sorted(self.reads), ["a", "b"])
+        with self.service.reader.store.lock:
+            paths = [p for (p,) in self.service.reader.store.db.execute("select path from files")]
+        self.assertTrue(all(p.startswith(str(moved)) for p in paths), paths)
+        self.sources["a"] = (2, 15)
+        self.stamp += 1
+        self.assertEqual(self.tokens(), 35)
+        self.assertEqual(self.reads, ["a"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,7 @@ from unittest import mock
 import pytest
 
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters.opencode import history, local_models, model_servers, models
+from services.cowork_agent.adapters.opencode import history, local_models, model_servers
 from services.cowork_agent.adapters.opencode import runtime as runtime_module
 from services.cowork_agent.adapters.opencode.runtime import runtime
 from tests.fakes.host import ScriptedHost
@@ -138,9 +138,8 @@ def call(tool, args):
 
 @live
 async def test_saved_server_is_accepted_as_a_v2_provider(lab):
-    rows = models.model_rows(await runtime().models())
-    mine = next(row for row in rows if row["id"] == "opencode/xo-fake/m1")
-    assert mine["metadata"]["local"] is True and mine["metadata"]["via"] == "OpenAI-compatible server"
+    mine = next(m for m in await runtime().models() if m.id == "xo-fake/m1")
+    assert mine.source == "OpenAI-compatible server"
     await lab.open("auto")
     done = await lab.say("TEXT hello from the fake")
     assert done.status == "completed" and "hello from the fake" in (done.text or "")
@@ -155,19 +154,6 @@ async def test_auto_runs_without_xo(lab):
     assert done.status == "completed", done
     assert (lab.work / "made.txt").read_text().strip() == "hi"
     assert lab.host.permission_requests == []
-
-
-@live
-async def test_auto_reviewed_screen_runs_an_edit_and_holds_a_force_push(lab):
-    (lab.work / "notes.txt").write_text("x = 1\n")
-    await lab.open("auto_reviewed", decide=lambda req: DENY)
-    done = await lab.say(call("edit", {"path": "notes.txt", "oldString": "x = 1", "newString": "x = 2"}) + "\n"
-                         + call("shell", {"command": "git push --force origin main"}) + "\nTEXT finished")
-    assert done.status == "completed", done
-    assert (lab.work / "notes.txt").read_text() == "x = 2\n"
-    asked = lab.host.permission_requests
-    assert [r.command for r in asked] == ["git push --force origin main"], asked
-    assert any(f.status == "denied" for f in lab.seen(c.ToolFinished))
 
 
 @live
@@ -282,7 +268,7 @@ def test_ollama_window_matches(isolated):
     async def main():
         saved = await local(OLLAMA_URL)
         async with model_servers._client(5) as client:
-            running = await model_servers._running_windows(client, saved["base_url"])
+            running = await model_servers._running_windows(client, model_servers._root(saved["base_url"]), None)
         for model in saved["models"]:
             assert model["window"] == running[model["id"]] >= model_servers.MIN_WINDOW
     asyncio.run(main())

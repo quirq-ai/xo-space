@@ -1,16 +1,13 @@
 // XO's OpenCode plugin: sends permission decisions to XO over the unix socket in XO_OPENCODE_SOCKET.
-import fs from "node:fs";
 import net from "node:net";
 
-// Keep in step with permissions.CODE_MODE_BUILTINS (a test checks it)
-export const CODE_MODE_BUILTINS = ["automation_*", "opencode_session_move", "opencode_worktree_*", "generate_image",
-  "generate_video", "classify"];
+const EVERY_TOOL = ["*"];     // blocked in review until XO's welcome names its list: no tool runs unreviewed
 const EFFECTS = ["allow", "deny", "ask"];
 const MAX_REMEMBERED_CALLS = 32;
-const VERSION = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8")).version;
 const UNAVAILABLE = { effect: "deny", message: "XO policy unavailable" };
+const HELLO_TIMEOUT_MS = 10_000;     // a bound only, past XO's own 5 s wait: a gate that never answers can't hold OpenCode's start
 
-const isBuiltin = (tool) => CODE_MODE_BUILTINS.some((name) => (name.endsWith("*") ? tool.startsWith(name.slice(0, -1)) : tool === name));
+const isBlocked = (tool, blocked) => blocked.some((name) => (name.endsWith("*") ? tool.startsWith(name.slice(0, -1)) : tool === name));
 
 function parse(line, onMessage) {
   try {
@@ -45,6 +42,7 @@ class Gate {
     this.waiting = new Map();
     this.counter = 0;
     this.handlers = {};
+    this.welcomed = null;
   }
 
   async open(path) {
@@ -61,6 +59,18 @@ class Gate {
     return this.alive;
   }
 
+  // XO's welcome: the events it reads and the tools it blocks; null when XO isn't there
+  hello() {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), HELLO_TIMEOUT_MS);
+      this.welcomed = (message) => {
+        clearTimeout(timer);
+        resolve(message);
+      };
+      if (!this.send({ op: "hello" })) this.welcomed(null);
+    });
+  }
+
   evaluate(fields) {
     const id = ++this.counter;
     return new Promise((resolve) => {
@@ -71,6 +81,7 @@ class Gate {
 
   receive(message) {
     if (message.op === "answer") this.answer(message);
+    else if (message.op === "welcome") this.welcomed?.(message);
     else Promise.resolve().then(() => this.handlers[message.op]?.(message)).catch(() => {});
   }
 
@@ -82,6 +93,7 @@ class Gate {
   lose() {
     for (const resolve of this.waiting.values()) resolve(UNAVAILABLE);
     this.waiting.clear();
+    this.welcomed?.(null);
   }
 
   close() {
@@ -102,11 +114,11 @@ function remember(inputs, ev) {
   if (inputs.size > MAX_REMEMBERED_CALLS) inputs.delete(inputs.keys().next().value);
 }
 
-function guardTools(ctx, inputs, reviewed) {
+function guardTools(ctx, inputs, reviewed, blocked) {
   ctx.tool.hook("execute.before", async (ev) => {
     if (!reviewed) return;
     remember(inputs, ev);
-    if (isBuiltin(ev.tool)) throw new Error(`XO blocked ${ev.tool}`);
+    if (isBlocked(ev.tool, blocked)) throw new Error(`XO blocked ${ev.tool}`);
   });
 }
 
@@ -120,15 +132,21 @@ function reviewCalls(ctx, gate, inputs) {
   });
 }
 
-function forward(gate, { type, data }) {
-  const call = data?.source?.id;
-  if (type === "permission.asked") gate.send({ op: "asked", call, required: Boolean(data?.metadata?.required) });
-  else gate.send({ op: "event", type, properties: data });
+// MCP status goes to XO on each change, one list at a time so an older one never lands last
+function reportMcp(ctx, gate) {
+  let last = Promise.resolve();
+  return () => (last = last.then(async () => gate.send({ op: "mcp", servers: await mcpServers(ctx) })));
 }
 
-async function watchEvents(ctx, gate) {
+async function watchEvents(ctx, gate, listed) {
+  const mcpChanged = reportMcp(ctx, gate);
   try {
-    for await (const event of ctx.event.subscribe(undefined)) forward(gate, event);
+    const stream = ctx.event.subscribe(undefined);
+    mcpChanged();     // the list as the stream opens: a change before it is in this one
+    for await (const { type, data } of stream) {
+      if (type === "mcp.status.changed") mcpChanged();
+      else if (listed.has(type)) gate.send({ op: "event", type, properties: data });
+    }
   } catch {
     // a failed stream is treated as an ended one: XO is told the plugin is gone
   } finally {
@@ -143,14 +161,11 @@ export default {
     const gate = new Gate();
     const reviewed = process.env.XO_OPENCODE_REVIEW === "1";
     const inputs = new Map();
-    gate.handlers = {
-      interrupt: ({ session }) => ctx.session.interrupt({ sessionID: session }),
-      mcp_status: async () => gate.send({ op: "mcp", servers: await mcpServers(ctx) }),
-    };
+    gate.handlers = { interrupt: ({ session }) => ctx.session.interrupt({ sessionID: session }) };
     await gate.open(process.env.XO_OPENCODE_SOCKET);
-    gate.send({ op: "hello", version: VERSION, mcp: await mcpServers(ctx) });
-    guardTools(ctx, inputs, reviewed);
+    const welcome = await gate.hello();
+    guardTools(ctx, inputs, reviewed, welcome?.blocked ?? EVERY_TOOL);
     if (reviewed) reviewCalls(ctx, gate, inputs);
-    watchEvents(ctx, gate);
+    watchEvents(ctx, gate, new Set(welcome?.events ?? []));
   },
 };

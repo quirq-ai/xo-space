@@ -21,7 +21,7 @@ from fastapi import APIRouter, HTTPException
 
 from services import advisory
 from services.cowork_agent.adapters.loader import load_capability
-from services.cowork_agent.providers_status_lib import _leaf_enabled, _read_xo_models
+from services.cowork_agent.providers_status_lib import leaf_enabled, read_xo_models
 from services.cowork_agent.registry.agent_registry import runtimes, space_agent
 from services.xo_manifest import own_oauth
 
@@ -65,10 +65,10 @@ async def _add_runtimes_oauth(status: dict, agent: str) -> None:
     oauth = status.get("oauth")
     if not isinstance(oauth, dict):
         return
-    models = _read_xo_models(agent)
+    models = read_xo_models(agent)
     wanted: dict[str, list[str]] = {}
     for runtime in runtimes():
-        keys = [key for key in own_oauth(runtime.name) if key not in oauth and _leaf_enabled(models, "oauth", key)]
+        keys = [key for key in own_oauth(runtime.name) if key not in oauth and leaf_enabled(models, "oauth", key)]
         if runtime.name != agent and keys:
             wanted[runtime.name] = keys
     if not wanted:

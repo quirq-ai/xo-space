@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from services.cowork_agent.adapters.cli_status import CliStatusError
 from services.cowork_agent.adapters.opencode import channels_status, models, models_status, providers_status
 from services.cowork_agent.adapters.opencode.runtime import runtime
 from services.cowork_agent.storm.engine.catalog import Catalogs
@@ -53,6 +54,24 @@ def test_status_ok_for_listed_models(monkeypatch, home):
     assert asyncio.run(models_status.get_models_status()) == {
         "default": "opencode/fake/m1", "models": [{"id": "opencode/fake/m1", "status": "ok"},
                                                    {"id": "opencode/fake/m2", "status": "ok"}]}
+
+
+def test_a_status_read_past_its_timeout_says_so_and_the_list_still_lands(monkeypatch, home):
+    landed = []
+
+    async def slow():
+        await asyncio.sleep(0.2)
+        landed.append(True)
+        return []
+    monkeypatch.setattr(models_status, "available_models", slow)
+
+    async def main():
+        with pytest.raises(CliStatusError) as late:
+            await models_status.get_models_status(timeout=0.01)
+        assert late.value.code == "timeout" and not landed
+        await asyncio.sleep(0.4)
+        assert landed
+    asyncio.run(main())
 
 
 def test_status_is_empty_not_signed_out_when_listing_fails(monkeypatch, home):

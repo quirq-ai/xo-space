@@ -34,7 +34,7 @@ def _refused(exc: LifecycleError) -> HTTPException:
     return HTTPException(status_code=exc.status, detail={"code": exc.code, "message": exc.message, **exc.extra})
 
 
-def _runtime(name: str) -> registry.Runtime:
+def lookup(name: str) -> registry.Runtime:
     try:
         return registry.get(name)
     except LifecycleError as exc:
@@ -43,20 +43,20 @@ def _runtime(name: str) -> registry.Runtime:
 
 @router.get("/api/chat/runtimes/{name}/lifecycle")
 async def runtime_lifecycle(name: str) -> dict:
-    rt = _runtime(name)
+    rt = lookup(name)
     binary = rt.spec.binary()
     return await state(rt, version=await registry.version_of(binary) if installed(binary) else None)
 
 
 @router.post("/api/chat/runtimes/{name}/sign-in")
 async def sign_in(name: str) -> StreamingResponse:
-    return signin.sse(signin.stream(_runtime(name), install_path=f"/api/chat/runtimes/{name}/install"))
+    return signin.sse(signin.stream(lookup(name), install_path=f"/api/chat/runtimes/{name}/install"))
 
 
 @router.post("/api/chat/runtimes/{name}/sign-in/callback")
 async def sign_in_callback(name: str, body: signin.CodeBody) -> dict:
     try:
-        return await signin.submit(_runtime(name), body.session_id, body.code,
+        return await signin.submit(lookup(name), body.session_id, body.code,
                                    start_path=f"/api/chat/runtimes/{name}/sign-in")
     except LifecycleError as exc:
         raise _refused(exc) from None
@@ -64,13 +64,13 @@ async def sign_in_callback(name: str, body: signin.CodeBody) -> dict:
 
 @router.delete("/api/chat/runtimes/{name}/sign-in")
 async def cancel_sign_in(name: str) -> dict:
-    return signin.cancel(_runtime(name))
+    return signin.cancel(lookup(name))
 
 
 def _job_route(path: str, action: str) -> None:
     async def start_job(name: str, body: ActionBody | None = None) -> JSONResponse:
         try:
-            job = await jobs.start(_runtime(name), action, force=bool(body and body.force), by=FOUNDER)
+            job = await jobs.start(lookup(name), action, force=bool(body and body.force), by=FOUNDER)
         except LifecycleError as exc:
             raise _refused(exc) from None
         return JSONResponse(job.as_dict(), status_code=202)

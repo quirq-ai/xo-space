@@ -12,8 +12,7 @@ from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.env_whitelist import base_env
 from services.cowork_agent.adapters.opencode import local_models, model_servers
 from services.cowork_agent.adapters.opencode.runtime.config import session_config, write_config
-from services.cowork_agent.adapters.opencode.runtime.env import FLAGS, config_location
-from services.cowork_agent.adapters.opencode.runtime.support import AUTH_ENV
+from services.cowork_agent.adapters.opencode.runtime.env import FLAGS, config_location, known_env
 from utils.commands import spawn_stream
 
 TIMEOUT_S = 30
@@ -54,7 +53,7 @@ def _models(options, per_model: dict[str, tuple[c.EffortOption, ...] | None]) ->
     return found
 
 
-async def _list(binary: str, cwd: str, env: dict[str, str]) -> tuple[list[c.ModelInfo], int]:
+async def _list(binary: str, cwd: str, env: dict[str, str]) -> list[c.ModelInfo]:
     process = await spawn_stream([binary, "acp"], cwd=cwd, env=env, label="opencode models probe")
     rpc = AcpConnection(process, on_update=lambda method, params: None, on_request=_refuse)
     opened: dict = {}
@@ -77,7 +76,7 @@ async def _list(binary: str, cwd: str, env: dict[str, str]) -> tuple[list[c.Mode
         except TimeoutError:
             logger.warning("opencode models probe hit its %ss cap: %d of %d models' efforts not read (kept as "
                            "unknown)", MAX_PROBE_S, len(found) - len(per_model), len(found))
-        return _models(options, per_model), len(found) - len(per_model)
+        return _models(options, per_model)
     finally:
         if opened:
             with contextlib.suppress(c.RuntimeFailure, TimeoutError):     # the list is already read
@@ -85,14 +84,14 @@ async def _list(binary: str, cwd: str, env: dict[str, str]) -> tuple[list[c.Mode
         await rpc.close()
 
 
-async def models(binary: str, *, cwd: str) -> tuple[list[c.ModelInfo], int]:
+async def models(binary: str, *, cwd: str) -> list[c.ModelInfo]:
     servers = await asyncio.to_thread(model_servers.saved)
-    config = session_config(c.SessionSpec(cwd=cwd), plugin=None, prompt_file=None, servers=servers)
+    config = session_config(c.SessionSpec(cwd=cwd), plugin=None, prompt_file=None, role="", servers=servers)
     path = write_config(Path(cwd), config, isolated=False)
-    env = {**await asyncio.to_thread(base_env, names=AUTH_ENV), **await asyncio.to_thread(model_servers.keys),
-           **config_location(path, False), **FLAGS}
+    env = {**await asyncio.to_thread(lambda: base_env(names=known_env())),
+           **await asyncio.to_thread(model_servers.keys), **config_location(path, False), **FLAGS}
     try:
-        found, unread = await _list(binary, cwd, env)
-        return [m for m in found if not local_models.discovered_twin(m.id, servers)], unread
+        found = await _list(binary, cwd, env)
+        return [m for m in found if not local_models.discovered_twin(m.id, servers)]
     except (c.RuntimeFailure, OSError, TimeoutError) as error:
         raise c.RuntimeFailure("protocol", FAILED, retryable=True) from error

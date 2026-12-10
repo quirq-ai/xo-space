@@ -22,8 +22,12 @@ def assistant(db, session, id, seq, *, model="big", tokens=None, cost=0.5, compl
     fake.add_message(db, session, id, "assistant", seq, data, parts)
 
 
+def read_all(path):
+    return [record for key in usage.sources(path) for record in usage.read_source(path, key)]
+
+
 def test_usage_reads_the_db_and_its_wal(home):
-    assert usage.READ == "whole" and usage.RUNTIME["cost"] == "reported"
+    assert usage.READ == "keyed" and usage.RUNTIME["cost"] == "reported"
     assert usage.discover() == []
     fake.write_session(home, with_child=False)
     path = str(fake.path_in(home))
@@ -49,7 +53,7 @@ def test_usage_counts_each_message_once(home):
     assistant(db, fake.CHILD, "msg_k", 2, model="small")
     db.commit()
     db.close()
-    found = list(usage.read_whole(str(fake.path_in(home))))
+    found = read_all(str(fake.path_in(home)))
     calls = [r for r in found if isinstance(r, records.Call)]
     assert [(c.session, c.id, c.model, c.fresh, c.output, c.cache_read, c.cache_write, c.cost, c.provider)
             for c in sorted(calls, key=lambda c: c.id)] == [
@@ -67,4 +71,23 @@ def test_usage_stops_at_a_parent_cycle(home):
     fake.add_session(db, "ses_b", parent="ses_a")
     db.commit()
     db.close()
-    assert len([r for r in usage.read_whole(str(fake.path_in(home))) if isinstance(r, records.Session)]) == 2
+    assert len([r for r in read_all(str(fake.path_in(home))) if isinstance(r, records.Session)]) == 2
+
+
+def test_each_session_is_a_source_versioned_by_its_last_update(home):
+    db = fake.create(home)
+    fake.add_session(db, fake.ROOT, updated=fake.T0)
+    fake.add_session(db, fake.CHILD, parent=fake.ROOT, updated=fake.T0 + 5)
+    assistant(db, fake.CHILD, "msg_k", 1)
+    db.commit()
+    db.close()
+    path = str(fake.path_in(home))
+    assert usage.sources(path) == {fake.ROOT: fake.T0, fake.CHILD: fake.T0 + 5}
+    child = usage.read_source(path, fake.CHILD)
+    assert {r.session for r in child} == {f"{fake.ROOT}/{fake.CHILD}"}
+    assert [r.id for r in child if isinstance(r, records.Call)] == ["msg_k"]
+
+
+def test_a_session_gone_is_none_so_its_usage_is_kept(home):
+    fake.create(home).close()
+    assert usage.read_source(str(fake.path_in(home)), "ses_gone") is None
