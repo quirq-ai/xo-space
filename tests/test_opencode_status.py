@@ -1,0 +1,65 @@
+"""OpenCode's models, models-status, providers-status and channels-status capabilities."""
+
+import asyncio
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from services.cowork_agent.adapters.opencode import channels_status, models, models_status, providers_status
+from tests.fakes import install
+from tests.fakes.opencode import cases, db
+
+
+@pytest.fixture(autouse=True)
+def home(monkeypatch):
+    with tempfile.TemporaryDirectory(prefix="xr-", dir="/tmp") as root:
+        for name in ("OPENCODE_DB", "OPENCODE_DISABLE_FREE_MODELS", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("QUIRQ_STATE_ROOT", f"{root}/state")
+        monkeypatch.setenv("HOME", f"{root}/home")
+        monkeypatch.setenv("XDG_DATA_HOME", f"{root}/data")
+        yield Path(root)
+
+
+def with_catalog(monkeypatch, home):
+    fake = install("opencode", home / "bin", cases.catalog())
+    monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
+
+
+def test_free_models_listed_without_login(monkeypatch, home):
+    with_catalog(monkeypatch, home)
+    rows = models.list_models()
+    assert [(row["id"], row["name"], row["provider_id"]) for row in rows] == [
+        ("opencode/fake/m1", "Fake One", "opencode"), ("opencode/fake/m2", "Fake Two", "opencode")]
+    assert set(rows[0]) == {"id", "name", "provider_id", "capabilities", "pricing", "metadata"}
+    assert rows[0]["metadata"]["default"] is True
+
+
+def test_status_ok_for_listed_models(monkeypatch, home):
+    with_catalog(monkeypatch, home)
+    assert asyncio.run(models_status.get_models_status()) == {
+        "default": "opencode/fake/m1", "models": [{"id": "opencode/fake/m1", "status": "ok"},
+                                                   {"id": "opencode/fake/m2", "status": "ok"}]}
+
+
+def test_status_is_empty_not_signed_out_when_listing_fails(monkeypatch, home):
+    fake = install("opencode", home / "bin", {"runs": [[{"exit": 1}]], "argv": cases.probes()})
+    monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
+    assert asyncio.run(models_status.get_models_status()) == {"default": None, "models": []}
+
+
+def test_account_tile_names_the_workspace(home):
+    assert asyncio.run(providers_status.get_providers_status()) == {
+        "agent": "opencode", "oauth": {"opencode": {"connected": False, "label": None}}, "api_keys": {}}
+    conn = db.create(home / "data")
+    conn.execute("INSERT INTO credential VALUES ('c1', 'opencode', 'device', 'Team', 'SECRET', 1)")
+    conn.commit()
+    conn.close()
+    status = asyncio.run(providers_status.get_providers_status())
+    assert status["oauth"] == {"opencode": {"connected": True, "label": "Team"}}
+    assert "SECRET" not in str(status)
+
+
+def test_channels_empty():
+    assert asyncio.run(channels_status.get_channels_status()) == {"channels": []}
