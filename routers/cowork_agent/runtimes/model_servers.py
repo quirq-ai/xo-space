@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 
 from routers.browser_guard import origin_allowed
 from routers.cowork_agent.bff.errors import ForbidExtra, http_error
@@ -12,7 +14,23 @@ from routers.cowork_agent.runtimes.lifecycle import _runtime
 from services.cowork_agent.adapters.loader import try_load_capability
 from services.errors import ServiceError
 
-router = APIRouter(tags=["runtime-model-servers"])
+
+
+class _NoEcho(APIRoute):
+    # A 422 names what is wrong, never the submitted value: a key must not come back in an answer.
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def answer(request: Request):
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                kept = [{k: e[k] for k in ("type", "loc", "msg") if k in e} for e in exc.errors()]
+                raise RequestValidationError(kept) from None
+        return answer
+
+
+router = APIRouter(tags=["runtime-model-servers"], route_class=_NoEcho)
 BASE = "/api/chat/runtimes/{name}/model-servers"
 
 
@@ -30,7 +48,7 @@ class Save(Address):
 
 
 def _guard(request: Request) -> None:
-    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json" and request.method in ("POST", "PUT"):
+    if request.method in ("POST", "PUT") and request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
         raise HTTPException(status_code=415, detail={"code": "json_required", "message": "Send an application/json request."})
     if not origin_allowed(request):
         raise HTTPException(status_code=403, detail={"code": "same_origin_required", "message": "Manage local models from this Space's own pages."})
@@ -54,7 +72,10 @@ async def _answer(call):
 @router.get(BASE)
 async def list_servers(name: str):
     mod = _capability(name)
-    return {"servers": mod.saved(), "found": await mod.detect()}
+
+    async def listing():
+        return {"servers": await asyncio.to_thread(mod.saved), "found": await mod.detect()}
+    return await _answer(listing())
 
 
 @router.post(BASE + "/check", dependencies=[Depends(_guard)])

@@ -16,8 +16,11 @@ JSON = {"content-type": "application/json"}
 class Fake:
     def __init__(self):
         self.calls = []
+        self.broken = False
 
     def saved(self):
+        if self.broken:
+            raise ServiceError("saved_broke", "Saved servers are unreadable.", 409)
         return [{"name": "home"}]
 
     async def detect(self):
@@ -34,7 +37,7 @@ class Fake:
     async def save(self, *args):
         self.calls.append(("save", *args))
         if args[0] == "boom":
-            raise ServiceError("bad_thing", "It broke.", 400)
+            raise ServiceError("bad_thing", "It broke.", 409)
         return {"saved": args[0]}
 
     def remove(self, name):
@@ -95,10 +98,22 @@ def test_non_json_put_is_415(client, fake):
     assert fake.calls == []
 
 
-def test_service_error_keeps_status_and_message(client):
+def test_service_error_keeps_status_and_message(client, fake):
     answer = client.put(URL + "/boom", json={"base_url": "http://x/v1"})
-    assert answer.status_code == 400
+    assert answer.status_code == 409
     assert answer.json()["detail"] == {"code": "bad_thing", "message": "It broke."}
+    fake.broken = True
+    listing = client.get(URL)
+    assert listing.status_code == 409 and listing.json()["detail"]["code"] == "saved_broke"
+
+
+def test_a_422_never_echoes_what_was_sent(client, fake):
+    answer = client.put(URL + "/home", json={"key": "s3cret-key", "extra": "s3cret-key"})
+    assert answer.status_code == 422
+    assert "s3cret-key" not in answer.text
+    assert all(set(e) <= {"type", "loc", "msg"} for e in answer.json()["detail"])
+    assert {"base_url"} <= {e["loc"][-1] for e in answer.json()["detail"]}
+    assert fake.calls == []
 
 
 def test_put_passes_everything_through(client, fake):
@@ -110,5 +125,6 @@ def test_put_passes_everything_through(client, fake):
 def test_check_try_and_delete(client, fake):
     assert client.post(URL + "/check", json={"base_url": "u", "key": "k"}).json() == {"ok": True}
     assert client.post(URL + "/try", json={"base_url": "u", "model": "m"}).json() == {"window": 1}
-    assert client.delete(URL + "/home").status_code == 200
+    deleted = client.delete(URL + "/home")
+    assert (deleted.status_code, deleted.json()) == (200, None)
     assert fake.calls == [("check", "u", "k"), ("try", "u", None, "m"), ("remove", "home")]
