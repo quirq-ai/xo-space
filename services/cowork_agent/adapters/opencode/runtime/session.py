@@ -59,6 +59,9 @@ class _Wire:
         return params
 
     async def call(self, method, params, *, timeout=15):
+        guard = self._session._guard
+        if method == "session/prompt" and params.get("prompt") is not INJECTED and guard is not None and not guard.alive:
+            raise c.RuntimeFailure("spec_refused", UNLOADED)
         if params.get("prompt") is not INJECTED:
             result = await self._inner.call(method, self._with_opencode_params(method, params), timeout=timeout)
             if method in ("session/new", "session/load") and isinstance(result.get("configOptions"), list):

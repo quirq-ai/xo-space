@@ -17,11 +17,13 @@ from services.cowork_agent.adapters.opencode.runtime import probe, support, tool
 from services.cowork_agent.adapters.opencode.runtime.config import role_text, session_config, write_config
 from services.cowork_agent.adapters.opencode.runtime.env import session_env
 from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
-from services.cowork_agent.adapters.opencode.runtime.session import OpencodeSession, elicit, steer
+from services.cowork_agent.adapters.opencode.runtime.session import UNLOADED, OpencodeSession, elicit, steer
 
 PLUGIN = Path(__file__).with_name("plugin")
 MODELS_FAILURE_TTL_S = 30
 KEEP_WAITING_S = 5
+COMMS_WAIT_S = 10
+COMMS_POLL_S = 0.25
 
 
 class OpencodeRuntime(AcpRuntime):
@@ -104,8 +106,13 @@ class OpencodeRuntime(AcpRuntime):
             if not await gate.activated():
                 raise c.RuntimeFailure("spec_refused", f"opencode {self.version} didn't load XO's plugin, so its tool "
                                        "calls can't be checked; the session was not opened")
+            if not gate.alive:
+                raise c.RuntimeFailure("spec_refused", UNLOADED)
+            await self._require_comms(spec, gate)
             if spec.model or spec.effort:
                 await session.update(model=spec.model, effort=spec.effort)
+            if spec.model:
+                self._require_model(spec.model, session)
         except c.RuntimeFailure as error:
             await session.close()
             if getattr(error, "rpc_code", None) == -32000 and "auth" in error.message.lower():
@@ -115,6 +122,26 @@ class OpencodeRuntime(AcpRuntime):
             await session.close()
             raise
         return session
+
+    @staticmethod
+    async def _require_comms(spec, gate):
+        deadline = asyncio.get_running_loop().time() + COMMS_WAIT_S
+        for server in (s for s in spec.mcp_servers if s.terminal_tools):
+            while True:
+                status = gate.mcp.get(server.name, {}).get("status", "pending")
+                if status == "connected":
+                    break
+                if status != "pending" or asyncio.get_running_loop().time() >= deadline:
+                    raise c.RuntimeFailure("protocol", f"OpenCode can't use the conversation tools on {server.name} "
+                                           f"({status}); XO will retry with backoff", retryable=True)
+                await gate.send({"op": "mcp_status"})
+                await asyncio.sleep(COMMS_POLL_S)
+
+    @staticmethod
+    def _require_model(asked, session):
+        got = next((o.get("currentValue") for o in session._options if o.get("id") == "model"), None)
+        if got != asked:
+            raise c.RuntimeFailure("spec_refused", f"Your OpenCode workspace replaced the model {asked} with {got}")
 
     async def list_sessions(self, *, cwd=None, limit=50):
         return await asyncio.to_thread(history.sessions, cwd=cwd, limit=limit)

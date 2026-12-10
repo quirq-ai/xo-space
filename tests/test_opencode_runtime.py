@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from services.cowork_agent.adapters import contract as c
+from services.cowork_agent.adapters.opencode import runtime as runtime_module
 from services.cowork_agent.adapters.opencode.runtime import OpencodeRuntime
 from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
 from tests.fakes import install, scenario
@@ -122,6 +123,69 @@ def test_no_hello_refuses_with_the_version(monkeypatch, home):
         with pytest.raises(ProcessLookupError):
             os.kill(process.pid, 0)
     assert [run for run in fake.invocations() if run.get("mismatch")] == []
+
+
+COMMS = c.McpServer(name="xo_comms", transport="http", url="http://127.0.0.1:1/mcp", terminal_tools=("reply",))
+
+
+def listed(status, name="xo_comms"):
+    return [{"name": name, "status": {"status": status}}]
+
+
+def refused(monkeypatch, home, steps, **fields):
+    installed(monkeypatch, home, steps)
+    host = ScriptedHost()
+
+    async def main():
+        with pytest.raises(c.RuntimeFailure) as raised:
+            await OpencodeRuntime().open(spec(home, **fields), host, session_id="cse_oc")
+        return raised.value
+    failure = asyncio.run(main())
+    for process in host.launcher.spawned:
+        with pytest.raises(ProcessLookupError):
+            os.kill(process.pid, 0)
+    return failure
+
+
+def test_comms_failed_is_retryable(monkeypatch, home):
+    failure = refused(monkeypatch, home, cases.handshake(servers=listed("failed")), mcp_servers=(COMMS,))
+    assert (failure.code, failure.retryable) == ("protocol", True)
+    assert failure.message == ("OpenCode can't use the conversation tools on xo_comms (failed); "
+                               "XO will retry with backoff")
+
+
+def test_optional_server_doesnt_gate(monkeypatch, home):
+    optional = c.McpServer(name="extra", transport="http", url="http://127.0.0.1:1/mcp")
+    installed(monkeypatch, home, cases.handshake(servers=listed("failed", "extra")))
+    _, session = opened(home, mcp_servers=(optional,))
+    assert session.state == "closed"
+
+
+def test_pending_comms_waits(monkeypatch, home):
+    installed(monkeypatch, home, [*cases.handshake(servers=listed("pending")),
+                                  {"gate": {"expect": {"op": "mcp_status"}, "send": {"op": "mcp", "servers": listed("connected")}}}])
+    _, session = opened(home, mcp_servers=(COMMS,))
+    assert session.state == "closed"
+
+
+def test_pending_comms_gives_up(monkeypatch, home):
+    monkeypatch.setattr(runtime_module, "COMMS_WAIT_S", 0.3)
+    failure = refused(monkeypatch, home, cases.handshake(servers=listed("pending")), mcp_servers=(COMMS,))
+    assert (failure.code, failure.retryable, "(pending)" in failure.message) == ("protocol", True, True)
+
+
+def test_refused_when_model_swapped(monkeypatch, home):
+    installed(monkeypatch, home, [*cases.handshake(),
+                                  *base.call("session/set_config_option", {"configOptions": cases.options()},
+                                             configId="model", value="fake/m2")])
+    host = ScriptedHost()
+
+    async def main():
+        with pytest.raises(c.RuntimeFailure) as raised:
+            await OpencodeRuntime().open(spec(home, model="fake/m2"), host, session_id="cse_oc")
+        return raised.value
+    failure = asyncio.run(main())
+    assert (failure.code, failure.message) == ("spec_refused", "Your OpenCode workspace replaced the model fake/m2 with fake/m1")
 
 
 def test_too_old_cli(monkeypatch, home):

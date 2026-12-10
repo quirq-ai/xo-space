@@ -65,6 +65,10 @@ class Guard:
         self.up = up
         self.sent: list[dict] = []
 
+    @property
+    def alive(self):
+        return self.up
+
     async def send(self, message):
         self.sent.append(message)
         return self.up
@@ -603,6 +607,14 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(c.RuntimeFailure) as raised:
             await session.stop_run("ses_child")
         self.assertEqual(raised.exception.code, "protocol")
+
+    async def test_prompt_refused_after_gate_drop(self):
+        cli, _host, session = await self.make("ask", cli=OpencodeCli(), guard=Guard(up=False))
+        await self.settle()
+        finished = self.seen(session, c.TurnFinished)
+        self.assertEqual([(e.status, e.error) for e in finished], [("failed", session_module.UNLOADED)])
+        self.assertNotIn("session/prompt", [m.get("method") for m in cli.sent])
+        self.assertEqual(session.state, "idle")
 
     async def test_ephemeral_close_deletes_children_first_once(self):
         cli, _host, session = await self.idle_session(persist=False)

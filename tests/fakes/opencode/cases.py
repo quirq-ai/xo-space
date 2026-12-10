@@ -20,11 +20,11 @@ def options(models=(("fake/m1", "Fake One"), ("fake/m2", "Fake Two")), current="
     return found
 
 
-def handshake(*, hello: bool = True, configured: list[dict[str, Any]] | None = None, **params: Any) -> list[dict[str, Any]]:
+def handshake(*, hello: bool = True, servers: list[dict[str, Any]] | None = None, configured: list[dict[str, Any]] | None = None, **params: Any) -> list[dict[str, Any]]:
     steps = base.call("initialize", {"protocolVersion": 1, "agentCapabilities": {"loadSession": True},
                                      "authMethods": [{"id": "opencode-login"}]}, clientCapabilities=CLIENT_CAPABILITIES)
     if hello:
-        steps.append({"gate_hello": {"version": acp.VERSION, "mcp": []}})
+        steps.append({"gate_hello": {"version": acp.VERSION, "mcp": servers or []}})
     return [*steps, *base.call("session/new", {"sessionId": base.SID, "configOptions": configured or options()},
                                mcpServers=[], **params)]
 
