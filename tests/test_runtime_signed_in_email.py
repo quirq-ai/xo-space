@@ -81,6 +81,13 @@ class ClaudeTest(Temp):
         self.write(".claude.json", "{not json")
         self.assertIsNone(claude.signed_in_email())
 
+    def test_a_config_without_an_account_object_says_nothing(self) -> None:
+        self.login()                                          # the credentials file has an accountUuid
+        for config in ({}, {"oauthAccount": "x"}, []):
+            with self.subTest(config=config):
+                self.write(".claude.json", config)
+                self.assertIsNone(claude.signed_in_email())
+
 
 class CodexTest(Temp):
     def auth(self, **extra) -> None:

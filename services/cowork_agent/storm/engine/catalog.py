@@ -11,27 +11,22 @@ is pure; ``Catalogs`` (one per engine) reads a runtime's and keeps its last good
 from __future__ import annotations
 
 import dataclasses
-import re
 import threading
 from dataclasses import dataclass
 from typing import Any, Iterable
 
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, EFFORT_ID_PATTERN, Effort, EffortOption, ModelInfo
-
-
-def _fits(eid: str | None) -> bool:
-    return eid is not None and len(eid) <= EFFORT_ID_MAX and re.fullmatch(EFFORT_ID_PATTERN, eid) is not None
+from services.cowork_agent.adapters.contract import Effort, EffortOption, ModelInfo, effort_id_ok
 
 
 def _storable(m: ModelInfo) -> ModelInfo:
     """The model without effort ids XO can't hold (outside EFFORT_ID_PATTERN); they're never offered."""
-    kept = tuple(o for o in m.effort_options if _fits(o.id))
+    kept = tuple(o for o in m.effort_options if effort_id_ok(o.id))
     if len(kept) == len(m.effort_options):
         return m
     return dataclasses.replace(m, effort_options=kept, takes_effort=m.takes_effort and bool(kept),
-                               default_effort=m.default_effort if _fits(m.default_effort) else None,
-                               aliases={a: e if _fits(e) else None for a, e in m.aliases.items()})
+                               default_effort=m.default_effort if effort_id_ok(m.default_effort) else None,
+                               aliases={a: e if effort_id_ok(e) else None for a, e in m.aliases.items()})
 
 
 def _merged(lists: Iterable[Iterable[str]]) -> tuple[str, ...]:
@@ -117,7 +112,7 @@ class Catalog:
         if model is not None and self.model(model) is None:
             return "unsupported_model"
         if effort is not None and effort not in self.efforts(model):
-            if self.unknown_efforts(model) and _fits(effort):
+            if self.unknown_efforts(model) and effort_id_ok(effort):
                 return None
             return "unsupported_effort"
         return None

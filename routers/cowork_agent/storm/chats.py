@@ -8,7 +8,8 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, Query
 from pydantic import Field, model_validator
 
-from routers.cowork_agent.bff.errors import EffortId, ForbidExtra
+from routers.cowork_agent.bff.errors import ForbidExtra
+from routers.cowork_agent.bff.fields import EffortId
 from routers.cowork_agent.bff.read_host import require_read_host
 from routers.cowork_agent.bff.ui_writer import require_ui_writer
 from routers.cowork_agent.storm.errors import storm_error

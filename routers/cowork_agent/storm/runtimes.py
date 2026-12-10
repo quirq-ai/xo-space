@@ -28,7 +28,8 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import Field
 
-from routers.cowork_agent.bff.errors import EffortId, ForbidExtra
+from routers.cowork_agent.bff.errors import ForbidExtra
+from routers.cowork_agent.bff.fields import EffortId
 from routers.cowork_agent.storm.errors import storm_error
 from routers.runtime_scope import known_runtime, unsupported
 

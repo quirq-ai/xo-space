@@ -37,6 +37,7 @@ Rules for this module (ch 01 §2):
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Any, AsyncIterator, ClassVar, Literal, Mapping, Protocol, Sequence
@@ -48,6 +49,10 @@ Effort = str
 #: The shape of an effort id where text enters (personas, jobs, the API edge); the catalog checks the id itself.
 EFFORT_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]*$"
 EFFORT_ID_MAX = 32
+
+
+def effort_id_ok(eid: object) -> bool:
+    return isinstance(eid, str) and len(eid) <= EFFORT_ID_MAX and re.fullmatch(EFFORT_ID_PATTERN, eid) is not None
 
 #: A neutral tool name, never a CLI's own: "read" "search" "list" "edit"
 #: "create" "delete" "shell" "shell:<exact command prefix>" "web_fetch"

@@ -28,7 +28,7 @@ from typing import Any
 
 import yaml
 
-from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, EFFORT_ID_PATTERN
+from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, effort_id_ok
 from services.cowork_agent.registry.agent_registry import all_agents
 from services.cowork_agent.storm.presets.coordinators import READ_SET
 from services.project_files.address import (
@@ -147,7 +147,7 @@ def parse(text: str) -> tuple[Persona | None, list[Problem]]:
                     "digit.")
     description = _text(meta, "description", bad, required=True)
     effort = _text(meta, "effort", bad)
-    if effort and (len(effort) > EFFORT_ID_MAX or not re.fullmatch(EFFORT_ID_PATTERN, effort)):
+    if effort and not effort_id_ok(effort):
         # Shape only: the runtime's catalog checks the effort when the agent runs.
         bad("effort", f"effort is the CLI's effort id: lowercase letters, digits, '_' and '-', at most "
                       f"{EFFORT_ID_MAX}.")

@@ -41,7 +41,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from routers.cowork_agent.bff.errors import EffortId, ForbidExtra
+from routers.cowork_agent.bff.errors import ForbidExtra
+from routers.cowork_agent.bff.fields import EffortId
 from routers.cowork_agent.storm.errors import storm_error
 from services.cowork_agent.adapters.loader import try_load_capability
 from services.cowork_agent.engine.chat_state import active_streams
