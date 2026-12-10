@@ -78,3 +78,8 @@ def test_effort_id_shape():
     import re
     assert re.fullmatch(EFFORT_ID_PATTERN, "x-high_2") and not re.fullmatch(EFFORT_ID_PATTERN, "High")
     assert EFFORT_ID_MAX == 32
+
+
+def test_describe_skips_the_cli_choice_row():
+    cat = Catalog.of("rt", [M("default", cli_choice=True, effs=("zzz",)), M("a", effs=("low",))])
+    assert cat.describe() == "the models a, at effort low"

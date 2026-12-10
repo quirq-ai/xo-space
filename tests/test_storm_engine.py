@@ -909,8 +909,8 @@ class ModelSwitchTests(EngineTestCase):
         self.assertEqual((view["model"], view["effort"]), ("grok-4.5", "high"))
         self.assertEqual({k: view["effort_reset"][k] for k in ("from", "to")}, {"from": "xhigh", "to": "high"})
         self.assertIn("grok-4.5", view["effort_reset"]["why"])
-        notice = await self.kit.recorder.seen("step.notice", session_id=sid, code="effort_reset")
-        self.assertEqual(notice.data["message"], view["effort_reset"]["why"])
+        self.assertTrue(view["effort_reset"]["applied"])
+        self.assertEqual(self.kit.recorder.of("step.notice", sid), [])   # the thread paths say it, as a message
         # A carried effort the new model lists is kept, and nothing is said.
         again = await engine.update(sid, model="grok-4.7")
         self.assertEqual((again["model"], again["effort"], "effort_reset" in again), ("grok-4.7", "high", False))
@@ -924,6 +924,25 @@ class ModelSwitchTests(EngineTestCase):
         self.assertIn("low, high", caught.exception.message)
         view = await engine.get_session(sid)
         self.assertEqual((view["model"], view["effort"]), ("grok-4.7", "xhigh"))
+
+    async def test_a_refused_reset_is_reported_not_applied_never_update_refused(self) -> None:
+        kit = self.kit
+        kit.scenario(self.started(*claude.text_turn(SID, "ok"), claude.idle(SID), {"sleep": 5}))
+        engine = await self.boot()
+        sid = await kit.session(model="grok-4.7", effort="xhigh")
+        await engine.deliver(sid, message(1))
+        await kit.recorder.seen("session", session_id=sid, status="warm", count=2)
+        live = engine._live[sid]
+
+        async def update(**now):
+            return c.SupportReport(items=(
+                c.SupportItem(feature="update.model", support="native", mechanism="m", enforced_by="cli"),
+                c.SupportItem(feature="update.effort", support="refused", mechanism="m", enforced_by="none",
+                              note="a sub-agent runs")))
+        live.update = update
+        view = await engine.update(sid, model="grok-4.5")             # no update_refused: effort wasn't sent
+        self.assertEqual((view["model"], view["effort"]), ("grok-4.5", "xhigh"))
+        self.assertEqual((view["effort_reset"]["to"], view["effort_reset"]["applied"]), ("high", False))
 
     async def test_resumed_alias_effort_change(self) -> None:
         engine = await self.boot()

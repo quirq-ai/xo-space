@@ -338,10 +338,12 @@ def setup(result: dm.Result, threshold: float, catalog: Catalog | None) -> dict[
     (the CLI's own runs at it; no default id is pinned). Otherwise
     ``unchosen``, why there is none: the thread then runs on its default and
     says so (§0.105). A question with one option has it as its answer; with
-    none (the catalog lists only its own-choice row), no model is."""
+    none (the catalog lists only its own-choice row), an empty setup is (the CLI's own, said nowhere)."""
     if catalog is None or not catalog.models:
         return {"unchosen": NOT_ASKED}
     options = model_options(catalog)
+    if not options:                             # only the CLI's own-choice row: nothing was asked, the CLI's own runs
+        return {"setup": {}}
     model = _sure(result, MODEL_ID, threshold) if len(options) >= MIN_OPTIONS else next(iter(options), None)
     efforts = catalog.all_efforts()
     effort = _sure(result, EFFORT_ID, threshold) if len(efforts) >= MIN_OPTIONS else next(iter(efforts), None)

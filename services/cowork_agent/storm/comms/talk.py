@@ -729,9 +729,14 @@ async def change_thread_setup(t: ToolCall) -> dict[str, Any]:
     session = await t.engine.update(thread["session_id"], model=model, effort=effort)
     said = " and ".join(f"{key} to {value}" for key, value in (("the model", model), ("effort", effort)) if value)
 
+    reset = session.get("effort_reset")
+
     def record(w: Writes) -> dict[str, Any]:
         _control(w, t, thread, action="setup", reason=None, turn_id=None,
                  say=f"The project coordinator set {said}.")
+        if reset and reset["applied"]:                  # the effort the new model doesn't take, said on the thread
+            rows.add_message(w, chat_id=t.caller.chat_id, thread_ts=thread["ts"], author_kind="system",
+                             author_id="xo", text=reset["why"])
         return {"thread_id": thread_id, "model": session["model"], "effort": session["effort"],
                 "applies": "next_turn" if session["busy"] else "now"}
     return await t.write(record)

@@ -10,6 +10,7 @@ caller reads ``Runtime.models()``.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from services.cowork_agent.adapters.contract import Effort, EffortOption, ModelInfo
 
@@ -83,6 +84,16 @@ class Catalog:
             return "unsupported_effort"
         return None
 
+    def reset(self, model: str | None, kept: str | None) -> dict[str, Any] | None:
+        """A kept effort the newly picked ``model`` doesn't list: ``{from, to, why}``, ``to`` its default effort
+        (else None, the CLI's own); None when the model takes it, takes none, or isn't held."""
+        found = self.model(model)
+        if kept is None or found is None or not found.takes_effort or kept in self.efforts(model):
+            return None
+        to = found.default_effort if found.default_effort in self.efforts(model) else None
+        return {"from": kept, "to": to, "why": f"{found.id} doesn't take effort {kept}, so it runs at "
+                                              f"{f'effort {to}, its default' if to else 'its own default effort'}."}
+
     def running(self, model: str | None, effort: str | None) -> tuple[str | None, str | None, bool]:
         """A checked pair as the CLI runs it: ``(model, effort, takes_effort)``. A picked model is kept as
         picked; the CLI's own-choice row and None are no model (the CLI's own), and a model that takes no
@@ -95,10 +106,11 @@ class Catalog:
 
     def describe(self) -> str:
         """The catalog in one clause: its models by id (and name), and their
-        efforts; a model that takes fewer, or none, is named with its own."""
-        models = ", ".join(m.id if not m.name or m.name == m.id else f"{m.id} ({m.name})" for m in self.models)
+        efforts; a model that takes fewer, or none, is named with its own. The CLI's own-choice row isn't one."""
+        rows = [m for m in self.models if not m.cli_choice]
+        models = ", ".join(m.id if not m.name or m.name == m.id else f"{m.id} ({m.name})" for m in rows)
         every = self.all_efforts()
         fewer = [f"{m.id} takes no effort" if not self.efforts(m.id) else f"{m.id} only {', '.join(self.efforts(m.id))}"
-                 for m in self.models if set(self.efforts(m.id)) != set(every)]
+                 for m in rows if set(self.efforts(m.id)) != set(every)]
         return (f"the models {models or 'none'}, at effort {', '.join(every) or 'none'}"
                 + (f" ({'; '.join(fewer)})" if fewer else ""))

@@ -774,7 +774,8 @@ class Engine:
         CLI's own-choice row means no model override, and a model that takes
         no effort drops the session's effort. A new model that doesn't list
         the session's kept effort runs at its ``default_effort`` (else none),
-        and the result's ``effort_reset`` and a notice on the thread say so;
+        and the result's ``effort_reset`` says so (``applied`` False when the
+        live process refused it; the thread paths post it on the thread);
         an effort sent with it must be one it lists. A live process can't
         clear an override, so it is released between turns and the next turn
         starts (resumed) without it. A change of permission mode also
@@ -796,15 +797,8 @@ class Engine:
         if catalog is not None and model is not None:
             _owner, effort = catalog.resolve(model, effort)         # an alias sends the effort it implies
             carried = effort or spec.effort
-            found = catalog.model(model)
-            if effort is None and carried is not None and found is not None and found.takes_effort \
-                    and carried not in catalog.efforts(model):
-                # The kept effort isn't one the new model lists: its default instead, said so.
-                to = found.default_effort if found.default_effort in catalog.efforts(model) else None
-                reset = {"from": carried, "to": to,
-                         "why": f"{found.id} doesn't take effort {carried}, so it runs at "
-                                f"{f'effort {to}, its default' if to else 'its own default effort'}."}
-                carried = to
+            if effort is None and (reset := catalog.reset(model, carried)) is not None:
+                carried = reset["to"]                               # the kept effort isn't the new model's: its default
             # The CLI's own-choice row clears the model override; a model that takes no effort clears the effort.
             changes["model"], kept, _takes = catalog.running(model, carried)
             if kept != spec.effort:
@@ -841,6 +835,10 @@ class Engine:
                         log.info("storm: session %s ended during an update (%s); it applies next time",
                                  session_id, exc.message)
             applied = {k: v for k, v in changes.items() if f"update.{k}" not in {i.feature for i in refused}}
+            if reset is not None:
+                reset["applied"] = "effort" in applied
+                # The reset's effort wasn't asked for: its refusal is the reset's, not an update_refused.
+                refused = [i for i in refused if i.feature != "update.effort"]
             if applied:
                 new = _changed(spec, applied)
                 if live is not None:
@@ -853,9 +851,6 @@ class Engine:
                               (spec_to_json(new), w.now, session_id))
                     w.append("session", {"status": status, "reason": "updated", **applied},
                              **meta.ids.columns(epoch=epoch))
-                    if reset is not None and "effort" in applied:
-                        w.append("step.notice", {"code": "effort_reset", "message": reset["why"]},
-                                 **meta.ids.columns(epoch=epoch))
                 await self.write(save)
         if live is not None and live.respawn:
             self.became_idle(live)                  # idle now: released at once; else at the turn's end

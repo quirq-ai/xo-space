@@ -160,8 +160,8 @@ class CoordinatorChoosesTests(SetupTestCase):
         session, ts = await self.thread_done(ids["demo"], "Fix the login page")
         self.assertEqual(self.runs_on(session), DEFAULT)
         [note] = self.notes(ids["demo"], ts)
-        self.assertTrue(note.startswith(f"{wrong}, {ON_DEFAULT}; {AGENT} offers the models default"), note)
-        for named in (*MODEL_IDS, "low, medium, high, xhigh, max"):          # the catalog
+        self.assertTrue(note.startswith(f"{wrong}, {ON_DEFAULT}; {AGENT} offers the models haiku"), note)
+        for named in (*MODEL_IDS[1:], "low, medium, high, xhigh, max"):      # the catalog, not its own-choice row
             self.assertIn(named, note)
         self.assertEqual(self.coordinator_result()["note"], note)             # the caller hears the same sentence
         self.assertEqual(self.pin(ids["demo"], ts), [])
@@ -301,7 +301,7 @@ class CatalogToolTests(SetupTestCase):
         root = await self.owner_message(chat, "Fix the login page")
         no_model = await self.refused(token, "create_task", message_id=root["id"], title="T",
                                       instructions="x", effort="low")
-        self.assertTrue(no_model.startswith(f"Choose the thread's model: {AGENT} offers the models default"),
+        self.assertTrue(no_model.startswith(f"Choose the thread's model: {AGENT} offers the models haiku"),
                         no_model)
         self.assertEqual(await self.refused(token, "create_task", message_id=root["id"], title="T",
                                             instructions="x", model="haiku"),
@@ -359,6 +359,46 @@ class PersonsPinTests(SetupTestCase):
         await self.kit.engine.write(lambda w: w.execute("UPDATE sessions SET retired_at = ? WHERE id = ?",
                                                         (w.now, existing)))
         self.assertEqual(self.runs(await self.coordinator(chat)), (NO_EFFORT, None))   # a new one, by its preset
+
+    def switch_models(self):
+        """haiku at low and max; big lists high and max, and defaults to high; g-high is g at high (an old id)."""
+        models = [c.ModelInfo(id="haiku", effort_options=c.EffortOption.plain("low", "max")),
+                  c.ModelInfo(id="big", effort_options=c.EffortOption.plain("high", "max"), default_effort="high"),
+                  c.ModelInfo(id="g", effort_options=c.EffortOption.plain("low", "high"), aliases={"g-high": "high"})]
+        return mock.patch.object(type(self.kit.engine._runtimes(AGENT)), "models", mock.AsyncMock(return_value=models))
+
+    def system_notes(self, chat_id: str, ts: str | None) -> list[str]:
+        return [t for (t,) in self.rows("SELECT text FROM messages WHERE chat_id = ? AND author_kind = 'system' AND "
+                                        "thread_ts IS ?", (chat_id, ts))]
+
+    async def test_a_thread_switched_to_a_model_without_its_effort_says_the_reset_on_the_thread(self) -> None:
+        await self.boot()
+        chat, ts, session = await self.thread()
+        with self.switch_models():
+            await self.patch(f"/api/chat/chats/{chat['id']}/threads/{ts}", {"intelligence": {"model": "big"}})
+        self.assertEqual(self.runs(session), ("big", "high"))
+        self.assertEqual(self.pin(chat["id"], ts), [("big", "high", "person")])
+        self.assertIn("big doesn't take effort low, so it runs at effort high, its default.",
+                      self.system_notes(chat["id"], ts))
+
+    async def test_a_thread_pinned_to_an_old_id_pins_the_level_it_runs(self) -> None:
+        await self.boot()
+        chat, ts, session = await self.thread()
+        with self.switch_models():
+            await self.patch(f"/api/chat/chats/{chat['id']}/threads/{ts}", {"intelligence": {"model": "g-high"}})
+        self.assertEqual(self.runs(session), ("g", "high"))
+        self.assertEqual(self.pin(chat["id"], ts), [("g", "high", "person")])
+
+    async def test_a_chat_pins_model_switch_resets_its_effort_and_says_so(self) -> None:
+        await self.boot()
+        chat = await self.project()
+        with self.switch_models():
+            await self.patch(f"/api/chat/chats/{chat['id']}", {"model": "haiku", "effort": "low"})
+            pinned = await self.patch(f"/api/chat/chats/{chat['id']}", {"model": "big"})
+        self.assertEqual(pinned["pin"], {"agent": None, "model": "big", "effort": "high"})
+        self.assertEqual({k: pinned["effort_reset"][k] for k in ("from", "to")}, {"from": "low", "to": "high"})
+        self.assertIn("big doesn't take effort low, so it runs at effort high, its default.",
+                      self.system_notes(chat["id"], None))
 
     async def test_a_chat_pin_whose_catalog_cant_be_read_builds_as_today(self) -> None:
         await self.boot()
@@ -633,6 +673,13 @@ class SetupDecisionTests(unittest.TestCase):
         [effort] = [q for q in router.setup_questions(catalog) if q.id == router.EFFORT_ID]
         self.assertEqual(effort.options, {"low": router.EFFORT_FITS["low"], "ultra": "Ultra: Deepest reasoning",
                                           "turbo": "Turbo"})
+
+    def test_a_catalog_of_only_its_own_choice_row_asks_nothing_and_says_nothing(self) -> None:
+        catalog = _catalog(c.ModelInfo(id="default", is_default=True, cli_choice=True))
+        self.assertEqual([q.id for q in router.setup_questions(catalog)], [])
+        result = dm.Result("jev", {router.INTENT_ID: _choice(router.INTENT_ID, "new_task", 0.9)})
+        self.assertEqual(router.decide("project", result, 0.6, catalog=catalog)["actions"][0],
+                         {"kind": "start_thread", "setup": {}})
 
     def test_router_effort_only_pins_no_model(self) -> None:
         catalog = _catalog(c.ModelInfo(id="g", is_default=True), c.ModelInfo(id="h"))

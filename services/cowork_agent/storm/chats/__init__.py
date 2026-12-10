@@ -151,7 +151,8 @@ async def check_pin(runtime: c.Runtime, pin: Mapping[str, Any], wanted: Mapping[
     offers for that model. A picked model is stored as picked (an alias as
     its model, at the effort it implies), the CLI's own-choice row and None as
     no model, and a model that takes no effort drops the effort an earlier
-    pin left (one sent with it is refused)."""
+    pin left (one sent with it is refused). A kept effort a newly picked
+    model doesn't list becomes its default (``effort_reset`` in the result)."""
     model, effort = wanted.get("model", pin.get("model")), wanted.get("effort", pin.get("effort"))
     if model is None and effort is None:
         return dict(wanted)
@@ -160,8 +161,13 @@ async def check_pin(runtime: c.Runtime, pin: Mapping[str, Any], wanted: Mapping[
     except ChatRefused as exc:
         raise ChatRefused(exc.code, f"{exc.message}; try again shortly.", status=exc.status) from exc
     found = catalog.model(model)
+    reset = None
     if "effort" not in wanted and found is not None and not found.takes_effort:
         effort = None
+    elif "effort" not in wanted and "model" in wanted:
+        effort = catalog.resolve(model, None)[1] or effort          # an alias's level, else the pin's kept effort
+        if (reset := catalog.reset(model, effort)) is not None:
+            effort = reset["to"]                                    # not refused: the new model's default, said so
     problem = catalog.problem(model, effort)
     if problem == "unsupported_model":
         raise ChatRefused(problem, f"{model} isn't one of {runtime.name}'s models: "
@@ -172,11 +178,9 @@ async def check_pin(runtime: c.Runtime, pin: Mapping[str, Any], wanted: Mapping[
     stored = dict(wanted)
     if "model" in wanted:
         stored["model"], run_effort, _takes = catalog.running(model, effort)
-        if run_effort is None and effort is None and pin.get("effort") is not None:
-            stored["effort"] = None
-        elif run_effort is not None and run_effort != effort:     # an alias's implied effort
-            stored["effort"] = run_effort
-    return stored
+        if "effort" not in wanted and run_effort != pin.get("effort"):
+            stored["effort"] = run_effort                           # dropped, an alias's level, or reset
+    return {**stored, "effort_reset": reset} if reset is not None else stored
 
 
 #: How a thread that runs on its preset's default model and effort says so,
