@@ -121,10 +121,7 @@ def _level(model_id: str, name: str | None) -> tuple[str, str, str, str] | None:
 
 
 def models_from(text: str, scale: tuple[str, ...] = ()) -> list[ModelInfo]:
-    """agy's model list: the JSON form's ``{id, label}`` entries, else its text rows (``id TAB name``).
-    Two or more ids agy labels as levels of one model become that model with its levels in agy's words, lowest
-    first by ``scale`` (agy's own ``--effort`` order; levels it doesn't name keep agy's order, after); the first
-    listed is the default."""
+    """agy's models (JSON ``{id, label}`` or ``id TAB name`` rows); ids labelled as levels of one model become its efforts, by ``scale``."""
     data = command_data(text)
     if data is not None and isinstance(data.get("models"), list):
         rows = [(m["id"], m.get("label") if isinstance(m.get("label"), str) else None) for m in data["models"]

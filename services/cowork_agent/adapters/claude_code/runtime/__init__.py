@@ -233,7 +233,7 @@ def _models(raw: object) -> list[ModelInfo]:
     """claude's ``initialize`` model rows. A claude that says per model
     whether it supports effort (``supportsEffort``, 2.1.301) leaves it out
     of a model that has none (Haiku 4.5): that model takes no effort. One
-    that never says lets the feature list's efforts apply to all.
+    that never says marks every model as taking effort.
 
     Each family is one of claude's own aliases (``opus``, ``sonnet``, …: a
     row whose ``resolvedModel`` is another id), and the alias is the model

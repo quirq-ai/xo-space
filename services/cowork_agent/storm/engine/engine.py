@@ -771,23 +771,8 @@ class Engine:
 
     async def update(self, session_id: str, *, model: str | None = None, effort: c.Effort | None = None,
                      permission_mode: c.PermissionMode | None = None) -> dict[str, Any]:
-        """Change the session's model, effort or permission mode where its
-        runtime's feature list allows (ch 17 §2.1). A change applies from the
-        next turn; effort, which restarts the process on some runtimes, waits
-        until no sub-agent is running. The changed spec must pass what a new
-        one does (the runtime's ``check()`` and the preset's ``requires``,
-        ch 01 §6), live or cold, or nothing changes (``spec_refused``). What
-        the runtime refused is reported (``update_refused``); what it took is
-        kept. A picked model is kept as picked (an alias as its model); the
-        CLI's own-choice row means no model override, and a model that takes
-        no effort drops the session's effort. A new model that doesn't list
-        the session's kept effort runs at its ``default_effort`` (else none),
-        and the result's ``effort_reset`` says so (``applied`` False when the
-        live process refused it; the thread paths post it on the thread);
-        an effort sent with it must be one it lists. A live process can't
-        clear an override, so it is released between turns and the next turn
-        starts (resumed) without it. A change of permission mode also
-        releases the process between turns."""
+        """Change model, effort or permission mode from the next turn (ch 17 §2.1); the spec must pass check() and
+        ``requires`` or nothing changes, and ``effort_reset`` says when a new model reset the effort."""
         meta = await self.meta(session_id)
         runtime = self._runtime_or_refuse(meta.agent)
         features = runtime.features().features

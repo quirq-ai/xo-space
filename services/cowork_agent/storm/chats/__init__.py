@@ -190,15 +190,8 @@ ON_DEFAULT = "so this thread runs on the default model and effort"
 
 async def routed_intelligence(runtime: c.Runtime, chosen: Intelligence, *, refuse_wrong: bool,
                               unchosen: str | None, catalogs: Catalogs | None = None) -> tuple[Intelligence, str | None]:
-    """The chosen model and effort of a new thread, as it will run (§0.105,
-    ch 11 §3.3): taken whole when the agent's catalog has it, as a pin is.
-    A model left out runs None (the CLI's own); ``unchosen`` is why a
-    caller that may leave the choice out (an unsure decision model) did. A
-    choice the catalog lacks is refused with its choices when
-    ``refuse_wrong`` (an agent's create_task); otherwise (a router, a
-    continuation, a job's try) none of it is used and the thread runs on its
-    preset's default, the second value saying why. An unreadable or empty
-    catalog runs the default with that note either way."""
+    """A new thread's model and effort as the catalog takes them (§0.105), and why the preset's default runs instead;
+    a choice the catalog lacks is refused when ``refuse_wrong``."""
     if chosen.model is None and chosen.effort is None:
         return chosen, f"{unchosen}, {ON_DEFAULT}." if unchosen else None
     try:
@@ -698,7 +691,7 @@ class Chats:
 
     async def _warm_catalogs(self) -> None:
         policy = await self.runtime_policy(None)
-        for agent in runtime_providers():       # one at a time: a boot doesn't start every CLI at once
+        for agent in runtime_providers():       # each read ends before the next CLI starts
             if policy.permits(agent) and self.engine.runtime(agent) is not None:
                 try:
                     await self._warm_catalog(agent)
