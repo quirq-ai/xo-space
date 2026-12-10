@@ -155,6 +155,7 @@ Capabilities in use today:
 | `agents` | `/api/agents` CRUD | ✓ | ✓ | ✓ | ✓ | ✓ | no |
 | `session_prompts` | one session's user prompts, for the Space detail view | no | ✓ | ✓ | no | no | no |
 | `skill_roots` | where the runtime loads skills (`LABEL`, `roots(project)`), for `GET /api/xo-projects/{id}/skills` and project installs; without it, `<home_dir>/skills` only (grok_build has one too) | no | ✓ | ✓ | no | ✓ | no |
+| `model_servers` | local OpenAI-compatible model servers a runtime can use (`saved`, `detect`, `check`, `try_model`, `save`, `remove`), for `/api/chat/runtimes/{name}/model-servers`; without it, 404 (opencode has one) | no | no | no | no | no | no |
 
 `POST /api/chat/prompt` (`routers/cowork_agent/chat.py`, routed by
 `services/cowork_agent/storm/plain.py`) runs an agent that has a `runtime` on

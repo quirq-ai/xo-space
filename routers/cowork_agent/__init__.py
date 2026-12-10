@@ -31,6 +31,7 @@ from .remote_control import router as remote_control_router
 from .doctor import router as doctor_router
 from .runtime_config import router as runtime_config_router
 from .runtimes.lifecycle import router as runtime_lifecycle_router
+from .runtimes.model_servers import router as runtime_model_servers_router
 from .connectors.onedrive import router as onedrive_router
 from .secrets import router as secrets_router
 from .sessions import router as sessions_router
@@ -64,6 +65,7 @@ all_routers: list[APIRouter] = [
     channels_router,
     *_active_agent_routes(),
     runtime_lifecycle_router,
+    runtime_model_servers_router,
     # every runtime's old Connect URLs, from its manifest, on every Space
     runtime_lifecycle_legacy.router(),
     remote_control_router,
