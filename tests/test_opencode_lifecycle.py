@@ -1,0 +1,85 @@
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from services.cowork_agent.adapters.opencode import lifecycle
+from services.cowork_agent.adapters.opencode.lifecycle import logins
+
+MANIFEST = Path(__file__).parents[1] / "config/agents/opencode/manifest.json"
+
+
+@pytest.fixture
+def data_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.delenv("OPENCODE_DISABLE_FREE_MODELS", raising=False)
+    return tmp_path
+
+
+def make_db(data_home, rows=()):
+    (data_home / "opencode").mkdir()
+    db = sqlite3.connect(data_home / "opencode" / "opencode.db")
+    db.execute("CREATE TABLE credential (id TEXT, integration_id TEXT, label TEXT, value TEXT, connector_id TEXT,"
+               " method_id TEXT, active INTEGER, time_created INTEGER, time_updated INTEGER)")
+    db.executemany("INSERT INTO credential (id, integration_id, label, value, method_id, active)"
+                   " VALUES (?, ?, ?, 'SECRET', ?, ?)", rows)
+    db.commit()
+    db.close()
+
+
+def test_db_path_follows_xdg(data_home, monkeypatch):
+    assert logins.db_path() == data_home / "opencode" / "opencode.db"
+    monkeypatch.delenv("XDG_DATA_HOME")
+    monkeypatch.setenv("HOME", str(data_home))
+    assert logins.db_path() == data_home / ".local/share/opencode/opencode.db"
+
+
+def test_active_logins_never_reads_value(data_home, monkeypatch):
+    make_db(data_home, [("c1", "opencode", "Team", "device", 1), ("c2", "openai", "Old", "key", 0)])
+    statements, uris = [], []
+    real = sqlite3.connect
+
+    def spy(target, **kwargs):
+        uris.append(target)
+        db = real(target, **kwargs)
+        db.set_trace_callback(statements.append)
+        return db
+
+    monkeypatch.setattr(logins.sqlite3, "connect", spy)
+    assert logins.active_logins() == [logins.Login("c1", "opencode", "device", "Team")]
+    assert statements and not any("value" in s.lower() for s in statements)
+    assert "mode=ro" in uris[0]
+
+
+def test_missing_db_is_no_login(data_home):
+    assert logins.active_logins() == []
+    assert not lifecycle.landed()
+    assert lifecycle.account() is None
+
+
+def test_free_models_count_as_usable(data_home, monkeypatch):
+    assert lifecycle.logged_in()
+    monkeypatch.setenv("OPENCODE_DISABLE_FREE_MODELS", "1")
+    assert not lifecycle.logged_in()
+    make_db(data_home, [("c1", "opencode", "Team", "device", 1)])
+    assert lifecycle.logged_in() and lifecycle.landed() and lifecycle.account() == "Team"
+
+
+def test_sign_in_is_a_device_code_relogin():
+    sign_in = lifecycle.SPEC.sign_in
+    assert sign_in.style == "device_code" and sign_in.relogin
+    assert sign_in.argv == ("--standalone", "auth", "login", "opencode", "--method", "device")
+    assert sign_in.landed is lifecycle.landed
+
+
+def test_auth_url_from_device_line():
+    line = "●  https://opencode.ai/console/device?user_code=AB-CD&client_id=opencode-cli"
+    assert lifecycle.auth_url(line) == "https://opencode.ai/console/device?user_code=AB-CD&client_id=opencode-cli"
+    assert lifecycle.auth_url("●  Enter code: AB-CD") is None
+
+
+def test_manifest_has_no_provider_keys_or_sign_out():
+    manifest = json.loads(MANIFEST.read_text())
+    assert "runtime_setup" not in manifest
+    assert "sign_out" not in manifest["lifecycle"]

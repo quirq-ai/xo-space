@@ -1,0 +1,11 @@
+{
+  "models": {
+    "enabled": true
+  },
+  "channels": {
+    "enabled": false
+  },
+  "remote_control": {
+    "enabled": false
+  }
+}

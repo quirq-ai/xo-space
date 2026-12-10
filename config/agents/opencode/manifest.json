@@ -1,0 +1,20 @@
+{
+  "name": "opencode",
+  "boot_rank": 6,
+  "binary": "opencode",
+  "account_kind": "opencode",
+  "lifecycle": {
+    "install": {"command": ["sh", "-c", "curl -fsSL https://opencode.ai/v2/install | bash"], "needs": ["curl", "bash"]},
+    "update": {"command": ["{binary}", "upgrade", "--method", "curl"]},
+    "uninstall": {"command": ["{binary}", "uninstall", "--force"],
+                  "keeps": ["~/.local/share/opencode", "~/.config/opencode", "~/.local/state/opencode"]}
+  },
+  "install_url": "https://opencode.ai/v2/docs/",
+  "home_dir": "~/.config/opencode",
+  "config_file": "~/.config/opencode/opencode.jsonc",
+  "env_file": "~/.quirq/secrets/secrets.env",
+  "agents_dir": "~/.local/share/opencode",
+  "workspace_dir": "~",
+  "project_config_paths": [".opencode/**", "opencode.json", "opencode.jsonc", ".claude/**", ".agents/**"],
+  "inherited_env": {"names": ["OPENCODE_SESSION_ID", "OPENCODE_CLIENT"], "prefixes": ["OPENCODE_"]}
+}
