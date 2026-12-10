@@ -56,6 +56,9 @@ class OpencodeRuntime(AcpRuntime):
     def check(self, spec):
         return support.check(super().check, spec)
 
+    def forget_models(self):
+        self._models.forget()
+
     async def _current(self):
         await self.describe()
         support.require_version(self.version)
