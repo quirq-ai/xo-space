@@ -1,0 +1,131 @@
+"""OpenCode's sessions, runs and transcripts, read from its own database without ever writing to it."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Any, Iterator
+
+from services.cowork_agent.adapters import contract as c
+from services.cowork_agent.adapters.opencode.lifecycle.logins import db_path
+from services.cowork_agent.adapters.opencode.runtime import tools
+from services.timestamps import iso
+
+TITLE_MAX = 80
+RESULT_STATUS = {"completed": "ok", "error": "error"}
+
+
+@contextmanager
+def _connect() -> Iterator[sqlite3.Connection | None]:
+    path = db_path()
+    if not path.exists():
+        yield None
+        return
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0.2)
+    try:
+        yield db
+    except sqlite3.OperationalError as error:
+        busy = "locked" in str(error) or "busy" in str(error)
+        raise c.RuntimeFailure("protocol", f"OpenCode's history is unavailable: {error}", retryable=busy) from error
+    finally:
+        db.close()
+
+
+def _stamp(millis: int | None) -> str | None:
+    return iso(datetime.fromtimestamp(millis / 1000, timezone.utc)) if millis else None
+
+
+def sessions(*, cwd: str | None, limit: int) -> list[c.SessionInfo]:
+    with _connect() as db:
+        if db is None:
+            return []
+        rows = db.execute("SELECT id, directory, title, time_updated FROM session_v2 WHERE parent_id IS NULL"
+                          " AND (?1 IS NULL OR directory = ?1) ORDER BY time_updated DESC, id LIMIT ?2", (cwd, limit))
+        return [c.SessionInfo(native_id=id, cwd=folder, title=title, updated_at=_stamp(updated))
+                for id, folder, title, updated in rows]
+
+
+def runs(native_id: str) -> list[c.RunInfo]:
+    with _connect() as db:
+        if db is None:
+            return []
+        rows = db.execute(
+            "WITH RECURSIVE tree(id, parent_id, title, agent, depth, created) AS ("
+            " SELECT id, parent_id, title, agent, 1, time_created FROM session_v2 WHERE parent_id = ?"
+            " UNION ALL SELECT s.id, s.parent_id, s.title, s.agent, tree.depth + 1, s.time_created"
+            " FROM session_v2 s JOIN tree ON s.parent_id = tree.id)"
+            " SELECT id, parent_id, title, agent, depth FROM tree ORDER BY depth, created, id", (native_id,))
+        return [c.RunInfo(run_id=id, parent_run_id=parent if depth > 1 else None, spawn_call_id=None, kind="subagent",
+                          agent_type=agent, title=(title or "Subagent")[:TITLE_MAX], background=True, depth=depth)
+                for id, parent, title, agent, depth in rows]
+
+
+def _row_after(native_id: str, after: str | None) -> int:
+    if after is None:
+        return 0
+    owner, _, row = after.rpartition(":")
+    if owner != native_id or not row.isdigit():
+        raise c.RuntimeFailure("protocol", "Invalid transcript cursor")
+    return int(row)
+
+
+def _tool_target(kind: str, args: dict[str, Any], cwd: str) -> str | None:
+    return tools._target(kind, args, cwd)[0] or tools._first(args, ("command", "url", "query"))
+
+
+def _tool_items(part: dict[str, Any], key: str, cwd: str, ts: str | None) -> list[c.TranscriptItem]:
+    state = part.get("state") or {}
+    args = state.get("input") if isinstance(state.get("input"), dict) else {}
+    name = part.get("name") or "tool"
+    kind = tools.kind_of(name)
+    call = c.TranscriptItem(id=key, type="tool_call", ts=ts, call_id=part.get("id"), tool=name, kind=kind,
+                            title=args.get("description") or name, target=_tool_target(kind, args, cwd))
+    status = RESULT_STATUS.get(state.get("status"))
+    if status is None:
+        return [call]
+    output = (state.get("error") or {}).get("message", "") if status == "error" else "".join(
+        piece.get("text", "") for piece in state.get("content") or [])
+    return [call, c.TranscriptItem(id=f"{key}:result", type="tool_result", ts=ts, call_id=part.get("id"),
+                                   status=status, text=output)]
+
+
+def _part_items(part: dict[str, Any], key: str, cwd: str, ts: str | None) -> list[c.TranscriptItem]:
+    match part.get("type"):
+        case "text":
+            return [c.TranscriptItem(id=key, type="text", ts=ts, text=part.get("text", ""))]
+        case "reasoning":
+            return [c.TranscriptItem(id=key, type="thinking", ts=ts, text=part.get("text", ""))]
+        case "tool":
+            return _tool_items(part, key, cwd, ts)
+    return [c.TranscriptItem(id=key, type="other", ts=ts, text=str(part.get("type")))]
+
+
+def _message_items(db: sqlite3.Connection, message: tuple, cwd: str) -> list[c.TranscriptItem]:
+    id, kind, created, data = message
+    ts = _stamp(created)
+    body = json.loads(data)
+    if kind == "user":
+        return [c.TranscriptItem(id=id, type="input", ts=ts, text=body.get("text", ""))]
+    if kind != "assistant":
+        return [c.TranscriptItem(id=id, type="other", ts=ts, text=kind)]
+    parts = db.execute("SELECT ordinal, data FROM session_part WHERE message_id = ? ORDER BY ordinal", (id,))
+    return [item for ordinal, part in parts for item in _part_items(json.loads(part), f"{id}:{ordinal}", cwd, ts)]
+
+
+def page(native_id: str, *, after: str | None, limit: int) -> c.TranscriptPage:
+    start = _row_after(native_id, after)
+    with _connect() as db:
+        session = db and db.execute("SELECT directory FROM session_v2 WHERE id = ?", (native_id,)).fetchone()
+        if not session:
+            raise c.RuntimeFailure("session_not_found", "Native session unavailable")
+        messages = db.execute("SELECT rowid, id, type, time_created, data FROM session_message"
+                              " WHERE session_id = ? AND rowid > ? ORDER BY seq", (native_id, start)).fetchall()
+        items: list[c.TranscriptItem] = []
+        for index, (row, *message) in enumerate(messages):
+            items += _message_items(db, tuple(message), session[0])
+            if len(items) >= limit:
+                more = index + 1 < len(messages)
+                return c.TranscriptPage(items=tuple(items), next=f"{native_id}:{row}" if more else None)
+        return c.TranscriptPage(items=tuple(items))
