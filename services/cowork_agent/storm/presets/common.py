@@ -65,8 +65,10 @@ class Intelligence:
         """This choice with its model's efforts and default from ``catalog`` (no model: the default model's)."""
         found = (catalog.model(self.model) if self.model is not None
                  else next((m for m in catalog.models if m.is_default), None))
-        return dataclasses.replace(self, efforts=tuple(catalog.efforts(self.model)),
-                                   default_effort=found.default_effort if found is not None else None)
+        efforts = tuple(catalog.efforts(self.model))
+        # No efforts listed: unread ones (the CLI judges) when the catalog says so, else none to pass.
+        return dataclasses.replace(self, efforts=efforts, default_effort=found.default_effort if found else None,
+                                   takes_effort=self.takes_effort and bool(efforts or catalog.unknown_efforts(self.model)))
 
 
 @dataclass(frozen=True)
@@ -119,6 +121,8 @@ def intended_effort(intelligence: Intelligence, wanted: Effort) -> Effort | None
         return intelligence.effort
     if intelligence.efforts is None:
         return None
+    if not intelligence.efforts:
+        return wanted  # unread efforts: the CLI judges the preset's
     return wanted if wanted in intelligence.efforts else intelligence.default_effort
 
 

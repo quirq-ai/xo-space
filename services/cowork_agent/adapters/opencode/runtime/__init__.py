@@ -38,7 +38,7 @@ class OpencodeRuntime(AcpRuntime):
     path_env = PATH_ENV
     binaries = BINARIES
     auth_env = support.AUTH_ENV
-    efforts = ("low", "medium", "high", "xhigh", "max")
+    takes_effort = True
     tool_kinds = tools.TOOL_KINDS
     steer = staticmethod(steer)
 

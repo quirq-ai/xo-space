@@ -208,10 +208,10 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             id="m", name="M", effort_options=c.EffortOption.plain("low", "high"), aliases={"m-high": "high", "m-plain": None})])
         rows = {m["id"]: m for m in body["models"]}
         self.assertEqual(rows["m-high"], {**rows["m"], "id": "m-high", "efforts": ["high"], "offered": False, "alias_of": "m",
-                                          "is_default": False, "family_default": False,
+                                          "is_default": False, "family_default": False, "default_effort": "high", "aliases": {},
                                           "effort_options": [{"id": "high", "label": "high", "description": None}]})
         self.assertEqual(set(rows["m-plain"]) - {"alias_of"}, set(rows["m"]))     # every row has one shape
-        self.assertEqual((rows["m-plain"]["efforts"], rows["m-plain"]["effort_options"]), ([], []))
+        self.assertEqual(rows["m-plain"]["efforts"], ["low", "high"])                # implies no effort: the model's own
         self.assertTrue(rows["m"]["offered"])
         self.assertNotIn("alias_of", rows["m"])
 

@@ -26,7 +26,7 @@ def _answered(result):
 class AcpRuntime:
     contract_version = c.CONTRACT_VERSION
     modes = ("ask", "accept_edits", "deny_unasked", "auto", "auto_reviewed", "bypass")
-    efforts = ()
+    takes_effort = False    # True: the CLI takes an effort; each model lists its own (the catalog)
     extra_env = ()
     auth_env = ()
 
@@ -138,7 +138,8 @@ class AcpRuntime:
         features["permissions.auto"] = c.FeatureSupport(support="native", note="The CLI's own permission mode")
         features["permissions.mode"] = c.FeatureSupport(support="emulated", values=self.modes)
         features["system_prompt"] = c.FeatureSupport(support="emulated", note="Appended session context")
-        features["effort"] = c.FeatureSupport(support="native" if self.efforts else "unsupported", values=self.efforts)
+        features["effort"] = c.FeatureSupport(support="native" if self.takes_effort else "unsupported",
+                                               note="each model lists its own efforts (the catalog)")
         features["project_config_paths"] = c.FeatureSupport(values=self.config_globs)
         features["main_checkout_config_paths"] = c.FeatureSupport(values=self.config_globs)
         features["auth_env"] = c.FeatureSupport(values=self.auth_env)

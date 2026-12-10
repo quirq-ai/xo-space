@@ -52,6 +52,15 @@ def test_a_model_whose_efforts_are_unknown_takes_any_shaped_effort():
     assert cat.problem("big", "ultra") == "unsupported_effort"
 
 
+def test_an_effort_id_xo_cant_hold_is_never_listed():
+    big = M("big", effs=("4.5", "high"), default_effort="4.5", aliases={"big-45": "4.5", "big-hi": "high"})
+    odd = M("odd", effs=("Ultra Max",))
+    cat = Catalog.of("rt", [big, odd])
+    assert cat.efforts("big") == ("high",) and cat.model("big").default_effort is None
+    assert dict(cat.model("big").aliases) == {"big-hi": "high"}
+    assert cat.model("odd").takes_effort is False and cat.problem("odd", "ultra") == "unsupported_effort"
+
+
 def test_alias_resolves_everywhere():
     cat = Catalog.of("rt", [M("g", effs=("low", "high"), aliases={"g-low": "low"})])
     assert cat.model("g-low").id == "g" and cat.efforts("g-low") == ("low", "high")

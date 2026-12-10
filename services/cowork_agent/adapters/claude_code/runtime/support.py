@@ -189,7 +189,7 @@ def features(cli_version: str | None) -> FeatureList:
         "cwd": f(note="process working folder"),
         "add_dirs": f(note="--add-dir"),
         "model": f(note="--model; live with set_model"),
-        "effort": f(values=("low", "medium", "high", "xhigh", "max")),
+        "effort": f(note="--effort; each model lists its own efforts"),
         "system_prompt": f(values=("append", "replace")),
         "tools": f(note="--tools, --allowedTools, --disallowedTools, permissions.ask"),
         "permissions": f(note="every mode; no sandbox"),

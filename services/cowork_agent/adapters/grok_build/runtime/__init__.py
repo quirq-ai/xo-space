@@ -34,7 +34,7 @@ class GrokRuntime(AcpRuntime):
     config_globs = (".grok/**", ".claude/**", ".cursor/**", ".mcp.json")
     extra_env = EXTRA_ENV
     auth_env = AUTH_ENV
-    efforts = ("low", "medium", "high", "xhigh")
+    takes_effort = True
     #: Its tools (``_meta["x.ai/tool"].name``, the PreToolUse ``tool_name``) and how XO reviews each.
     tool_kinds = {"run_terminal_command": "command", "search_replace": "edit_file", "write_file": "create_file",
                   "read_file": "read", "list_dir": "list", "grep": "search", "web_fetch": "web_fetch",

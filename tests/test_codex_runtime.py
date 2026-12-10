@@ -204,7 +204,7 @@ class CheckAndFeaturesTests(unittest.TestCase):
         self.assertEqual(listed["send_while_running"].behaviour, "steered")
         self.assertIsNone(listed["interrupt"].behaviour)
         self.assertEqual(listed["project_config_paths"].values, (".codex/**",))
-        self.assertEqual(listed["effort"].values, ("low", "medium", "high", "xhigh", "max", "ultra"))
+        self.assertEqual((listed["effort"].support, listed["effort"].values), ("native", ()))   # each model lists its own
         self.assertEqual(listed["runs.message"].support, "unsupported")
         self.assertEqual(listed["tool_output_delta"].support, "native")
 

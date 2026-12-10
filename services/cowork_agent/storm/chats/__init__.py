@@ -697,9 +697,12 @@ class Chats:
 
     async def _warm_catalogs(self) -> None:
         policy = await self.runtime_policy(None)
-        for agent in runtime_providers():
+        for agent in runtime_providers():       # one at a time: a boot doesn't start every CLI at once
             if policy.permits(agent) and self.engine.runtime(agent) is not None:
-                self.spawn(self._warm_catalog(agent), f"catalog-warm:{agent}")
+                try:
+                    await self._warm_catalog(agent)
+                except Exception:               # one CLI's surprise doesn't stop the others' warm
+                    log.exception("storm chats: %s's catalog warm failed", agent)
 
     async def _warm_catalog(self, agent: str) -> None:
         purpose = "read its models"

@@ -909,7 +909,8 @@ def _grok(**kw) -> c.ModelInfo:
 #: Grok 4.7 takes xhigh, grok-4.5 doesn't (Review focus 3); "g-low" is an old id of "g" at low (Review focus 2).
 SWITCH_MODELS = [_grok(id="grok-4.7", effs=("low", "high", "xhigh"), default_effort="high"),
                  _grok(id="grok-4.5", effs=("low", "high"), default_effort="high"),
-                 _grok(id="g", effs=("low", "high"), aliases={"g-low": "low"})]
+                 _grok(id="g", effs=("low", "high"), aliases={"g-low": "low"}),
+                 _grok(id="unread", effs=())]                 # takes effort, its CLI didn't say which
 
 
 class ModelSwitchTests(EngineTestCase):
@@ -965,6 +966,14 @@ class ModelSwitchTests(EngineTestCase):
         self.assertEqual((view["model"], view["effort"]), ("grok-4.5", "high"))
         self.assertEqual((view["effort_reset"]["to"], view["effort_reset"]["applied"]), ("high", True))
         self.assertTrue(live.respawn or live.ended)
+
+    async def test_an_unread_models_effort_passes_for_the_cli_to_judge(self) -> None:
+        engine = await self.boot()
+        sid = await self.kit.session(model="unread")
+        self.assertEqual((await engine.update(sid, effort="ultra"))["effort"], "ultra")
+        with self.assertRaises(SessionRefused) as caught:
+            await engine.update(sid, effort="Not An Id")
+        self.assertEqual(caught.exception.code, "unsupported_effort")
 
     async def test_resumed_alias_effort_change(self) -> None:
         engine = await self.boot()

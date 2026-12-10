@@ -27,7 +27,8 @@ def model_id(model: ModelInfo) -> str:
 
 def model_rows(models: list[ModelInfo]) -> list[dict]:
     manifest = get_agent(AGENT)
-    offered = {o.id for o in Catalog.of(AGENT, models).offered()}
+    catalog = Catalog.of(AGENT, models)
+    offered = {o.id for o in catalog.offered()}
     servers = model_servers.saved()
     return [{
         "id": f"{manifest.model_prefix}/{m.id}",
@@ -37,7 +38,7 @@ def model_rows(models: list[ModelInfo]) -> list[dict]:
         "pricing": {"prompt": 0, "completion": 0},
         "metadata": {"model": m.id, "efforts": list(m.efforts), "effort_options": [dataclasses.asdict(o) for o in m.effort_options],
                      "offered": m.id in offered, "default": m.is_default, **_local(m, servers)},
-    } for m in models]
+    } for m in catalog.models]
 
 
 def _local(model: ModelInfo, servers: list[dict]) -> dict:

@@ -104,12 +104,13 @@ async def runtime_models(name: str) -> dict:
         raise HTTPException(status_code=503, detail={"code": "runtime_unavailable", "message": exc.message})
     catalog = Catalog.of(name, models)
     offered = {m.id for m in catalog.offered()}
-    rows = [{**dataclasses.asdict(m), "offered": m.id in offered} for m in models]
-    for m in models:     # an old pin's id still renders: a row per alias in the full row shape, never offered
+    rows = [{**dataclasses.asdict(m), "offered": m.id in offered} for m in catalog.models]
+    for m in catalog.models:     # an old pin's id still renders: a row per alias in the full row shape, never offered
         for alias, implied in m.aliases.items():
-            option = next((o for o in m.effort_options if o.id == implied), None)
-            rows.append({**dataclasses.asdict(m), "id": alias, "efforts": [implied] if implied else [],
-                         "effort_options": [dataclasses.asdict(option)] if option else [],
+            options = [o for o in m.effort_options if o.id == implied] if implied else list(m.effort_options)
+            rows.append({**dataclasses.asdict(m), "id": alias, "efforts": [o.id for o in options],
+                         "effort_options": [dataclasses.asdict(o) for o in options],
+                         "default_effort": implied or m.default_effort, "aliases": {},
                          "is_default": False, "family_default": False, "offered": False, "alias_of": m.id})
     chosen = runtime.features().features.get("models")
     return {"name": name, "models": rows, "default_is_last_used": getattr(chosen, "behaviour", None) == "default_is_last_used"}

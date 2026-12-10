@@ -23,7 +23,6 @@ from services.cowork_agent.adapters.contract import (
 )
 
 AGENT = "antigravity"
-EFFORTS = a.EFFORTS
 #: What agy reads in the project's main checkout while it runs in one of its
 #: worktrees: nothing (a worktree is its own project root for ``.agents/``).
 MAIN_CHECKOUT_CONFIG_PATHS: tuple[str, ...] = ()
@@ -173,7 +172,7 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...], transport: s
         "cwd": f(note="the process's folder"),
         "add_dirs": f(note="--add-dir"),
         "model": f(note="--model; a change restarts agy on the same conversation"),
-        "effort": f(values=EFFORTS, note="--effort"),
+        "effort": f(note="--effort; each model lists its own levels"),
         "system_prompt": f(emulated, "a system message XO's hook adds at the conversation's start", values=("append",)),
         "tools": f(note="agy's own tools; XO's hook answers every call"),
         "permissions": f(note="agy's permission mode and XO's hook"),
@@ -223,7 +222,7 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...], transport: s
     if transport == "acp":
         listed.update({
             "model": f(note="session/set_config_option model; a change applies at once, agy carries on"),
-            "effort": f(values=EFFORTS, note="agy's thought_level, as given; a level agy doesn't list is refused"),
+            "effort": f(note="agy's thought_level, as given; a level agy doesn't list is refused"),
             "resume": f(note="session/load; a conversation agy doesn't have is reported, never replaced silently"),
             "thinking": f(note="streamed by agy", values=("off", "summary")),
             "send_while_running": f(behaviour="steered", note="joins the running turn at agy's next model call "

@@ -22,7 +22,6 @@ from services.cowork_agent.adapters.contract import (
 )
 
 AGENT = "codex"
-EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")   # static compat superset; the model rows are the truth
 #: At what context size a coordinator on codex is replaced (storm W7), as
 #: (the window its turns report, tokens, basis): 40% of that window. codex
 #: compacts a thread's context on its own once its count reaches 90% of the
@@ -176,7 +175,7 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...]) -> FeatureLi
         "cwd": f(note="thread/start.cwd"),
         "add_dirs": f(unsupported, "no sandbox runs (§0.67): every folder is reachable already"),
         "model": f(note="thread/start.model; changes with the next turn/start"),
-        "effort": f(values=EFFORTS, note="turn/start.effort; each model lists its own efforts"),
+        "effort": f(note="turn/start.effort; each model lists its own efforts"),
         "system_prompt": f(values=("append", "replace"), note="developerInstructions / baseInstructions"),
         "tools": f(note="codex's own tools; explicit review modes send approval requests to XO"),
         "permissions": f(note="the mode selects the approval policy, reviewer and sandbox"),

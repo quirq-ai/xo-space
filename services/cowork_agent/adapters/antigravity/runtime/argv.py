@@ -19,7 +19,6 @@ from typing import Any, Mapping
 
 from services.cowork_agent.adapters.contract import SessionSpec
 
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
 #: The contract's modes.
 MODES = ("ask", "accept_edits", "plan", "deny_unasked", "auto", "auto_reviewed", "bypass")
 #: Modes in which a coordinator's workers would act unasked: refused for one.

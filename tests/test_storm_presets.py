@@ -237,7 +237,8 @@ class PresetSpecTests(unittest.TestCase):
         grok = Intelligence("grok-4.5", efforts=("low", "high"), default_effort="high")
         cases = ((deepseek, "medium", None), (grok, "xhigh", "high"), (grok, "low", "low"),
                  (Intelligence("grok-4.5"), "high", None), (dataclasses.replace(grok, effort="ultra"), "low", "ultra"),
-                 (dataclasses.replace(grok, takes_effort=False), "low", None))
+                 (dataclasses.replace(grok, takes_effort=False), "low", None),
+                 (Intelligence("unread", efforts=(), default_effort=None), "medium", "medium"))
         for intelligence, wanted, effort in cases:
             with self.subTest(model=intelligence.model, wanted=wanted):
                 self.assertEqual(intended_effort(intelligence, wanted), effort)

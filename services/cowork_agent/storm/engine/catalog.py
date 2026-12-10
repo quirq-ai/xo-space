@@ -10,11 +10,26 @@ caller reads ``Runtime.models()``.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from dataclasses import dataclass
 from typing import Any
 
 from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, EFFORT_ID_PATTERN, Effort, EffortOption, ModelInfo
+
+
+def _fits(eid: str | None) -> bool:
+    return eid is not None and len(eid) <= EFFORT_ID_MAX and re.fullmatch(EFFORT_ID_PATTERN, eid) is not None
+
+
+def _storable(m: ModelInfo) -> ModelInfo:
+    """The model without effort ids XO can't hold (outside EFFORT_ID_PATTERN); they're never offered."""
+    kept = tuple(o for o in m.effort_options if _fits(o.id))
+    if len(kept) == len(m.effort_options):
+        return m
+    return dataclasses.replace(m, effort_options=kept, takes_effort=m.takes_effort and bool(kept),
+                               default_effort=m.default_effort if _fits(m.default_effort) else None,
+                               aliases={a: e for a, e in m.aliases.items() if e is None or _fits(e)})
 
 
 @dataclass(frozen=True)
@@ -24,7 +39,7 @@ class Catalog:
 
     @classmethod
     def of(cls, agent: str, models: list[ModelInfo]) -> "Catalog":
-        return cls(agent, tuple(models))
+        return cls(agent, tuple(_storable(m) for m in models))
 
     def resolve(self, model: str | None, effort: str | None) -> tuple[str | None, str | None]:
         """An alias as its model, at the effort it implies unless one is given; anything else as given."""
@@ -88,7 +103,7 @@ class Catalog:
         if model is not None and self.model(model) is None:
             return "unsupported_model"
         if effort is not None and effort not in self.efforts(model):
-            if self.unknown_efforts(model) and len(effort) <= EFFORT_ID_MAX and re.fullmatch(EFFORT_ID_PATTERN, effort):
+            if self.unknown_efforts(model) and _fits(effort):
                 return None
             return "unsupported_effort"
         return None
