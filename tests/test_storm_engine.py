@@ -80,7 +80,7 @@ class TurnTests(EngineTestCase):
         view = await engine.get_session(sid)
         self.assertEqual((view["running"]["model"], view["running"]["effort"]), live.session.running())
         with unittest.mock.patch.object(live.session, "running", return_value=("m-1", "high")):
-            self.assertEqual((await engine.get_session(sid))["running"], {"model": "m-1", "effort": "high"})
+            self.assertEqual((await engine.get_session(sid))["running"], {"model": "m-1", "effort": "high", "effort_label": None})
 
     async def test_view_running_none_when_cold(self) -> None:
         kit = self.kit
@@ -928,6 +928,7 @@ class ModelSwitchTests(EngineTestCase):
         sid = await self.kit.session(model="grok-4.7", effort="xhigh")
         view = await engine.update(sid, model="grok-4.5")
         self.assertEqual((view["model"], view["effort"]), ("grok-4.5", "high"))
+        self.assertEqual(view["effort_label"], "high")                     # the CLI's word (here, as listed)
         self.assertEqual({k: view["effort_reset"][k] for k in ("from", "to")}, {"from": "xhigh", "to": "high"})
         self.assertIn("grok-4.5", view["effort_reset"]["why"])
         self.assertTrue(view["effort_reset"]["applied"])

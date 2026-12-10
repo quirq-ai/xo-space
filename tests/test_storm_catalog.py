@@ -5,7 +5,7 @@ alias resolves to its model everywhere."""
 from __future__ import annotations
 
 from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, EFFORT_ID_PATTERN, EffortOption, ModelInfo
-from services.cowork_agent.storm.engine.catalog import Catalog
+from services.cowork_agent.storm.engine.catalog import Catalog, effort_label
 
 
 def M(mid: str, *, effs: tuple[str, ...] = (), **kw) -> ModelInfo:
@@ -59,6 +59,17 @@ def test_an_effort_id_xo_cant_hold_is_never_listed():
     assert cat.efforts("big") == ("high",) and cat.model("big").default_effort is None
     assert dict(cat.model("big").aliases) == {"big-45": None, "big-hi": "high"}     # an old pin still resolves
     assert cat.model("odd").takes_effort is False and cat.problem("odd", "ultra") == "unsupported_effort"
+
+
+def test_effort_label_is_the_clis_word_from_the_last_read_catalog():
+    big = ModelInfo(id="big", is_default=True, aliases={"big-x": "xhigh"},
+                    effort_options=(EffortOption(id="xhigh", label="Extra High"), EffortOption(id="low", label="Low")))
+    Catalog.of("label-rt", [big])
+    assert effort_label("label-rt", "big", "xhigh") == "Extra High"
+    assert effort_label("label-rt", None, "low") == "Low"                      # no model: the default model's
+    assert effort_label("label-rt", "big-x", "xhigh") == "Extra High"          # an alias reads its model's
+    assert effort_label("label-rt", "big", "ultra") is None                    # not listed: the id is shown
+    assert effort_label("never-read", "big", "xhigh") is None and effort_label("label-rt", "big", None) is None
 
 
 def test_alias_resolves_everywhere():

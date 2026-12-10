@@ -78,7 +78,7 @@ from services.cowork_agent.storm.control.halt import EVENT as HALT_EVENT
 from services.cowork_agent.storm.control.halt import Halted
 from services.cowork_agent.storm.engine import admission, records
 from services.cowork_agent.storm.engine.admission import Candidate, Pool, Wait
-from services.cowork_agent.storm.engine.catalog import Catalog
+from services.cowork_agent.storm.engine.catalog import Catalog, effort_label
 from services.cowork_agent.storm.engine.model import (
     IMAGE_INPUT_MAX_BYTES,
     PERSON_MESSAGE,
@@ -2236,10 +2236,12 @@ class Engine:
         return {
             "id": session_id, "seq": seq, "chat_id": chat_id, "thread_ts": thread_ts, "role": role,
             "preset": preset, "agent": agent, "pool": pool, "model": spec.get("model"), "effort": spec.get("effort"),
+            "effort_label": effort_label(agent, spec.get("model"), spec.get("effort")),
             "permission_mode": (spec.get("permissions") or {}).get("mode"), "cwd": spec.get("cwd"),
             "native_id": native_id, "state": status, "epoch": epoch, "recycle_pending": bool(recycle),
             "paused": paused, "retired_at": retired_at, "created_at": created_at, "updated_at": updated_at,
-            "running": {"model": running[0], "effort": running[1]} if running else None,
+            "running": {"model": running[0], "effort": running[1], "effort_label": effort_label(agent, *running)}
+            if running else None,
             "current_turn": {"id": turn.id, "origin": turn.origin} if turn else None,
             "live_runs": len(live.facts.runs) if live else 0,
             # An agent is running: a turn or its start or stop, or a sub-agent working on after its turn ended.

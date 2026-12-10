@@ -284,7 +284,7 @@ class EffortOption:
 class ModelInfo:
     id: str
     name: str | None = None
-    effort_options: tuple[EffortOption, ...] = ()
+    effort_options: tuple[EffortOption, ...] = ()   # lowest to highest, in the CLI's own order (each adapter puts it so)
     efforts: tuple[str, ...] = field(init=False)   # derived from effort_options (HTTP rows only)
     default_effort: Effort | None = None
     context_window: int | None = None

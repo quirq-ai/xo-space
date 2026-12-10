@@ -32,6 +32,18 @@ def _storable(m: ModelInfo) -> ModelInfo:
                                aliases={a: e if _fits(e) else None for a, e in m.aliases.items()})
 
 
+_KEPT: dict[str, "Catalog"] = {}
+
+
+def effort_label(agent: str | None, model: str | None, effort: str | None) -> str | None:
+    """The CLI's own word for ``effort`` on ``model`` from ``agent``'s last read catalog; None when none is kept."""
+    catalog = _KEPT.get(agent) if agent and effort else None
+    if catalog is None:
+        return None
+    option = next((o for o in catalog.options(model) if o.id == effort), None) or catalog.effort_option(effort)
+    return option.label if option else None
+
+
 @dataclass(frozen=True)
 class Catalog:
     agent: str
@@ -39,7 +51,9 @@ class Catalog:
 
     @classmethod
     def of(cls, agent: str, models: list[ModelInfo]) -> "Catalog":
-        return cls(agent, tuple(_storable(m) for m in models))
+        catalog = cls(agent, tuple(_storable(m) for m in models))
+        _KEPT[agent] = catalog                  # the latest read, for labels in views that can't wait on a CLI
+        return catalog
 
     def resolve(self, model: str | None, effort: str | None) -> tuple[str | None, str | None]:
         """An alias as its model, at the effort it implies unless one is given; anything else as given."""

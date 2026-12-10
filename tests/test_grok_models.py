@@ -31,10 +31,10 @@ class GrokModelsTest(unittest.TestCase):
         newest, older = model_probe.models_from(SESSION_NEW)
         self.assertEqual((newest.id, newest.name, newest.description),
                          ("grok-4.7", "Grok 4.7", "SpaceXAI's latest frontier model"))
-        self.assertEqual(older.efforts, ("high", "medium", "low"))
-        self.assertEqual(newest.efforts, ("xhigh", "high", "medium", "low"))
-        self.assertEqual(newest.effort_options[0].label, "Extra High")
-        self.assertEqual(newest.effort_options[0].description, "Extra High effort")
+        self.assertEqual(older.efforts, ("low", "medium", "high"))              # Grok lists highest first: lowest first here
+        self.assertEqual(newest.efforts, ("low", "medium", "high", "xhigh"))
+        self.assertEqual(newest.effort_options[-1].label, "Extra High")
+        self.assertEqual(newest.effort_options[-1].description, "Extra High effort")
         self.assertEqual((newest.default_effort, older.default_effort), ("high", "high"))
         self.assertEqual((newest.is_default, older.is_default), (True, False))
         self.assertTrue(newest.takes_effort and older.takes_effort)

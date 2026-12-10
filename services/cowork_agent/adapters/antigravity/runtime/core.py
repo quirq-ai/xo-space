@@ -99,6 +99,13 @@ MODELS_ARGV = ("--output-format", "json", "models")
 
 
 _LEVEL_LABEL = re.compile(r"^(.*\S)\s*\(([^()]+)\)\s*$")   # agy's "<Name> (<Level>)"
+_EFFORT_SCALE = re.compile(r"^\s*--effort\b.*\(([a-z0-9_|-]+)\)\s*$", re.M)   # ``agy --help``: "--effort … (low|…|max)"
+
+
+def effort_scale(help_text: str) -> tuple[str, ...]:
+    """agy's efforts, lowest first, as ``agy --help`` lists them for ``--effort``; () when it doesn't say."""
+    found = _EFFORT_SCALE.search(help_text or "")
+    return tuple(found.group(1).split("|")) if found else ()
 
 
 def _level(model_id: str, name: str | None) -> tuple[str, str, str, str] | None:
@@ -111,10 +118,11 @@ def _level(model_id: str, name: str | None) -> tuple[str, str, str, str] | None:
     return model_id[:-len(level) - 1], level, found.group(2).strip(), found.group(1)
 
 
-def models_from(text: str) -> list[ModelInfo]:
+def models_from(text: str, scale: tuple[str, ...] = ()) -> list[ModelInfo]:
     """agy's model list: the JSON form's ``{id, label}`` entries, else its text rows (``id TAB name``).
-    Two or more ids agy labels as levels of one model become that model with its levels, in agy's order and words;
-    the first is the default."""
+    Two or more ids agy labels as levels of one model become that model with its levels in agy's words, lowest
+    first by ``scale`` (agy's own ``--effort`` order; levels it doesn't name keep agy's order, after); the first
+    listed is the default."""
     data = command_data(text)
     if data is not None and isinstance(data.get("models"), list):
         rows = [(m["id"], m.get("label") if isinstance(m.get("label"), str) else None) for m in data["models"]
@@ -132,7 +140,8 @@ def models_from(text: str) -> list[ModelInfo]:
             out.extend(ModelInfo(id=i, name=name, is_default=n == 0 and k == 0, takes_effort=False)
                        for k, (i, _f, name) in enumerate(members))
             continue
-        options = tuple(EffortOption(id=f[1], label=f[2]) for _, f in levels)
+        ranked = sorted(levels, key=lambda lv: scale.index(lv[1][1]) if lv[1][1] in scale else len(scale))
+        options = tuple(EffortOption(id=f[1], label=f[2]) for _, f in ranked)
         out.append(ModelInfo(id=base, name=levels[0][1][3], effort_options=options, default_effort=levels[0][1][1],
                              is_default=n == 0, takes_effort=True, aliases={i: f[1] for i, f in levels}))
     return out
@@ -223,7 +232,11 @@ class AgyRuntime:
 
         async def probe() -> list[ModelInfo]:
             code, out = await self._run([binary, *MODELS_ARGV], label="agy models probe")
-            found = models_from(out)
+            try:
+                _hc, help_text = await self._run([binary, "--help"], label="agy effort order probe")
+            except RuntimeFailure:
+                help_text = ""                  # no order read: agy's listed order
+            found = models_from(out, effort_scale(help_text))
             if code != 0 or not found:
                 raise RuntimeFailure("auth_required" if code != 0 else "protocol",
                                      f"agy models listed nothing (exit {code}); is agy signed in?")

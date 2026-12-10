@@ -52,6 +52,12 @@ def models() -> dict[str, Any]:
         "models", "".join(f"{i}\t{n}\n" for i, n in MODELS), {"models": [{"id": i, "label": n} for i, n in MODELS]}))
 
 
+def help_text() -> dict[str, Any]:
+    """``agy --help``'s ``--effort`` line (agy 1.4.10): its efforts, lowest first."""
+    return answer(["--help"], "Usage: agy [options]\n  --effort                        Reasoning effort for the current CLI "
+                              "session (none|low|medium|high|xhigh|max)\n")
+
+
 def usage(text: str = USAGE) -> dict[str, Any]:
     """``/usage`` as JSON, its buckets made from ``text``'s rows."""
     groups: dict[str, list[dict[str, Any]]] = {}
@@ -65,7 +71,7 @@ def usage(text: str = USAGE) -> dict[str, Any]:
 
 def probes() -> list[dict[str, Any]]:
     """The model-free calls a runtime makes before a session."""
-    return [version(), plugin_list(), models(), usage()]
+    return [version(), plugin_list(), models(), help_text(), usage()]
 
 
 def user_message() -> dict[str, Any]:

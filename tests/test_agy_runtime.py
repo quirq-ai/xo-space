@@ -18,7 +18,7 @@ from unittest import mock
 
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.antigravity.runtime import support
-from services.cowork_agent.adapters.antigravity.runtime.core import AgyRuntime, models_from
+from services.cowork_agent.adapters.antigravity.runtime.core import AgyRuntime, effort_scale, models_from
 from tests.fakes import agy, install as install_fake, scenario
 from tests.fakes.host import ScriptedHost
 from tests.test_agy_wire import CHILD
@@ -91,9 +91,16 @@ class ModelsTests(unittest.TestCase):
         listed = {"command": {"data": {"models": [{"id": i, "label": n} for i, n in LIVE_MODELS]}}}
         (found,) = models_from("Fetching available models...\n" + json.dumps(listed))
         self.assertEqual((found.id, found.name, found.is_default), ("gemini-4-hydrogen", "Gemini 4 Hydrogen", True))
-        self.assertEqual(found.efforts, ("high", "xhigh", "medium", "low"))      # agy's order and words
+        self.assertEqual(found.efforts, ("high", "xhigh", "medium", "low"))      # no scale read: agy's listed order
         self.assertEqual([o.label for o in found.effort_options], ["High", "XHigh", "Medium", "Low"])
         self.assertEqual(found.default_effort, "high")
+        scale = effort_scale("  --effort      Reasoning effort for the current CLI session (none|low|medium|high|xhigh|max)\n")
+        self.assertEqual(scale, ("none", "low", "medium", "high", "xhigh", "max"))
+        (ranked,) = models_from(json.dumps(listed), scale)                       # agy's own order: lowest first
+        self.assertEqual([(o.id, o.label) for o in ranked.effort_options],
+                         [("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "XHigh")])
+        self.assertEqual((ranked.default_effort, ranked.is_default), ("high", True))   # the default is still agy's
+        self.assertEqual(effort_scale("Usage: agy [options]\n"), ())
         self.assertEqual(dict(found.aliases), {"gemini-4-hydrogen-high": "high", "gemini-4-hydrogen-xhigh": "xhigh",
                                                "gemini-4-hydrogen-medium": "medium", "gemini-4-hydrogen-low": "low"})
 
