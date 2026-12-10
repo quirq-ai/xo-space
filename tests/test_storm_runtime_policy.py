@@ -5,10 +5,8 @@ from __future__ import annotations
 
 import unittest
 
-from services.cowork_agent.adapters.contract import EffortOption, ModelInfo
 from services.cowork_agent.storm import runtime_policy as rp
 from services.cowork_agent.storm.comms import tools
-from services.cowork_agent.storm.engine.catalog import Catalog
 from services.cowork_agent.storm.health import Health
 from services.cowork_agent.storm.runtime_policy import NoRuntime, Policy, choose
 from tests.storm_comms_kit import CHOICE, CommsTestCase
@@ -100,35 +98,21 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, code)
 
 
-def catalog(agent: str, *models: str) -> Catalog:
-    return Catalog.of(agent, [ModelInfo(id=m, effort_options=EffortOption.plain("low", "high")) for m in models])
-
-
 class ListingTests(unittest.TestCase):
-    def tool(self, runtimes, preferences=None) -> dict:
-        listed = tools.tools_for("project-coordinator", runtimes=runtimes, preferences=preferences)
+    def tool(self, agents, preferences=None) -> dict:
+        listed = tools.tools_for("project-coordinator", agents, preferences)
         return next(t for t in listed if t["name"] == "create_task")
 
-    def test_several_runtimes_are_offered_with_their_catalogs_and_the_owners_preferences(self) -> None:
-        tool = self.tool([("a", catalog("a", "a-big", "a-small")), ("b", catalog("b", "b-1"))],
-                         "Refactors on b.")
-        schema = tool["inputSchema"]
-        self.assertEqual(schema["properties"]["agent"]["enum"], ["a", "b"])
-        self.assertEqual(schema["properties"]["model"]["enum"], ["a-big", "a-small", "b-1"])
-        self.assertIn("model", schema["required"])
-        self.assertIn("a (the default): the models a-big, a-small", tool["description"])
-        self.assertIn("b: the models b-1", tool["description"])
-        self.assertTrue(tool["description"].endswith("The owner's preferences: Refactors on b."))
+    def test_several_runtimes_are_named_with_the_owners_preferences(self) -> None:
+        tool = self.tool(["a", "b"], "Refactors on b.")
+        self.assertNotIn("enum", tool["inputSchema"]["properties"]["agent"])
+        self.assertNotIn("model", tool["inputSchema"]["required"])
+        self.assertIn("Runtimes now: a (default), b. The owner's preferences: Refactors on b. Call list_models",
+                      tool["description"])
 
-    def test_a_runtime_whose_catalog_cant_be_read_makes_the_model_optional(self) -> None:
-        schema = self.tool([("a", catalog("a", "a-big")), ("b", None)])["inputSchema"]
-        self.assertNotIn("model", schema["required"])
-        self.assertEqual(schema["properties"]["model"]["enum"], ["a-big"])
-
-    def test_one_runtime_lists_the_tool_as_before(self) -> None:
-        one = tools.tools_for("project-coordinator", catalog("a", "a-big"))
-        also = tools.tools_for("project-coordinator", catalog("a", "a-big"), runtimes=[("a", catalog("a", "a-big"))])
-        self.assertEqual(one, also)
+    def test_one_runtime_is_named_as_the_default(self) -> None:
+        self.assertIn("Runtimes now: a (default). Call list_models", self.tool(["a"])["description"])
+        self.assertNotIn("Runtimes now", self.tool([])["description"])
 
 
 class StoredPolicyTests(CommsTestCase):

@@ -519,8 +519,7 @@ async def create_task(t: ToolCall) -> dict[str, Any]:
     extra_ids = [m for m in a.ids(t.args, "context_message_ids", limit=MAX_CITED) if m != anchor_id]
     ack = a.text(t.args, "ack", required=False, limit=LINE_MAX)
     project_ack = a.text(t.args, "project_ack", required=False, limit=SHORT_LINE_MAX)
-    chosen = Intelligence(a.text(t.args, "model", required=False, limit=WORD_MAX),
-                          a.text(t.args, "effort", required=False, limit=WORD_MAX))
+    chosen = Intelligence(a.text(t.args, "model", required=False, limit=WORD_MAX), a.effort(t.args))
     agent = a.text(t.args, "agent", required=False, limit=WORD_MAX)
     goal_id = a.text(t.args, "goal_id", required=False, limit=ID_MAX)
     named = a.text(t.args, "persona", required=False, limit=ID_MAX)
@@ -571,8 +570,8 @@ async def create_task(t: ToolCall) -> dict[str, Any]:
             requests.link(w, request["id"], chat["id"], anchor_id)
         return t.record(w, {"task_id": task.id, "thread_id": anchor_id, "session_id": thread_session,
                             "hop_id": hop_id, **({"note": note} if note else {})}, task_id=task.id)
-    # An agent always chooses the thread's model and effort (§0.105); a decision model may be unsure (D12).
-    return await chats.start_thread(chat, anchor_id, title, chosen, also, must_choose=caller.decision is None,
+    # An agent's wrong choice is refused with the choices; a decision model's falls back (D12).
+    return await chats.start_thread(chat, anchor_id, title, chosen, also, refuse_wrong=caller.decision is None,
                                     unchosen=caller.unchosen, agent=agent, persona=persona)
 
 

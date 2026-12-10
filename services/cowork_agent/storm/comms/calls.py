@@ -179,27 +179,19 @@ Handler = Callable[[ToolCall], Awaitable[dict[str, Any]]]
 
 async def tool_list(chats: Any, caller: Caller) -> list[dict[str, Any]]:
     """``tools/list`` for ``caller``: its role's tools. A role that starts
-    threads is shown the thread agent's catalog to choose their model and
-    effort from (§0.105), waiting for it only briefly: when it can't be read
-    by then, the tools say so and the choice is checked when the thread
-    starts."""
+    threads is told the runtimes they may run on and the owner's
+    preferences, read with no catalog: ``list_models`` reads one live."""
     if not set(tools.CHOOSES_SETUP) & set(tools.ROLE_TOOLS[caller.role]):
         return tools.tools_for(caller.role)
     try:
         chat = await chats.chat(caller.chat_id) if caller.chat_id else None
-        offered = await chats.thread_runtimes(chat)
+        agents = await chats.thread_agents(chat)
         preferences = (await chats.runtime_policy(chat)).preferences
     except ServiceError as exc:
         log.warning("xo_comms: the thread runtimes for session %s can't be listed (%s): %s", caller.session_id,
                     exc.code, exc.message)
-        offered, preferences = [], None
-    if len(offered) <= 1:                   # one runtime: the tools as they have always been
-        catalog = offered[0][1] if offered else None
-        if catalog is None:
-            log.warning("xo_comms: the thread catalog for session %s can't be listed now; its tools say so",
-                        caller.session_id)
-        return tools.tools_for(caller.role, catalog)
-    return tools.tools_for(caller.role, runtimes=offered, preferences=preferences)
+        agents, preferences = [], None
+    return tools.tools_for(caller.role, agents, preferences)
 
 
 async def call(chats: Any, caller: Caller, name: Any, args: Any, handlers: Mapping[str, Handler]) -> dict[str, Any]:

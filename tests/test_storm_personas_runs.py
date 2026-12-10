@@ -91,6 +91,27 @@ class RunTests(PersonaRunsTestCase):
         self.assertEqual(self.rows("SELECT agent, model, effort FROM intelligence WHERE scope = 'thread'"),
                          [(AGENT, "haiku", "low")])
 
+    async def test_create_task_persona_unlisted_effort_refused(self) -> None:
+        from unittest import mock
+        from services.cowork_agent.adapters.contract import EffortOption, ModelInfo
+        from services.cowork_agent.storm import chats as storm_chats
+        from services.cowork_agent.storm.engine.catalog import Catalog
+        self.write_agent(REVIEWER.replace("tools:", f"runtime: {AGENT}\nmodel: grok-4.5\neffort: xhigh\ntools:"))
+        catalog = Catalog.of(AGENT, [ModelInfo(id="grok-4.7", effort_options=EffortOption.plain("low", "high", "xhigh")),
+                                     ModelInfo(id="grok-4.5", effort_options=EffortOption.plain("low", "high"),
+                                               default_effort="high")])
+
+        async def read(runtime):
+            return catalog
+        root = await self.owner_message(self.chat, "Review it")
+        with mock.patch.object(storm_chats, "read_catalog", read):
+            said = await self.refused(self.pc_token, "create_task", message_id=root["id"], title="Review",
+                                      instructions="x", persona="reviewer")
+        self.assertIn("xhigh", said)
+        self.assertIn("grok-4.5", said)
+        self.assertIn("low, high", said)
+        self.assertEqual(self.rows("SELECT count(*) FROM threads"), [(0,)])
+
     async def test_a_try_runs_read_only_with_its_agent(self) -> None:
         self.write_agent()
         persona = await self.chats.persona(self.chat, "reviewer")

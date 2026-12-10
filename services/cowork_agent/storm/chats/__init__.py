@@ -188,24 +188,18 @@ async def check_pin(runtime: c.Runtime, pin: Mapping[str, Any], wanted: Mapping[
 ON_DEFAULT = "so this thread runs on the default model and effort"
 
 
-async def routed_intelligence(runtime: c.Runtime, chosen: Intelligence, *, must_choose: bool,
+async def routed_intelligence(runtime: c.Runtime, chosen: Intelligence, *, refuse_wrong: bool,
                               unchosen: str | None) -> tuple[Intelligence, str | None]:
-    """The router's choice of a new thread's model and effort, as the
-    thread will run (§0.105, ch 11 §3.3): taken whole when the agent's
-    catalog has it, as a pin is; otherwise none of it is used and the thread
-    runs on its preset's default. The second value is then the one sentence
-    saying why, with the catalog when the choice wasn't in it.
-
-    An agent ``must_choose``: a model, and an effort for a model that takes
-    one, or the call is refused with the catalog (``missing_argument``);
-    with the catalog unreadable nothing could be chosen, so the thread runs
-    on the default. ``unchosen`` is why a caller that may leave the choice
-    out (an unsure decision model) did. A catalog that lists no models is
-    one nothing can be chosen from. A picked model is kept; the CLI's
-    own-choice row means no model override (the CLI's own); a model that
-    takes no effort runs with none."""
-    nothing = chosen.model is None and chosen.effort is None
-    if nothing and not must_choose:
+    """The chosen model and effort of a new thread, as it will run (§0.105,
+    ch 11 §3.3): taken whole when the agent's catalog has it, as a pin is.
+    A model left out runs None (the CLI's own); ``unchosen`` is why a
+    caller that may leave the choice out (an unsure decision model) did. A
+    choice the catalog lacks is refused with its choices when
+    ``refuse_wrong`` (an agent's create_task); otherwise (a router, a
+    continuation, a job's try) none of it is used and the thread runs on its
+    preset's default, the second value saying why. An unreadable or empty
+    catalog runs the default with that note either way."""
+    if chosen.model is None and chosen.effort is None:
         return chosen, f"{unchosen}, {ON_DEFAULT}." if unchosen else None
     try:
         catalog = await read_catalog(runtime)
@@ -213,17 +207,19 @@ async def routed_intelligence(runtime: c.Runtime, chosen: Intelligence, *, must_
         return Intelligence(), f"{exc.message}, {ON_DEFAULT}."
     if not catalog.models:
         return Intelligence(), f"{catalog.agent} lists no models now, {ON_DEFAULT}."
-    if must_choose and chosen.model is None:
-        raise ChatRefused("missing_argument", f"Choose the thread's model: {catalog.agent} offers "
-                                              f"{catalog.describe()}.")
     problem = catalog.problem(chosen.model, chosen.effort)
+    if problem is not None and refuse_wrong:
+        if problem == "unsupported_model":
+            raise ChatRefused(problem, f"The model {chosen.model} isn't one of {catalog.agent}'s; choose one of "
+                                       f"{', '.join(m.id for m in catalog.offered())}, or leave model out for its "
+                                       "default.")
+        model = catalog.resolve(chosen.model, None)[0]
+        raise ChatRefused(problem, f"Effort {chosen.effort} isn't offered with {model or 'the default model'}; "
+                                   f"it takes {', '.join(catalog.efforts(model)) or 'no effort'}.")
     if problem is not None:
         wrong = (f"The model {chosen.model} isn't one of {catalog.agent}'s" if problem == "unsupported_model" else
                  f"Effort {chosen.effort} isn't offered with {chosen.model or 'the default model'}")
         return Intelligence(), f"{wrong}, {ON_DEFAULT}; {catalog.agent} offers {catalog.describe()}."
-    if must_choose and chosen.effort is None and catalog.efforts(chosen.model):
-        raise ChatRefused("missing_argument", f"Choose the thread's effort: {chosen.model} takes "
-                                              f"{', '.join(catalog.efforts(chosen.model))}.")
     return Intelligence(*catalog.running(chosen.model, chosen.effort)), None
 
 
@@ -542,7 +538,7 @@ class Chats:
         return out[0]
 
     async def start_thread(self, chat: Mapping[str, Any], ts: str, title: str, chosen: Intelligence,
-                           also: Callable[[Writes, str, str | None], T], *, must_choose: bool = False,
+                           also: Callable[[Writes, str, str | None], T], *, refuse_wrong: bool = False,
                            unchosen: str | None = None, agent: str | None = None, preset: str = "thread",
                            root: Callable[[Writes], None] | None = None, chosen_by: str = "router",
                            persona: personas.Persona | None = None, permissions: str | None = None) -> T:
@@ -555,7 +551,7 @@ class Chats:
         another (ch 11 §3.3); never its chat's pin (§0.103). A choice the
         catalog lacks, or one that can't be checked now, is not used: the
         thread runs on its preset's default, and ``note`` (also said on the
-        thread) is why (§0.105). ``must_choose`` and ``unchosen`` are
+        thread) is why (§0.105). ``refuse_wrong`` and ``unchosen`` are
         ``routed_intelligence``'s.
 
         A job's run (ch 10 §4.5) names its ``agent`` (else the active one),
@@ -578,7 +574,7 @@ class Chats:
             chosen = Intelligence(chosen.model or persona.model, chosen.effort or persona.effort, chosen.takes_effort)
         where = await asyncio.to_thread(place, self.folder(chat), ts)
         agent, runtime, runtime_note = await self.choose_runtime(chat, agent, THREAD_PURPOSE)
-        intelligence, note = await routed_intelligence(runtime, chosen, must_choose=must_choose, unchosen=unchosen)
+        intelligence, note = await routed_intelligence(runtime, chosen, refuse_wrong=refuse_wrong, unchosen=unchosen)
         intelligence = await self._informed(agent, intelligence)
 
         def effective(conn) -> str:
@@ -639,14 +635,12 @@ class Chats:
                                          chat_id=chat["id"], thread_ts=ts, requires=result.requires, also=create)
         return out[0]
 
-    async def thread_runtimes(self, chat: Mapping[str, Any] | None) -> list[tuple[str, Catalog | None]]:
-        """The runtimes a coordinator may start ``chat``'s next thread on, each
-        with its catalog (None when it can't be read within
-        ``CATALOG_WAIT_S``): the one a thread runs on when none is named
+    async def thread_agents(self, chat: Mapping[str, Any] | None) -> list[str]:
+        """The runtimes a coordinator may start ``chat``'s next thread on, read
+        without any catalog: the one a thread runs on when none is named
         first, then every other one the project allows that is signed in, as
         the space advisory knows them (a thread's start checks its runtime
-        live). A usage limit doesn't remove one (the choice at start says it
-        waits, or falls back). Catalogs are read in parallel."""
+        live). A usage limit doesn't remove one."""
         policy = await self.runtime_policy(chat)
         advisory = self.engine.advisory
         facts = await advisory.read_runtimes(runtime_health.CHECK_WAIT_S)
@@ -656,15 +650,7 @@ class Chats:
         except runtime_policy.NoRuntime:
             first = None
         reachable = (h.agent for h in health if h.installed and h.logged_in and policy.permits(h.agent))
-        agents = list(dict.fromkeys(a for a in [first, *reachable] if a is not None))
-
-        async def read(agent: str) -> Catalog | None:
-            try:
-                return await self.catalog(agent, THREAD_PURPOSE, bounded=True)
-            except ServiceError as exc:
-                log.warning("storm chats: %s's catalog can't be listed (%s): %s", agent, exc.code, exc.message)
-                return None
-        return list(zip(agents, await asyncio.gather(*(read(a) for a in agents))))
+        return list(dict.fromkeys(a for a in [first, *reachable] if a is not None))
 
     async def _informed(self, agent: str, intelligence: Intelligence) -> Intelligence:
         """``intelligence`` with its model's efforts from the kept catalog; as given when that can't be read."""

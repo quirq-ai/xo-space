@@ -18,7 +18,7 @@ from services.cowork_agent.storm.engine import Wake
 from services.cowork_agent.storm.engine.specs import token_digest
 from tests.fakes import claude
 from tests.storm_comms_kit import CHOICE, CommsTestCase
-from tests.storm_engine_kit import SID
+from tests.storm_engine_kit import AGENT, SID
 
 #: ch 12 §3, written out here on its own so the table in the code is checked
 #: against the design, not against itself. Every role has the job tools.
@@ -39,13 +39,13 @@ DESIGN = {
                             "set_thread_resolved", "read_memory", "update_memory", "ask", "withdraw_ask",
                             "list_review", "annotate_review", "add_todo", "update_todo", "list_todos",
                             "fetch_messages", "rename_thread", "set_thread_label", "set_goal", "read_state", *JOBS,
-                            *PERSONAS, *TIMERS, "handoff_note", "manage_runtime"},
+                            *PERSONAS, *TIMERS, "handoff_note", "manage_runtime", "list_models"},
     "thread": {"reply", "update_status", "report", "submit_result", "react", "no_reply_needed", "ask", "fetch_thread",
                "fetch_timeline", "set_thread_resolved", "read_memory", "withdraw_ask", "add_todo",
                "update_todo", "list_todos", "share_files", "fetch_messages", "rename_thread", "set_thread_label",
-               "read_state", *JOBS, *PERSONAS, *TIMERS},
+               "read_state", *JOBS, *PERSONAS, *TIMERS, "list_models"},
     "plain": {"ask", "withdraw_ask", "add_todo", "update_todo", "list_todos", "share_files", "read_state", *JOBS,
-              *PERSONAS},
+              *PERSONAS, "list_models"},
 }
 
 
@@ -1116,3 +1116,180 @@ class WorkspaceRequestTests(CommsTestCase):
         self.assertEqual(self.rows("SELECT state FROM workspace_requests"), [("done",)])
         self.assertEqual(self.rows("SELECT count(*) FROM hops WHERE wake_id LIKE 'wsreq:%'"), [(1,)],
                          "the status is kept for its next turn's read_state")
+
+
+def _models(prefix: str, n: int, *, efforts: tuple[str, ...] = ("low", "high")) -> list:
+    from services.cowork_agent.adapters.contract import EffortOption, ModelInfo
+    return [ModelInfo(id=f"{prefix}-{i}", name=f"{prefix.title()} {i}", effort_options=EffortOption.plain(*efforts),
+                      is_default=i == 0) for i in range(n)]
+
+
+class _ListingChats:
+    """Just what ``calls.tool_list`` may read: the runtimes and the policy, never a catalog."""
+
+    def __init__(self, catalogs: dict, preferences: str | None = None) -> None:
+        self.catalogs, self.preferences, self.reads = catalogs, preferences, 0
+
+    async def chat(self, chat_id: str) -> dict:
+        return {"id": chat_id, "project": "demo"}
+
+    async def thread_agents(self, chat) -> list[str]:
+        return list(self.catalogs)
+
+    async def runtime_policy(self, chat):
+        from types import SimpleNamespace
+        return SimpleNamespace(preferences=self.preferences)
+
+    async def catalog(self, agent: str, purpose: str, *, bounded: bool = False):
+        self.reads += 1
+        return self.catalogs[agent]
+
+
+class FixedListingTests(unittest.IsolatedAsyncioTestCase):
+    async def create_task(self, chats: _ListingChats) -> dict:
+        from services.cowork_agent.storm.comms import calls
+        caller = calls.Caller(session_id="s", role="project-coordinator", epoch=1, agent="a", chat_id="c",
+                              thread_ts=None, cwd="/tmp")
+        return next(t for t in await calls.tool_list(chats, caller) if t["name"] == "create_task")
+
+    async def test_create_task_description_is_fixed_size(self) -> None:
+        from services.cowork_agent.storm.engine.catalog import Catalog
+        small = _ListingChats({f"a{i}": Catalog.of(f"a{i}", _models(f"a{i}", 3)) for i in range(2)})
+        large = _ListingChats({f"b{i}": Catalog.of(f"b{i}", _models(f"b{i}", 15, efforts=("low", "medium", "high")))
+                               for i in range(5)})
+        one, other = await self.create_task(small), await self.create_task(large)
+        self.assertEqual(one["description"].replace("a0 (default), a1", "…"),
+                         other["description"].replace("b0 (default), b1, b2, b3, b4", "…"))
+        self.assertEqual(one["inputSchema"], other["inputSchema"])
+        self.assertTrue(one["description"].endswith(
+            "Runtimes now: a0 (default), a1. Call list_models(agent) for a runtime's models and efforts. model and "
+            "effort are optional: left out, the thread runs on that runtime's default; a choice the runtime lacks is "
+            "refused with its choices."), one["description"])
+        props, required = one["inputSchema"]["properties"], one["inputSchema"]["required"]
+        for name in ("agent", "model"):
+            self.assertEqual(props[name], {"type": "string", "maxLength": tools.WORD_MAX})
+        self.assertNotIn("enum", props["effort"])
+        self.assertEqual(required, ["message_id", "title", "instructions"])
+        self.assertEqual((small.reads, large.reads), (0, 0))
+
+    async def test_create_task_keeps_preferences(self) -> None:
+        from services.cowork_agent.storm.engine.catalog import Catalog
+        chats = _ListingChats({"a": Catalog.of("a", _models("a", 1)), "b": Catalog.of("b", _models("b", 1))},
+                              preferences="Refactors on b.")
+        description = (await self.create_task(chats))["description"]
+        self.assertIn("Runtimes now: a (default), b. The owner's preferences: Refactors on b. Call list_models(agent)",
+                      description)
+
+    def test_plain_role_has_list_models(self) -> None:
+        for role in ("project-coordinator", "thread", "plain"):
+            self.assertIn("list_models", tools.ROLE_TOOLS[role])
+        self.assertNotIn("list_models", tools.ROLE_TOOLS["workspace-coordinator"])
+        self.assertEqual(tools.kind("list_models"), "read")
+
+
+class LiveCatalogTests(CommsTestCase):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        await self.boot()
+        self.chat = await self.project()
+        self.pc_token = await self.token(await self.coordinator(self.chat))
+        self.root = await self.owner_message(self.chat, "Fix the login page")
+
+    def spec(self, session_id: str) -> dict:
+        return json.loads(self.rows("SELECT spec FROM sessions WHERE id = ?", (session_id,))[0][0])
+
+    async def test_tool_list_reads_no_catalog(self) -> None:
+        from unittest import mock
+        from services.cowork_agent.storm import chats as storm_chats
+        runtime = self.kit.engine.runtime(AGENT)
+        with mock.patch.object(storm_chats, "read_catalog", side_effect=AssertionError("a catalog was read")), \
+                mock.patch.object(type(runtime), "models", side_effect=AssertionError("models() was called")):
+            listed = (await self.rpc(self.pc_token, "tools/list")).json()["result"]["tools"]
+        [tool] = [t for t in listed if t["name"] == "create_task"]
+        self.assertIn(f"Runtimes now: {AGENT} (default).", tool["description"])
+
+    async def test_create_task_refuses_other_runtimes_model(self) -> None:
+        from types import SimpleNamespace
+        from unittest import mock
+        other = SimpleNamespace(name="codex", models=mock.AsyncMock(return_value=_models("gpt", 3)))
+
+        async def choose(chat, wanted, purpose):
+            return wanted, other, None
+        with mock.patch.object(self.chats, "choose_runtime", choose):
+            said = await self.refused(self.pc_token, "create_task", message_id=self.root["id"], title="T",
+                                      instructions="x", agent="codex", model="opus", effort="high")
+            self.assertIn("gpt-0, gpt-1, gpt-2", said)
+            self.assertIn("opus", said)
+            effort = await self.refused(self.pc_token, "create_task", message_id=self.root["id"], title="T",
+                                        instructions="x", agent="codex", model="gpt-1", effort="max")
+            self.assertIn("low, high", effort)
+        self.assertEqual(self.rows("SELECT count(*) FROM threads"), [(0,)])
+
+    async def test_create_task_without_model_runs_cli_default(self) -> None:
+        started = await self.call(self.pc_token, "create_task", message_id=self.root["id"], title="T",
+                                  instructions="x")
+        self.assertIsNone(self.spec(started["session_id"])["model"])
+        self.assertNotIn("note", started)
+
+    async def test_create_task_catalog_unreadable_runs_default(self) -> None:
+        from unittest import mock
+        from services.cowork_agent.storm import chats as storm_chats
+
+        async def unreadable(runtime):
+            raise ChatRefused("runtime_unavailable", f"{runtime.name}'s models can't be read now (gone)", status=503)
+        with mock.patch.object(storm_chats, "read_catalog", unreadable):
+            started = await self.call(self.pc_token, "create_task", message_id=self.root["id"], title="T",
+                                      instructions="x", **CHOICE)
+        self.assertIsNone(self.spec(started["session_id"])["model"])
+        self.assertEqual(started["note"], f"{AGENT}'s models can't be read now (gone), {storm_chats.ON_DEFAULT}.")
+
+    async def test_list_models_one_runtime(self) -> None:
+        from unittest import mock
+        from services.cowork_agent.adapters.contract import EffortOption, ModelInfo
+        from services.cowork_agent.storm.engine.catalog import Catalog
+        labelled = (EffortOption(id="low", label="Low", description="Quick"), EffortOption(id="xhigh", label="Extra high"))
+        catalog = Catalog.of(AGENT, [
+            ModelInfo(id="default", name="Default", is_default=True, cli_choice=True, effort_options=labelled),
+            ModelInfo(id="big", name="Big", description="For hard work", effort_options=labelled,
+                      default_effort="xhigh", aliases={"big-low": "low"}),
+            ModelInfo(id="quick", name="Quick", takes_effort=False)])
+        with mock.patch.object(self.chats, "catalog", mock.AsyncMock(return_value=catalog)) as read:
+            listed = await self.call(self.pc_token, "list_models", agent=AGENT)
+        self.assertEqual(read.await_args.kwargs, {"bounded": True})
+        self.assertEqual(listed, {"agent": AGENT, "default_is_last_used": False, "models": [
+            {"id": "big", "name": "Big", "description": "For hard work", "is_default": False,
+             "default_effort": "xhigh", "efforts": [{"id": "low", "label": "Low", "description": "Quick"},
+                                                    {"id": "xhigh", "label": "Extra high", "description": None}]},
+            {"id": "quick", "name": "Quick", "description": None, "is_default": False, "default_effort": None,
+             "efforts": []}]})
+        runtimes = await self.call(self.pc_token, "list_models")
+        self.assertEqual(runtimes["runtimes"][0], {"agent": AGENT, "default": True})
+
+    async def test_list_models_default_model_is_listed(self) -> None:
+        listed = await self.call(self.pc_token, "list_models", agent=AGENT)
+        self.assertNotIn("default", [m["id"] for m in listed["models"]])           # the CLI's own-choice row
+        self.assertIn("haiku", [m["id"] for m in listed["models"]])
+        self.assertEqual([e["id"] for e in listed["models"][0]["efforts"]], ["low", "medium", "high", "xhigh", "max"])
+
+    async def test_list_models_unknown_runtime(self) -> None:
+        said = await self.refused(self.pc_token, "list_models", agent="nope")
+        self.assertEqual(said, f"nope isn't available; runtimes now: {AGENT}.")
+
+    async def test_list_models_catalog_unreadable(self) -> None:
+        from unittest import mock
+        refused = ChatRefused("catalog_slow", f"{AGENT}'s models weren't read within 5 s", status=503)
+        with mock.patch.object(self.chats, "catalog", mock.AsyncMock(side_effect=refused)):
+            said = await self.refused(self.pc_token, "list_models", agent=AGENT)
+        self.assertTrue(said.startswith(f"{AGENT}'s models weren't read within 5 s"), said)
+        self.assertIn("try again", said)
+
+    async def test_list_models_says_a_last_used_default(self) -> None:
+        from types import SimpleNamespace
+        from unittest import mock
+        from services.cowork_agent.adapters.contract import FeatureSupport
+        runtime = self.kit.engine.runtime(AGENT)
+        last_used = SimpleNamespace(features={"models": FeatureSupport(support="native",
+                                                                       behaviour="default_is_last_used")})
+        with mock.patch.object(type(runtime), "features", return_value=last_used):
+            listed = await self.call(self.pc_token, "list_models", agent=AGENT)
+        self.assertTrue(listed["default_is_last_used"])

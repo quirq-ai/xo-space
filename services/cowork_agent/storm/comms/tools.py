@@ -36,7 +36,6 @@ from typing import Any, Mapping
 
 from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, EFFORT_ID_PATTERN, McpServer
 from services.cowork_agent.storm.engine.model import SESSION_TOKEN_ENV
-from services.cowork_agent.storm.engine.catalog import Catalog
 from services.cowork_agent.storm.records.timers import EVENTS
 from utils.commands import scheduler
 
@@ -144,12 +143,12 @@ TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
                     "otherwise. The server copies the anchor and context_message_ids verbatim into the thread. instructions is your brief, kept as the task's instructions: add only what the "
                     "thread needs beyond the owner's words. goal_id links it to a goal you set with set_goal. ack "
                     "is the thread's first line; project_ack is one short, varied line in this chat. Choose the "
-                    "thread's model and effort for this work from the thread agent's catalog: high effort for "
-                    "hard work, lower for a small edit. A choice the catalog lacks isn't used: the thread then "
-                    "runs on its default, and the result's note says why.",
+                    "thread's runtime (agent), model and effort for this work: high effort for hard work, lower "
+                    "for a small edit.",
                     _schema({"message_id": _t(), "title": _t(TITLE_MAX), "instructions": _t(),
                              "context_message_ids": _IDS, "ack": _t(LINE_MAX), "project_ack": _t(SHORT_LINE_MAX),
-                             "model": _t(WORD_MAX), "effort": _t(WORD_MAX), "agent": _t(WORD_MAX),
+                             "model": _t(WORD_MAX), "effort": {**_t(EFFORT_ID_MAX), "pattern": EFFORT_ID_PATTERN},
+                             "agent": _t(WORD_MAX),
                              "goal_id": _t(ID_MAX),
                              "persona": {**_t(ID_MAX), "description": "An agent from list_personas for the thread "
                                          "to work as: its instructions, tools and defaults."}},
@@ -348,6 +347,11 @@ TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
                        "owner's.",
                        _schema({"runtime": _t(WORD_MAX), "action": {"enum": ["install", "update", "uninstall"]},
                                 "force": {"type": "boolean"}}, ("runtime", "action"))),
+    "list_models": ("read", "A runtime's models and efforts, read live. With no agent: the runtimes a new thread "
+                    "may run on now, and the default one. With agent: its models, each with its efforts (id, "
+                    "label, description), its default effort and whether it is the runtime's default; "
+                    "default_is_last_used says the runtime's default is the model it ran last.",
+                    _schema({"agent": _t(WORD_MAX)})),
     "share_files": ("act", "Show the owner files from your working folder. Pictures (PNG, JPEG, WebP, GIF) appear "
                     "in the conversation as pictures, several as an album; other files as cards. Share the finished "
                     "result rather than every draft, say in the caption what the pictures show, and give each file "
@@ -373,13 +377,13 @@ ROLE_TOOLS: Mapping[str, tuple[str, ...]] = {
     "project-coordinator": (*_COORDINATOR, "set_goal", "create_task", "message_thread", "stop_thread",
                             "continue_thread", "change_thread_setup", "list_thread_sessions", "fetch_thread",
                             "set_thread_resolved", "rename_thread", "set_thread_label", "add_todo", "update_todo",
-                            "list_todos", "manage_runtime"),
+                            "list_todos", "manage_runtime", "list_models"),
     "thread": ("reply", "update_status", "report", "submit_result", "react", "no_reply_needed", "ask", "fetch_thread",
                "fetch_timeline", "fetch_messages", "set_thread_resolved", "rename_thread", "set_thread_label",
                "read_memory", "withdraw_ask", "add_todo", "update_todo", "list_todos", "share_files", "read_state",
-               *_JOBS, *_PERSONAS, *_TIMERS),
+               *_JOBS, *_PERSONAS, *_TIMERS, "list_models"),
     "plain": ("ask", "withdraw_ask", "add_todo", "update_todo", "list_todos", "share_files", "read_state", *_JOBS,
-              *_PERSONAS),
+              *_PERSONAS, "list_models"),
 }
 #: Whom each role's ``ask`` reaches: the founder, and the one above it.
 ASK_TO: Mapping[str, tuple[str, ...]] = {
@@ -412,75 +416,33 @@ def terminal_tools(role: str) -> tuple[str, ...]:
     return tuple(name for name in ROLE_TOOLS[role] if kind(name) == "terminal")
 
 
-#: The tools that choose a new thread's model and effort (§0.105).
+#: The tools that choose a new thread's runtime, model and effort (§0.105).
 CHOOSES_SETUP = ("create_task",)
-UNREAD_CATALOG = (" The catalog can't be read now, so it isn't listed here: leave model and effort out, and the "
-                  "thread runs on its default.")
+#: How such a tool ends: fixed text but for the runtimes' names and the owner's preferences.
+SETUP_CHOICE = ("Call list_models(agent) for a runtime's models and efforts. model and effort are optional: left "
+                "out, the thread runs on that runtime's default; a choice the runtime lacks is refused with its "
+                "choices.")
 
 
-def tools_for(role: str, catalog: Catalog | None = None, *,
-              runtimes: list[tuple[str, Catalog | None]] | None = None,
-              preferences: str | None = None) -> list[dict[str, Any]]:
-    """``tools/list`` for a role. A tool that chooses a new thread's model
-    and effort states the thread agent's ``catalog``: its schema holds
-    exactly the models and efforts its handler takes, and requires a model
-    (and an effort, unless some model takes none). With no catalog (None:
-    it can't be read now; or it lists no models) nothing can be chosen, so
-    the tool says so and requires neither. With several ``runtimes`` the
-    thread may run on (the first is the default), the tool offers each with
-    its catalog and the owner's ``preferences``, and takes ``agent``."""
-    if runtimes and len(runtimes) > 1:
-        return [_listed_runtimes(name, runtimes, preferences) if name in CHOOSES_SETUP else _listed(name, None, role)
-                for name in ROLE_TOOLS[role]]
-    return [_listed(name, catalog, role) for name in ROLE_TOOLS[role]]
+def tools_for(role: str, agents: list[str] | None = None, preferences: str | None = None) -> list[dict[str, Any]]:
+    """``tools/list`` for a role. A tool that chooses a new thread's setup
+    names the runtimes it may run on now (``agents``, the default first)
+    and the owner's ``preferences``; the models and efforts are read live
+    with ``list_models``, so its size never grows with the catalogs."""
+    return [_listed(name, role, agents, preferences) for name in ROLE_TOOLS[role]]
 
 
-def _listed_runtimes(name: str, runtimes: list[tuple[str, Catalog | None]], preferences: str | None
-                     ) -> dict[str, Any]:
-    """A thread-starting tool over several runtimes: ``agent`` names one (the
-    first when left out), and model and effort come from that one's catalog."""
-    _kind, description, schema = TOOLS[name]
-    listed = [(agent, cat) for agent, cat in runtimes]
-    parts = []
-    for i, (agent, cat) in enumerate(listed):
-        what = cat.describe() if cat is not None and cat.models else "its catalog can't be read now (leave model " \
-                                                                       "and effort out for it)"
-        parts.append(f"{agent}{' (the default)' if i == 0 else ''}: {what}")
-    description += (" Choose the thread's runtime (agent) for this work, then a model and effort from that "
-                    "runtime's catalog. The runtimes it may run on now: " + "; ".join(parts) + "."
-                    + (f" The owner's preferences: {preferences}" if preferences else ""))
-    readable = [cat for _a, cat in listed if cat is not None and cat.models]
-    props = dict(schema["properties"])
-    props["agent"] = {"type": "string", "enum": [a for a, _c in listed]}
-    required = list(schema["required"])
-    if readable:
-        props["model"] = {**props["model"], "enum": list(dict.fromkeys(m.id for c in readable for m in c.models))}
-        efforts = list(dict.fromkeys(e for c in readable for e in c.all_efforts()))
-        if efforts:
-            props["effort"] = {**props["effort"], "enum": efforts}
-        if len(readable) == len(listed):
-            required.append("model")
-    return {"name": name, "description": description, "inputSchema": {**schema, "properties": props,
-                                                                      "required": required}}
-
-
-def _listed(name: str, catalog: Catalog | None, role: str) -> dict[str, Any]:
+def _listed(name: str, role: str, agents: list[str] | None, preferences: str | None) -> dict[str, Any]:
     _kind, description, schema = TOOLS[name]
     if name == "ask":                       # only whom this role reaches
         schema = {**schema, "properties": {**schema["properties"], "to": {"enum": list(ASK_TO[role])}}}
     if name in CHOOSES_SETUP:
-        if catalog is None or not catalog.models:
-            description += UNREAD_CATALOG
-        else:
-            every_takes_effort = all(catalog.efforts(m.id) for m in catalog.models)
-            description += (f" The catalog: {catalog.describe()}. model is required; effort too"
-                            + ("." if every_takes_effort else ", unless the model takes none."))
-            props = dict(schema["properties"])
-            props["model"] = {**props["model"], "enum": [m.id for m in catalog.models]}
-            if catalog.all_efforts():
-                props["effort"] = {**props["effort"], "enum": list(catalog.all_efforts())}
-            required = [*schema["required"], "model", *(("effort",) if every_takes_effort else ())]
-            schema = {**schema, "properties": props, "required": required}
+        if agents:
+            description += f" Runtimes now: {', '.join([f'{agents[0]} (default)', *agents[1:]])}."
+        if preferences and preferences.strip():
+            said = preferences.strip()
+            description += f" The owner's preferences: {said}{'' if said.endswith(('.', '!', '?')) else '.'}"
+        description += f" {SETUP_CHOICE}"
     return {"name": name, "description": description, "inputSchema": schema}
 
 

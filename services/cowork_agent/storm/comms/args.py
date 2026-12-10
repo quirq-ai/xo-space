@@ -3,8 +3,10 @@ sentence the agent can act on (ch 12 §7)."""
 
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 
+from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, EFFORT_ID_PATTERN
 from services.cowork_agent.storm.comms.calls import CommsError
 from services.cowork_agent.storm.comms.tools import TEXT_MAX
 
@@ -19,6 +21,15 @@ def text(args: Mapping[str, Any], key: str, *, required: bool = True, limit: int
         raise CommsError("invalid_argument", f"{key} must be text.")
     if len(value) > limit:
         raise CommsError("too_long", f"{key} may hold at most {limit} characters.")
+    return value
+
+
+def effort(args: Mapping[str, Any], key: str = "effort") -> str | None:
+    """An optional effort id, in the shape the schema states; the runtime's catalog decides if it is one."""
+    value = text(args, key, required=False, limit=EFFORT_ID_MAX)
+    if value is not None and not re.fullmatch(EFFORT_ID_PATTERN, value):
+        raise CommsError("invalid_argument", f"{key} is the CLI's effort id: lowercase letters, digits, '_' and "
+                                             "'-'; the runtime's catalog lists them.")
     return value
 
 

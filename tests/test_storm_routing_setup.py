@@ -2,13 +2,14 @@
 ch 10 §3.3, ch 12 §4; owner §0.103, §0.105; B4 PR 21).
 
 The project coordinator chooses them for each ``create_task`` from
-the thread agent's catalog, which its ``tools/list`` states; a decision model
-answers two setup questions over that catalog with every ``start_thread``.
-A choice the catalog lacks, one that can't be checked, or none at all from
-an unsure decision model is never used: the thread runs on its preset's
-default, and one sentence says why, on the thread and to whoever chose. A
-thread never takes its chat's pin; the person's later pin wins. Proven on
-the fake claude, from the spawned thread's argv.
+the thread agent's catalog, which ``list_models`` reads live; a choice the
+catalog lacks is refused with its choices. A decision model answers two
+setup questions over that catalog with every ``start_thread``; its choice
+the catalog lacks, one that can't be checked, or none at all from an unsure
+decision model is never used: the thread runs on its preset's default, and
+one sentence says why, on the thread and to whoever chose. A thread never
+takes its chat's pin; the person's later pin wins. Proven on the fake
+claude, from the spawned thread's argv.
 """
 
 from __future__ import annotations
@@ -152,27 +153,28 @@ class CoordinatorChoosesTests(SetupTestCase):
         self.assertEqual(self.pin(ids["demo"], ts), [(NO_EFFORT, None, "router")])
         self.assertEqual(self.notes(ids["demo"], ts), [])
 
-    async def test_an_effort_for_a_model_that_takes_none_runs_the_thread_on_the_default(self) -> None:
-        await self.runs_on_the_default_saying(f"Effort low isn't offered with {NO_EFFORT}", model=NO_EFFORT,
-                                              effort="low")
+    async def test_an_effort_for_a_model_that_takes_none_is_refused_saying_so(self) -> None:
+        self.assertEqual(await self.refused_choice(model=NO_EFFORT, effort="low"),
+                         f"Effort low isn't offered with {NO_EFFORT}; it takes no effort.")
 
-    async def runs_on_the_default_saying(self, wrong: str, **choice: str) -> None:
-        await self.boot_roles({PC: _pc_starting(**choice), TH: THREAD})
-        ids = await self.chat_ids()
-        session, ts = await self.thread_done(ids["demo"], "Fix the login page")
-        self.assertEqual(self.runs_on(session), DEFAULT)
-        [note] = self.notes(ids["demo"], ts)
-        self.assertTrue(note.startswith(f"{wrong}, {ON_DEFAULT}; {AGENT} offers the models haiku"), note)
-        for named in (*MODEL_IDS[1:], "low, medium, high, xhigh, max"):      # the catalog, not its own-choice row
-            self.assertIn(named, note)
-        self.assertEqual(self.coordinator_result()["note"], note)             # the caller hears the same sentence
-        self.assertEqual(self.pin(ids["demo"], ts), [])
+    async def refused_choice(self, **choice: str) -> str:
+        """The coordinator's create_task with ``choice``, refused: no thread starts."""
+        await self.boot()
+        chat = await self.project()
+        token = await self.token(await self.coordinator(chat))
+        root = await self.owner_message(chat, "Fix the login page")
+        said = await self.refused(token, "create_task", message_id=root["id"], title="T", instructions="x", **choice)
+        self.assertEqual(self.rows("SELECT count(*) FROM threads"), [(0,)])
+        return said
 
-    async def test_an_invalid_model_runs_the_thread_on_the_default_and_says_why(self) -> None:
-        await self.runs_on_the_default_saying(f"The model gpt-9 isn't one of {AGENT}'s", model="gpt-9", effort="low")
+    async def test_an_invalid_model_is_refused_with_the_offered_models(self) -> None:
+        said = await self.refused_choice(model="gpt-9", effort="low")
+        self.assertEqual(said, f"The model gpt-9 isn't one of {AGENT}'s; choose one of haiku, or leave model out "
+                               "for its default.")                         # one per family, not its own-choice row
 
-    async def test_an_invalid_effort_runs_the_thread_on_the_default_and_says_why(self) -> None:
-        await self.runs_on_the_default_saying("Effort ultra isn't offered with haiku", model="haiku", effort="ultra")
+    async def test_an_invalid_effort_is_refused_with_the_models_efforts(self) -> None:
+        self.assertEqual(await self.refused_choice(model="haiku", effort="ultra"),
+                         "Effort ultra isn't offered with haiku; it takes low, medium, high, xhigh, max.")
 
     async def test_an_unreadable_catalog_runs_the_thread_on_the_default_and_says_why(self) -> None:
         await self.boot_roles({PC: _pc_starting(**CHOICE), TH: THREAD}, probe=UNREADABLE)
@@ -186,129 +188,111 @@ class CoordinatorChoosesTests(SetupTestCase):
 
 
 class CatalogToolTests(SetupTestCase):
-    async def listed(self, *, warm: bool = True) -> dict:
-        """The coordinator's create_task listing; ``warm`` reads the
-        catalog unbounded first, so a loaded machine's cold probe can't
-        outlast the listing's wait in a test that needs the catalog."""
+    async def models(self, *, warm: bool = True) -> dict:
+        """The coordinator's list_models for the thread agent; ``warm`` reads
+        the catalog unbounded first, so a loaded machine's cold probe can't
+        outlast the call's wait in a test that needs the catalog."""
         if warm:
             await self.chats.thread_catalog()
         token = await self.token(await self.coordinator(await self.project()))
-        tools_ = (await self.rpc(token, "tools/list")).json()["result"]["tools"]
-        return next(t for t in tools_ if t["name"] == "create_task")
+        return await self.call(token, "list_models", agent=AGENT)
 
-    async def test_the_coordinator_is_shown_exactly_the_catalog_its_handler_takes(self) -> None:
+    async def test_list_models_lists_what_create_task_takes(self) -> None:
         models = [{"value": "big", "displayName": "Big", "supportedEffortLevels": ["low", "high", "max"]},
                   {"value": "small", "displayName": "Small", "supportedEffortLevels": ["low"]}]
         await self.boot()
         self.kit.scenario(claude.initialize(models=models))
-        tool = await self.listed()
-        schema = tool["inputSchema"]
-        self.assertLessEqual({"model", "effort"}, set(schema["required"]))
-        self.assertEqual((schema["properties"]["model"]["enum"], schema["properties"]["effort"]["enum"]),
-                         (["big", "small"], ["low", "high", "max"]))
-        self.assertEqual(schema["properties"]["model"]["maxLength"], tools.WORD_MAX)
-        self.assertIn("The catalog: the models big (Big), small (Small), at effort low, high, max (small only low).",
-                      tool["description"])
-        # What the schema lists, the handler takes; a pair it rules out falls back.
+        listed = await self.models()
+        self.assertEqual([(m["id"], [e["id"] for e in m["efforts"]]) for m in listed["models"]],
+                         [("big", ["low", "high", "max"]), ("small", ["low"])])
+        # What list_models lists, create_task takes; a pair it rules out is refused with the model's efforts.
         chat = await self.chats.project("demo")
         token = await self.token(await self.coordinator(chat))
-        for n, (model, effort, runs_on) in enumerate((("big", "max", ("big", "max")),
-                                                      ("small", "high", (None, "high")))):
-            root = await self.owner_message(chat, f"Task {n}")
-            started = await self.call(token, "create_task", message_id=root["id"], title="T",
-                                      instructions="x", model=model, effort=effort)
-            spec = json.loads(self.rows("SELECT spec FROM sessions WHERE id = ?", (started["session_id"],))[0][0])
-            with self.subTest(model=model, effort=effort):
-                self.assertEqual((spec["model"], spec["effort"]), runs_on)
-                self.assertEqual("note" in started, runs_on == (None, "high"))
-        self.assertIn("Effort high isn't offered with small", started["note"])
+        root = await self.owner_message(chat, "Task")
+        started = await self.call(token, "create_task", message_id=root["id"], title="T", instructions="x",
+                                  model="big", effort="max")
+        spec = json.loads(self.rows("SELECT spec FROM sessions WHERE id = ?", (started["session_id"],))[0][0])
+        self.assertEqual((spec["model"], spec["effort"]), ("big", "max"))
+        self.assertNotIn("note", started)
+        other = await self.owner_message(chat, "Another")
+        self.assertEqual(await self.refused(token, "create_task", message_id=other["id"], title="T",
+                                            instructions="x", model="small", effort="high"),
+                         "Effort high isn't offered with small; it takes low.")
 
-    async def test_the_coordinator_lists_the_whole_catalog_a_decision_model_its_families(self) -> None:
+    async def test_list_models_offers_what_a_decision_model_is_asked(self) -> None:
         await self.boot()
         self.kit.scenario(claude.initialize(models=claude.LIVE_MODELS))
-        tool = await self.listed()
-        every = [row["value"] for row in claude.LIVE_MODELS]
-        self.assertEqual(tool["inputSchema"]["properties"]["model"]["enum"], every)       # all 13 (§0.116)
+        listed = await self.models()
         [model] = [q for q in router.setup_questions(await self.chats.thread_catalog()) if q.id == router.MODEL_ID]
+        self.assertEqual([m["id"] for m in listed["models"]], list(model.options))
         self.assertEqual(model.options, LIVE_FAMILIES)
 
     def probes(self) -> int:
         return sum(claude.PROBE_FLAG in r["argv"] for r in self.kit.fake.invocations())
 
-    async def test_a_slow_catalog_is_listed_as_unread_within_the_wait_and_its_read_runs_on(self) -> None:
-        """A cold models probe can outlast the CLI's wait for its MCP
-        servers: the listing gives up first, and the probe isn't cancelled."""
+    async def test_a_slow_catalog_is_refused_within_the_wait_and_its_read_runs_on(self) -> None:
+        """A cold models probe can outlast the wait: list_models gives up
+        first, saying to try again, and the probe isn't cancelled."""
         await self.boot()
         self.kit.scenario(SLOW_PROBE)
-        with mock.patch.object(storm_chats, "CATALOG_WAIT_S", SHORT_WAIT_S), \
-                self.assertLogs("services.cowork_agent.storm.comms", "WARNING"):
+        with mock.patch.object(storm_chats, "CATALOG_WAIT_S", SHORT_WAIT_S):
             began = asyncio.get_running_loop().time()
-            tool = await self.listed(warm=False)
+            token = await self.token(await self.coordinator(await self.project()))
+            said = await self.refused(token, "list_models", agent=AGENT)
             self.assertLess(asyncio.get_running_loop().time() - began, 1.5)
-        self.assertTrue(tool["description"].endswith(tools.UNREAD_CATALOG))
+        self.assertIn("try again shortly", said)
+        listed = (await self.rpc(token, "tools/list")).json()["result"]["tools"]
+        self.assertIn(f"Runtimes now: {AGENT} (default).", next(t for t in listed if t["name"] == "create_task")
+                      ["description"])                                   # the listing never waits for a catalog
         with mock.patch.object(storm_chats, "CATALOG_WAIT_S", 10.0):
-            again = await self.listed(warm=False)               # joins the read still running
-        self.assertEqual(again["inputSchema"]["properties"]["model"]["enum"], MODEL_IDS)
-        self.assertEqual(self.probes(), 1)                      # the first listing's read ran on and answered it
+            again = await self.call(token, "list_models", agent=AGENT)  # joins the read still running
+        self.assertIn("haiku", [m["id"] for m in again["models"]])
+        self.assertEqual(self.probes(), 1)                              # the first call's read ran on and answered it
 
     async def test_an_empty_catalog_is_one_nothing_can_be_chosen_from(self) -> None:
         await self.boot()
         self.kit.scenario(claude.initialize(models=[]))
-        tool = await self.listed()
-        self.assertTrue(tool["description"].endswith(tools.UNREAD_CATALOG))
-        self.assertEqual(tool["inputSchema"], tools.TOOLS["create_task"][2])      # no enum: []
-        started = await self.start_without_choice()
-        self.assertEqual(started["note"], f"{AGENT} lists no models now, {ON_DEFAULT}.")
+        self.assertEqual((await self.models())["models"], [])
+        self.assertNotIn("note", await self.start(None))
+        chosen = await self.start(UNREAD, **CHOICE)
+        self.assertEqual(chosen["note"], f"{AGENT} lists no models now, {ON_DEFAULT}.")
 
-    async def start_without_choice(self) -> dict:
+    async def start(self, runs_on: tuple | None, **choice: str) -> dict:
+        """A create_task with ``choice``, and the model and effort the thread runs on (None: not checked)."""
         chat = await self.chats.project("demo")
         token = await self.token(await self.coordinator(chat))
         root = await self.owner_message(chat, "Fix the login page")
-        started = await self.call(token, "create_task", message_id=root["id"], title="T", instructions="x")
+        started = await self.call(token, "create_task", message_id=root["id"], title="T", instructions="x", **choice)
         spec = json.loads(self.rows("SELECT spec FROM sessions WHERE id = ?", (started["session_id"],))[0][0])
-        self.assertEqual((spec["model"], spec["effort"]), UNREAD)
+        self.assertIsNone(spec["model"])
+        if runs_on is not None:
+            self.assertEqual((spec["model"], spec["effort"]), runs_on)
         return started
 
-    async def test_with_the_catalog_unreadable_an_agent_may_leave_the_choice_out(self) -> None:
+    async def test_with_the_catalog_unreadable_a_choice_runs_the_default_and_says_why(self) -> None:
         await self.boot()
         self.kit.scenario(UNREADABLE)
-        with self.assertLogs("services.cowork_agent.storm.comms", "WARNING"):
-            tool = await self.listed(warm=False)
-        self.assertEqual(tool["inputSchema"]["required"], ["message_id", "title", "instructions"])
-        started = await self.start_without_choice()
+        token = await self.token(await self.coordinator(await self.project()))
+        self.assertTrue((await self.refused(token, "list_models", agent=AGENT)).endswith("try again shortly."))
+        self.assertNotIn("note", await self.start(UNREAD))
+        started = await self.start(UNREAD, **CHOICE)
         self.assertTrue(started["note"].startswith(f"{AGENT}'s models can't be read now ("), started["note"])
 
-    async def test_an_unreadable_catalog_is_said_and_the_schema_keeps_its_limits(self) -> None:
+    async def test_a_model_that_takes_no_effort_refuses_a_pinned_effort(self) -> None:
         await self.boot()
-        self.kit.scenario(UNREADABLE)
-        with self.assertLogs("services.cowork_agent.storm.comms", "WARNING"):
-            tool = await self.listed(warm=False)
-        self.assertTrue(tool["description"].endswith(tools.UNREAD_CATALOG))
-        self.assertEqual(tool["inputSchema"], tools.TOOLS["create_task"][2])
-
-    async def test_a_model_that_takes_no_effort_is_listed_so_and_refuses_a_pinned_effort(self) -> None:
-        await self.boot()
-        tool = await self.listed()
-        self.assertIn(f"({NO_EFFORT} takes no effort). model is required; effort too, unless the model takes none.",
-                      tool["description"])
-        self.assertEqual(tool["inputSchema"]["required"], ["message_id", "title", "instructions", "model"])
         chat = await self.chats.project("demo")
         pinned = await self.http.patch(f"/api/chat/chats/{chat['id']}", json={"model": NO_EFFORT, "effort": "max"})
         self.assertEqual((pinned.status_code, pinned.json()["detail"]["code"]), (400, "unsupported_effort"))
 
-    async def test_an_agent_must_choose_and_only_its_tool_lists_the_catalog(self) -> None:
+    async def test_an_agent_may_leave_the_choice_out_and_only_its_tool_names_the_runtimes(self) -> None:
         await self.boot()
         chat = await self.project()
         token = await self.token(await self.coordinator(chat))
         root = await self.owner_message(chat, "Fix the login page")
-        no_model = await self.refused(token, "create_task", message_id=root["id"], title="T",
-                                      instructions="x", effort="low")
-        self.assertTrue(no_model.startswith(f"Choose the thread's model: {AGENT} offers the models haiku"),
-                        no_model)
-        self.assertEqual(await self.refused(token, "create_task", message_id=root["id"], title="T",
-                                            instructions="x", model="haiku"),
-                         "Choose the thread's effort: haiku takes low, medium, high, xhigh, max.")
-        self.assertEqual(self.rows("SELECT count(*) FROM threads"), [(0,)])
+        started = await self.call(token, "create_task", message_id=root["id"], title="T", instructions="x",
+                                  effort="low")
+        spec = json.loads(self.rows("SELECT spec FROM sessions WHERE id = ?", (started["session_id"],))[0][0])
+        self.assertEqual((spec["model"], spec["effort"]), (None, "low"))     # the default model, at the effort
         workspace = await self.token(await self.coordinator(await self.chats.workspace()))
         self.assertEqual((await self.rpc(workspace, "tools/list")).json()["result"]["tools"],
                          tools.tools_for("workspace-coordinator"))
