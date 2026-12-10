@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import os
 import time
 from dataclasses import dataclass, replace
 from typing import Any
@@ -25,6 +26,7 @@ EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 DELETE_TIMEOUT_S = 5
 INJECTED_SETTLE_S = 0.2     # the gate and ACP's stdout are not ordered: chunks still in flight land in the turn
 LIVE = ("idle", "running", "waiting_host")
+CLIENT_CAPABILITIES = {"elicitation": {"form": {}}, "_meta": {"opencode/child-session-updates": True}}
 CHILD_UPDATE = "opencode/session/child_update"
 RUN_ENDS = {"completed": "completed", "failed": "failed", "error": "failed", "cancelled": "stopped", "interrupted": "stopped"}
 EXECUTION_ENDS = ("session.execution.succeeded", "session.execution.failed", "session.execution.interrupted")
@@ -48,9 +50,20 @@ class _Wire:
     def __getattr__(self, name):
         return getattr(self._inner, name)
 
+    def _with_opencode_params(self, method, params):
+        if method == "initialize":
+            return {**params, "clientCapabilities": CLIENT_CAPABILITIES}
+        if method in ("session/new", "session/load"):
+            added = [os.path.abspath(d) for d in self._session.spec.add_dirs]
+            return {**params, "mcpServers": [], "additionalDirectories": added}
+        return params
+
     async def call(self, method, params, *, timeout=15):
         if params.get("prompt") is not INJECTED:
-            return await self._inner.call(method, params, timeout=timeout)
+            result = await self._inner.call(method, self._with_opencode_params(method, params), timeout=timeout)
+            if method in ("session/new", "session/load") and isinstance(result.get("configOptions"), list):
+                self._session._options = result["configOptions"]
+            return result
         ended = self._session._injected
         exited = asyncio.ensure_future(self._inner.process.wait())
         try:
@@ -114,6 +127,7 @@ async def steer(session, text) -> bool:
 class OpencodeSession(AcpSession):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._native_prompt = True      # the role text is in the session config
         self._options: list[dict[str, Any]] = []
         self._rpc = _Wire(self._rpc, self)
         self._runs: dict[str, _Run] = {}

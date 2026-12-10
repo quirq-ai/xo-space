@@ -1,0 +1,128 @@
+"""OpenCode over ACP (`opencode acp`), with XO's plugin and gate in front of its tool calls."""
+
+import asyncio
+import shutil
+import tempfile
+from pathlib import Path
+
+from services.cowork_agent.acp.runtime import AcpRuntime
+from services.cowork_agent.adapters import contract as c
+from services.cowork_agent.adapters.env_whitelist import base_env
+from services.cowork_agent.adapters.kept_check import KeptProbe, stamp
+from services.cowork_agent.registry.agent_registry import get_agent
+from services.cowork_agent.adapters.opencode import history, lifecycle
+from services.cowork_agent.adapters.opencode.lifecycle import BINARIES, PATH_ENV
+from services.cowork_agent.adapters.opencode.lifecycle.logins import active_logins
+from services.cowork_agent.adapters.opencode.runtime import probe, support, tools
+from services.cowork_agent.adapters.opencode.runtime.config import role_text, session_config, write_config
+from services.cowork_agent.adapters.opencode.runtime.env import session_env
+from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
+from services.cowork_agent.adapters.opencode.runtime.session import OpencodeSession, elicit, steer
+
+PLUGIN = Path(__file__).with_name("plugin")
+MODELS_FAILURE_TTL_S = 30
+
+
+class OpencodeRuntime(AcpRuntime):
+    name = "opencode"
+    identity = "opencode-login"
+    lifecycle = lifecycle
+    login_command = "opencode auth login"
+    path_env = PATH_ENV
+    binaries = BINARIES
+    auth_env = support.AUTH_ENV
+    efforts = ("low", "medium", "high", "xhigh", "max")
+    tool_kinds = tools.TOOL_KINDS
+    steer = staticmethod(steer)
+
+    def __init__(self):
+        super().__init__()
+        self._models = KeptProbe[list[c.ModelInfo]]("OpenCode's model list", retry_after_s=MODELS_FAILURE_TTL_S)
+
+    @property
+    def config_globs(self):
+        return get_agent(self.name).project_config_paths
+
+    def requests(self):
+        return {"elicitation/create": elicit}
+
+    def features(self):
+        return support.features(super().features())
+
+    def check(self, spec):
+        return support.check(super().check, spec)
+
+    async def _current(self):
+        await self.describe()
+        support.require_version(self.version)
+
+    async def models(self):
+        binary = self.binary()
+        await self._current()
+        key = (await asyncio.to_thread(stamp, [binary]), tuple(await asyncio.to_thread(active_logins)))
+
+        async def read():
+            with tempfile.TemporaryDirectory(prefix="xo-opencode-probe-") as folder:
+                return await probe.models(binary, cwd=folder)
+        return list(await self._models.get(key, read))
+
+    def _write_session_files(self, spec, gate):
+        plugin = Path(shutil.copytree(PLUGIN, gate.folder / "plugin")) / "index.js"
+        prompt = gate.folder / "role.md" if role_text(spec) else None
+        if prompt:
+            prompt.write_text(role_text(spec), encoding="utf-8")
+        isolated = spec.isolation != "user"
+        config = write_config(gate.folder, session_config(spec, plugin=plugin, prompt_file=prompt), isolated=isolated)
+        return session_env(spec, config_path=config, isolated=isolated, socket=gate.socket)
+
+    async def open(self, spec, host, *, session_id):
+        report = self.check(spec)
+        binary = self.binary()
+        await self._current()
+        env = await asyncio.to_thread(base_env, names=self.extra_env + self.auth_env)
+        env.update(spec.env)
+        gate = OpencodeGate()
+        session = None
+
+        async def review(message):
+            return await session.tool_hook(message)     # a plugin connects only once OpenCode runs, after `session` is set
+        try:
+            await gate.listen(review)
+            env.update(await asyncio.to_thread(self._write_session_files, spec, gate))
+            process = await host.launcher.spawn([binary, "acp"], cwd=spec.cwd, env=env, label=self.name)
+        except BaseException:
+            await gate.close()
+            raise
+        session = OpencodeSession(session_id, spec, host, report, process, guard=gate, dialect=self)
+        try:
+            await session.start(self.version, {}, identity=self.identity)
+            if not await gate.activated():
+                raise c.RuntimeFailure("spec_refused", f"opencode {self.version} didn't load XO's plugin, so its tool "
+                                       "calls can't be checked; the session was not opened")
+            if spec.model or spec.effort:
+                await session.update(model=spec.model, effort=spec.effort)
+        except BaseException:
+            await session.close()
+            raise
+        return session
+
+    async def list_sessions(self, *, cwd=None, limit=50):
+        return await asyncio.to_thread(history.sessions, cwd=cwd, limit=limit)
+
+    async def read_session(self, native_id, *, after=None, limit=50):
+        return await asyncio.to_thread(history.page, native_id, after=after, limit=limit)
+
+    async def list_runs(self, native_id):
+        return await asyncio.to_thread(history.runs, native_id)
+
+    async def read_run(self, native_id, run_id, *, after=None, limit=50):
+        if run_id not in {run.run_id for run in await self.list_runs(native_id)}:
+            raise c.RuntimeFailure("session_not_found", "Run transcript unavailable")
+        return await self.read_session(run_id, after=after, limit=limit)
+
+
+_runtime = OpencodeRuntime()
+
+
+def runtime():
+    return _runtime

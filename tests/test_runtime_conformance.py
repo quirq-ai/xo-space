@@ -59,6 +59,7 @@ from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.loader import try_load_capability
 from services.cowork_agent.storm.engine import runtime_providers
 from tests.fakes import agy, claude, install, scenario
+from tests.fakes.opencode import cases as oc
 from tests.fakes import acp_native
 from tests.fakes.agy import acp
 from tests.fakes import codex as cx
@@ -247,6 +248,19 @@ def _agy_transcript(home: Path) -> tuple[str, str]:
     return write_transcripts(home)
 
 
+def _opencode_transcript(home: Path) -> tuple[str, str]:
+    import sqlite3
+    from tests.fakes.opencode import db
+    root, child = db.write_session(home / ".local" / "share", with_child=True)
+    conn = sqlite3.connect(db.path_in(home / ".local" / "share"))
+    done = {"time": {"created": db.T0, "completed": db.T0 + 1}, "agent": "general", "content": []}
+    db.add_message(conn, child, "msg_c2", "assistant", 2, done, [
+        db.tool_part("call_c", "shell", "completed", {"command": "ls"}, "a.txt\n"), {"type": "text", "text": "child done"}])
+    conn.commit()
+    conn.close()
+    return root, child
+
+
 #: Filled in by each runtime's PR (claude_code in B2, codex in C1, antigravity in C2).
 BINDINGS: dict[str, Binding] = {
     "grok_build": Binding(fake_cli="grok_build", cli_path_env="GROK_CLI_PATH", scenarios=acp_native.cases(),
@@ -259,6 +273,8 @@ BINDINGS: dict[str, Binding] = {
                      transcript=_codex_transcript, catalog=lambda: scenario(cx.models_probe())),
     "antigravity": Binding(fake_cli="agy", cli_path_env="AGY_CLI_PATH", scenarios=_agy_scenarios(),
                            transcript=_agy_transcript, catalog=lambda: scenario([], argv=agy.probes())),
+    "opencode": Binding(fake_cli="opencode", cli_path_env="OPENCODE_CLI_PATH", scenarios=oc.cases(),
+                        transcript=_opencode_transcript, catalog=oc.catalog),
 }
 #: A runtime on another of its CLI's transports, driven through the session
 #: cases as ``<agent>+<variant>``.
