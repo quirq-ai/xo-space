@@ -187,7 +187,8 @@ def _peer(writer: asyncio.StreamWriter) -> tuple[int, int] | None:
 
 def _ppid(pid: int) -> int | None:
     try:
-        stat = open(f"/proc/{pid}/stat").read()
+        with open(f"/proc/{pid}/stat") as handle:
+            stat = handle.read()
     except OSError:
         return None
     fields = stat[stat.rfind(")") + 2:].split()
@@ -199,7 +200,8 @@ def _ppid(pid: int) -> int | None:
 
 def _cmdline(pid: int) -> list[str]:
     try:
-        return open(f"/proc/{pid}/cmdline", "rb").read().decode(errors="replace").split("\0")[:-1]
+        with open(f"/proc/{pid}/cmdline", "rb") as handle:
+            return handle.read().decode(errors="replace").split("\0")[:-1]
     except OSError:
         return []
 
