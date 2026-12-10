@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -80,3 +81,53 @@ def test_visualizer_sees_a_new_part(home, indexed):
     assert [type(e) for e in source.poll_events()] == [events.MessageObserved]
     assert list(visualizer_source.Source().poll_events()) == []
     db.close()
+
+
+def test_a_session_indexed_later_replays_from_its_start(home, monkeypatch):
+    db = fake.create(home)
+    fake.add_session(db, fake.ROOT)
+    fake.add_message(db, fake.ROOT, "msg_1", "user", 1, {"text": "go"})
+    fake.add_message(db, fake.ROOT, "msg_2", "assistant", 2, {"content": []}, [
+        fake.tool_part("call_1", "shell", "completed", {"command": "ls"}, "x")])
+    db.commit()
+    rows = []
+    monkeypatch.setattr(visualizer_source, "iter_sessionslist_rows", lambda backend: iter(rows))
+    source = visualizer_source.Source()
+    assert list(source.poll_events()) == []
+    rows.append(("work", "k", {"nativeSessionId": fake.ROOT}))
+    assert [type(e) for e in source.poll_events()] == [events.SessionFirstSeen, events.MessageObserved,
+                                                       events.ToolUseObserved]
+    db.close()
+
+
+def test_a_tool_updated_in_place_is_reported_once_with_its_target(home, indexed):
+    db = fake.create(home)
+    fake.add_session(db, fake.ROOT)
+    fake.add_message(db, fake.ROOT, "msg_2", "assistant", 2, {"content": []}, [
+        fake.tool_part("call_1", "write", "pending", {})])
+    db.commit()
+    source = visualizer_source.Source()
+    assert list(source.poll_events()) == []
+    done = fake.tool_part("call_1", "write", "completed", {"filePath": "/work/new.txt"}, "ok")
+    db.execute("UPDATE session_part SET data = ?, time_updated = time_updated + 5", (json.dumps(done),))
+    db.commit()
+    seen = list(source.poll_events())
+    assert [type(e) for e in seen] == [events.SessionFirstSeen, events.ToolUseObserved, events.FileTouched]
+    assert seen[2].relative_path == "new.txt"
+    assert list(source.poll_events()) == []
+    db.close()
+
+
+def test_a_busy_db_yields_nothing_and_loses_nothing(home, indexed, caplog):
+    db = fake.create(home)
+    fake.add_session(db, fake.ROOT)
+    fake.add_message(db, fake.ROOT, "msg_1", "user", 1, {"text": "go"})
+    db.commit()
+    db.execute("PRAGMA locking_mode=EXCLUSIVE")
+    db.execute("INSERT INTO credential (id) VALUES ('lock')")
+    db.commit()
+    source = visualizer_source.Source()
+    assert list(source.poll_events()) == []
+    assert "opencode source" in caplog.text
+    db.close()
+    assert [type(e) for e in source.poll_events()] == [events.SessionFirstSeen, events.MessageObserved]

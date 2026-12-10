@@ -59,3 +59,12 @@ def test_usage_counts_each_message_once(home):
     assert [(p.session, p.id) for p in found if isinstance(p, records.Prompt)] == [(fake.ROOT, "msg_u")]
     sessions = {r.session: r for r in found if isinstance(r, records.Session)}
     assert sessions[fake.ROOT].project == "/work" and sessions[f"{fake.ROOT}/{fake.CHILD}"].title == "kid"
+
+
+def test_usage_stops_at_a_parent_cycle(home):
+    db = fake.create(home)
+    fake.add_session(db, "ses_a", parent="ses_b")
+    fake.add_session(db, "ses_b", parent="ses_a")
+    db.commit()
+    db.close()
+    assert len([r for r in usage.read_whole(str(fake.path_in(home))) if isinstance(r, records.Session)]) == 2

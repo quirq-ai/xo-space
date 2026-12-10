@@ -65,9 +65,10 @@ def read_whole(path: str) -> Iterator:
         parents = {id: parent for id, parent in db.execute("SELECT id, parent_id FROM session_v2")}
 
         def name(id: str) -> str:
-            root = id
-            while parents.get(root):
+            root, seen = id, {id}
+            while parents.get(root) and parents[root] not in seen:
                 root = parents[root]
+                seen.add(root)
             return id if root == id else f"{root}/{id}"
 
         for id, folder, title, version in db.execute("SELECT id, directory, title, version FROM session_v2"):
