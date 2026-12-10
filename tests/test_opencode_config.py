@@ -87,6 +87,16 @@ def test_append_and_replace_prompt(tmp_path):
     assert "instructions" not in build(spec(system_prompt=SystemPrompt(text="x")), None)
 
 
+def test_notes_without_a_role_prompt_still_reach_instructions(tmp_path):
+    prompt = tmp_path / "role.md"
+    comms = build(spec(mcp_servers=(HTTP,)), prompt)
+    assert comms["instructions"] == [str(prompt)]
+    assert "`ask` on `xo-comms`" in config.role_text(spec(mcp_servers=(HTTP,)))
+    coordinator = build(spec(orchestration="coordinator"), prompt)
+    assert coordinator["instructions"] == [str(prompt)]
+    assert config.role_text(spec(orchestration="coordinator")) == config.COORDINATOR_ADDENDUM
+
+
 def test_role_text_adds_coordinator_and_subagent_notes():
     text = config.role_text(spec(system_prompt=SystemPrompt(text="Role."), orchestration="coordinator",
                                  mcp_servers=(HTTP, STDIO)))

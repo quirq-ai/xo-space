@@ -53,10 +53,11 @@ def _mcp_entry(server: McpServer) -> dict[str, Any]:
 
 
 def _prompt(spec: SessionSpec, prompt_file: Path | None) -> dict[str, Any]:
-    if spec.system_prompt is None:
+    text = role_text(spec)
+    if not text:
         return {}
-    if spec.system_prompt.mode == "replace":
-        return {"agents": {AGENT_NAME: {"mode": "primary", "system": role_text(spec)}}, "default_agent": AGENT_NAME}
+    if spec.system_prompt and spec.system_prompt.mode == "replace":
+        return {"agents": {AGENT_NAME: {"mode": "primary", "system": text}}, "default_agent": AGENT_NAME}
     return {"instructions": [str(prompt_file)]} if prompt_file else {}
 
 
