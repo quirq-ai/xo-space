@@ -5,13 +5,22 @@ shows only in its own app (``grok usage``: "can't show your plan's usage
 here yet"), so XO has its per-turn token counts and no plan windows: a
 known vendor limit (docs/known-issues.md, local)."""
 
+import asyncio
+import tempfile
+
 from services.cowork_agent.acp.runtime import AcpRuntime
 from services.cowork_agent.adapters.contract import ModelInfo, RuntimeFailure
+from services.cowork_agent.adapters.env_whitelist import base_env
+from services.cowork_agent.adapters.kept_check import KeptProbe, stamp
 from services.cowork_agent.adapters.questions import native_answer, options as question_options
 from services.cowork_agent.adapters.grok_build import lifecycle
 from services.cowork_agent.adapters.grok_build.lifecycle import AUTH_ENV, BINARIES, EXTRA_ENV, PATH_ENV
 from utils.commands import safe_arg
 from .. import history
+from . import model_probe
+
+MODELS_FAILURE_TTL_S = 30
+KEEP_WAITING_S = 5
 
 
 class GrokRuntime(AcpRuntime):
@@ -33,6 +42,23 @@ class GrokRuntime(AcpRuntime):
     #: ``search_tool`` looks a tool up in its MCP catalog (names and descriptions), its only way to learn
     #: an MCP tool's catalog key; claude's ToolSearch, which claude never asks about, is the same lookup.
     internal_tools = frozenset({"search_tool"})
+
+    def __init__(self):
+        super().__init__()
+        self._models = KeptProbe[list[ModelInfo]]("Grok's model list", retry_after_s=MODELS_FAILURE_TTL_S,
+                                                   wait_s=model_probe.TIMEOUT_S + model_probe.DELETE_TIMEOUT_S
+                                                   + KEEP_WAITING_S)
+
+    async def models(self):
+        binary = self.binary()
+        env = await asyncio.to_thread(base_env, names=self.extra_env + self.auth_env)
+        key = await asyncio.to_thread(stamp, [binary, *lifecycle.login_files(env)],
+                                      {name: env.get(name, "") for name in self.auth_env})
+
+        async def read():
+            with tempfile.TemporaryDirectory(prefix="xo-grok-probe-") as folder:
+                return await model_probe.models(binary, cwd=folder)
+        return list(await self._models.get(key, read))
 
     def tool_name(self, call):
         tool = (call.get("_meta") or {}).get("x.ai/tool")
@@ -74,14 +100,6 @@ class GrokRuntime(AcpRuntime):
         if spec.system_prompt and not spec.resume:
             meta["rules"] = spec.system_prompt.text
         return meta
-
-    def parse_models(self, result):
-        models = []
-        for line in result.output.splitlines():
-            fields = line.strip().split()
-            if len(fields) >= 2 and fields[0] in ("*", "-"):
-                models.append(ModelInfo(id=fields[1], is_default=fields[0] == "*"))
-        return models
 
     def arguments(self, spec, guard=None):
         args = ["agent", "--no-leader"]
