@@ -52,7 +52,7 @@ def test_decodes_every_part_kind(home):
     page = history.page(native, after=None, limit=50)
     assert [(i.type, i.text) for i in page.items if i.type in ("input", "text", "thinking", "other")] == [
         ("input", "run it"), ("thinking", "thinking about it"), ("text", "all done"),
-        ("other", "step-finish"), ("other", "idle")]
+        ("other", "step-finish")]
     call, result, bad_call, bad_result = [i for i in page.items if i.type in ("tool_call", "tool_result")]
     assert (call.call_id, call.tool, call.kind, call.title, call.target) == ("call_1", "shell", "command", "Say hi", "echo hi")
     assert (result.call_id, result.status, result.text) == ("call_1", "ok", "hi\n")
@@ -96,3 +96,52 @@ def test_reads_while_a_writer_holds_the_db(home):
 def test_missing_db_is_empty(home):
     assert history.sessions(cwd=None, limit=5) == [] and history.runs("ses_x") == []
     assert failure(lambda: history.page("ses_x", after=None, limit=5)).code == "session_not_found"
+
+
+def test_idle_messages_produce_no_items(home):
+    native, _ = fake.write_session(home, with_child=False)
+    assert "idle" not in [i.text for i in history.page(native, after=None, limit=50).items]
+
+
+def test_pages_follow_seq_not_rowid(home):
+    db = fake.create(home)
+    fake.add_session(db, "ses_a")
+    for seq in (3, 1, 2):
+        fake.add_message(db, "ses_a", f"msg_{seq}", "user", seq, {"text": f"m{seq}"})
+    db.commit()
+    db.close()
+    first = history.page("ses_a", after=None, limit=1)
+    assert first.next == "ses_a:1"
+    second = history.page("ses_a", after=first.next, limit=1)
+    third = history.page("ses_a", after=second.next, limit=1)
+    assert [p.items[0].text for p in (first, second, third)] == ["m1", "m2", "m3"] and third.next is None
+
+
+def test_a_blob_that_does_not_decode_becomes_other(home):
+    db = fake.create(home)
+    fake.add_session(db, "ses_a")
+    fake.add_message(db, "ses_a", "msg_1", "assistant", 1, {"content": []}, [{"type": "text", "text": "fine"}])
+    db.execute("UPDATE session_part SET data = '{broken'")
+    fake.add_message(db, "ses_a", "msg_2", "user", 2, {})
+    db.execute("UPDATE session_message SET data = 'nope' WHERE id = 'msg_2'")
+    db.commit()
+    db.close()
+    assert [(i.type, i.text) for i in history.page("ses_a", after=None, limit=5).items] == [("other", "text"), ("other", "user")]
+
+
+def test_sqlite_errors_become_protocol_failures(home):
+    fake.path_in(home).parent.mkdir(parents=True)
+    fake.path_in(home).write_bytes(b"not a database" * 100)
+    error = failure(lambda: history.sessions(cwd=None, limit=5))
+    assert (error.code, error.retryable) == ("protocol", False)
+    assert failure(lambda: history.page("ses_a", after=None, limit=5)).code == "protocol"
+
+
+def test_a_busy_database_is_retryable(home, monkeypatch):
+    fake.write_session(home, with_child=False)
+
+    def busy(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(history.sqlite3, "connect", busy)
+    assert failure(lambda: history.sessions(cwd=None, limit=5)).retryable

@@ -23,14 +23,16 @@ def _connect() -> Iterator[sqlite3.Connection | None]:
     if not path.exists():
         yield None
         return
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0.2)
+    db = None
     try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0.2)
         yield db
-    except sqlite3.OperationalError as error:
+    except sqlite3.Error as error:
         busy = "locked" in str(error) or "busy" in str(error)
         raise c.RuntimeFailure("protocol", f"OpenCode's history is unavailable: {error}", retryable=busy) from error
     finally:
-        db.close()
+        if db:
+            db.close()
 
 
 def _stamp(millis: int | None) -> str | None:
@@ -62,7 +64,7 @@ def runs(native_id: str) -> list[c.RunInfo]:
                 for id, parent, title, agent, depth in rows]
 
 
-def _row_after(native_id: str, after: str | None) -> int:
+def _seq_after(native_id: str, after: str | None) -> int:
     if after is None:
         return 0
     owner, _, row = after.rpartition(":")
@@ -72,7 +74,7 @@ def _row_after(native_id: str, after: str | None) -> int:
 
 
 def _tool_target(kind: str, args: dict[str, Any], cwd: str) -> str | None:
-    return tools._target(kind, args, cwd)[0] or tools._first(args, ("command", "url", "query"))
+    return tools.target(kind, args, cwd)[0] or tools.first(args, ("command", "url", "query"))
 
 
 def _tool_items(part: dict[str, Any], key: str, cwd: str, ts: str | None) -> list[c.TranscriptItem]:
@@ -91,6 +93,18 @@ def _tool_items(part: dict[str, Any], key: str, cwd: str, ts: str | None) -> lis
                                    status=status, text=output)]
 
 
+def _decoded(blob: str) -> dict[str, Any] | None:
+    try:
+        body = json.loads(blob)
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _other(key: str, ts: str | None, name: str) -> list[c.TranscriptItem]:
+    return [c.TranscriptItem(id=key, type="other", ts=ts, text=name)]
+
+
 def _part_items(part: dict[str, Any], key: str, cwd: str, ts: str | None) -> list[c.TranscriptItem]:
     match part.get("type"):
         case "text":
@@ -99,33 +113,39 @@ def _part_items(part: dict[str, Any], key: str, cwd: str, ts: str | None) -> lis
             return [c.TranscriptItem(id=key, type="thinking", ts=ts, text=part.get("text", ""))]
         case "tool":
             return _tool_items(part, key, cwd, ts)
-    return [c.TranscriptItem(id=key, type="other", ts=ts, text=str(part.get("type")))]
+    return _other(key, ts, str(part.get("type")))
 
 
 def _message_items(db: sqlite3.Connection, message: tuple, cwd: str) -> list[c.TranscriptItem]:
     id, kind, created, data = message
     ts = _stamp(created)
-    body = json.loads(data)
-    if kind == "user":
+    if kind == "idle":
+        return []
+    body = _decoded(data)
+    if kind == "user" and body is not None:
         return [c.TranscriptItem(id=id, type="input", ts=ts, text=body.get("text", ""))]
-    if kind != "assistant":
-        return [c.TranscriptItem(id=id, type="other", ts=ts, text=kind)]
-    parts = db.execute("SELECT ordinal, data FROM session_part WHERE message_id = ? ORDER BY ordinal", (id,))
-    return [item for ordinal, part in parts for item in _part_items(json.loads(part), f"{id}:{ordinal}", cwd, ts)]
+    if kind != "assistant" or body is None:
+        return _other(id, ts, kind)
+    items: list[c.TranscriptItem] = []
+    for ordinal, type, blob in db.execute("SELECT ordinal, type, data FROM session_part WHERE message_id = ?"
+                                          " ORDER BY ordinal", (id,)).fetchall():
+        key = f"{id}:{ordinal}"
+        part = _decoded(blob)
+        items += _part_items(part, key, cwd, ts) if part is not None else _other(key, ts, type)
+    return items
 
 
 def page(native_id: str, *, after: str | None, limit: int) -> c.TranscriptPage:
-    start = _row_after(native_id, after)
+    start = _seq_after(native_id, after)
     with _connect() as db:
         session = db and db.execute("SELECT directory FROM session_v2 WHERE id = ?", (native_id,)).fetchone()
         if not session:
             raise c.RuntimeFailure("session_not_found", "Native session unavailable")
-        messages = db.execute("SELECT rowid, id, type, time_created, data FROM session_message"
-                              " WHERE session_id = ? AND rowid > ? ORDER BY seq", (native_id, start)).fetchall()
+        messages = db.execute("SELECT seq, id, type, time_created, data FROM session_message"
+                              " WHERE session_id = ? AND seq > ? ORDER BY seq", (native_id, start))
         items: list[c.TranscriptItem] = []
-        for index, (row, *message) in enumerate(messages):
+        for seq, *message in messages:
             items += _message_items(db, tuple(message), session[0])
             if len(items) >= limit:
-                more = index + 1 < len(messages)
-                return c.TranscriptPage(items=tuple(items), next=f"{native_id}:{row}" if more else None)
+                return c.TranscriptPage(items=tuple(items), next=f"{native_id}:{seq}" if messages.fetchone() else None)
         return c.TranscriptPage(items=tuple(items))

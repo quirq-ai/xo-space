@@ -32,7 +32,7 @@ def kind_of(name: str, servers: Iterable[str] = ()) -> c.ToolKind:
     return TOOL_KINDS.get(name) or "other"
 
 
-def _first(args: dict[str, Any], keys: Iterable[str]) -> str | None:
+def first(args: dict[str, Any], keys: Iterable[str]) -> str | None:
     return next((args[key] for key in keys if isinstance(args.get(key), str) and args[key]), None)
 
 
@@ -51,8 +51,8 @@ def _absolute(path: str, cwd: str) -> str:
     return os.path.normpath(path if os.path.isabs(path) else os.path.join(cwd, path))
 
 
-def _target(kind: str, args: dict[str, Any], cwd: str) -> tuple[str | None, tuple[str, ...]]:
-    path = _first(args, PATH_KEYS)
+def target(kind: str, args: dict[str, Any], cwd: str) -> tuple[str | None, tuple[str, ...]]:
+    path = first(args, PATH_KEYS)
     if kind in FILE_KINDS:
         return path, (_absolute(path, cwd),) if path else ()
     if kind in ("list", "search"):
@@ -69,11 +69,11 @@ def request(msg: dict[str, Any], *, root: str, cwd: str, servers: Iterable[str])
     args = msg["input"] if isinstance(msg.get("input"), dict) else {}
     mcp = mcp_of(name, servers)
     kind = kind_of(name, servers)
-    path, paths = _target(kind, args, cwd)
+    path, paths = target(kind, args, cwd)
     if kind in FILE_KINDS and not paths or kind == "command" and not isinstance(args.get("command"), str):
         kind = "other"
     command = args["command"] if kind == "command" else None
-    url = _first(args, ("url",)) if kind == "web_fetch" else _first(args, ("query",)) if kind == "web_search" else None
+    url = first(args, ("url",)) if kind == "web_fetch" else first(args, ("query",)) if kind == "web_search" else None
     writes = kind in ("create_file", "edit_file")
     child = msg.get("session")
     return c.PermissionRequest(
