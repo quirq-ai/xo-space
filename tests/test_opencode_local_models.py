@@ -59,6 +59,7 @@ def local_options(current=LOCAL):
 def catalog(options, runs=1):
     return {"runs": [[*base.call("initialize", {"protocolVersion": 1, "authMethods": []}),
                       *base.call("session/new", {"sessionId": base.SID, "configOptions": options}, mcpServers=[]),
+                      *cases.per_model(options),
                       *base.call("session/delete", {}, sessionId=base.SID)]] * runs, "argv": cases.probes()}
 
 
