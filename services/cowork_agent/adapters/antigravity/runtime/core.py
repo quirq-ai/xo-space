@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import shutil
@@ -71,6 +72,7 @@ USAGE_TTL_S = 300.0
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _VERSION = re.compile(r"(\d+\.\d+\.\d+\S*)")
 _MODEL_ROW = re.compile(r"^([A-Za-z0-9][\w.:-]*)\t(.+?)\s*$")
+logger = logging.getLogger(__name__)
 
 
 def transport_for(cli_version: str | None, spec: SessionSpec | None = None) -> str:
@@ -147,6 +149,14 @@ def models_from(text: str, scale: tuple[str, ...] = ()) -> list[ModelInfo]:
     return out
 
 
+def ranked(models: list[ModelInfo], order: tuple[str, ...]) -> list[ModelInfo]:
+    """Each model's levels in ``order`` (agy's own, lowest first); levels it doesn't name keep their place after."""
+    def rank(option: EffortOption) -> int:
+        return order.index(option.id) if option.id in order else len(order)
+    return [replace(m, effort_options=tuple(sorted(m.effort_options, key=rank))) if len(m.effort_options) > 1 else m
+            for m in models]
+
+
 class AgyRuntime:
     name = support.AGENT
     contract_version = CONTRACT_VERSION
@@ -164,6 +174,7 @@ class AgyRuntime:
                                       answer_for_s=lambda: USAGE_TTL_S)
         self._plugin_ok: set[tuple] = set()
         self._cli_version: str | None = None
+        self._order: tuple[str, ...] = ()        # agy's thought levels, lowest first, as its ACP sessions list them
 
     def binary(self) -> str:
         return find_binary()
@@ -237,17 +248,31 @@ class AgyRuntime:
 
         async def probe() -> list[ModelInfo]:
             code, out = await self._run([binary, *MODELS_ARGV], label="agy models probe")
-            try:
-                _hc, help_text = await self._run([binary, "--help"], label="agy effort order probe",
-                                                 with_stderr=True)      # agy prints its help on stderr
-            except RuntimeFailure:
-                help_text = ""                  # no order read: agy's listed order
-            found = models_from(out, effort_scale(help_text))
-            if code != 0 or not found:
-                raise RuntimeFailure("auth_required" if code != 0 else "protocol",
-                                     f"agy models listed nothing (exit {code}); is agy signed in?")
+            if code != 0:
+                raise RuntimeFailure("auth_required", f"agy models listed nothing (exit {code}); is agy signed in?")
+            found = models_from(out, self._order or await self._help_order(binary))
+            if not found:
+                raise RuntimeFailure("protocol", "agy models listed nothing; is agy signed in?")
             return found
-        return list(await self._models.get(key, probe))
+        found = await self._models.get(key, probe)
+        return ranked(found, self._order) if self._order else list(found)
+
+    def _learn_order(self, levels: tuple[str, ...]) -> None:
+        if len(levels) >= len(self._order):
+            self._order = tuple(levels)
+
+    async def _help_order(self, binary: str) -> tuple[str, ...]:
+        """The fallback before any ACP session listed agy's levels: ``--effort``'s order in ``agy --help``."""
+        try:
+            _code, help_text = await self._run([binary, "--help"], label="agy effort order probe",
+                                               with_stderr=True)      # agy prints its help on stderr
+        except RuntimeFailure:
+            help_text = ""
+        order = effort_scale(help_text)
+        if not order:
+            logger.warning("agy's effort order is unknown (no ACP session listed it, --help names none); "
+                           "levels keep agy's listed order")
+        return order
 
     async def refresh_usage(self, *, force: bool = False) -> UsageGuard:
         """agy's usage windows (``agy --output-format json -p /usage``, model-free), read again
@@ -329,7 +354,7 @@ class AgyRuntime:
                                   folder=socket_folder(run_dir(), session_id), guard=guard, prepare=prepare,
                                   usage_refresh=self.refresh_usage, models=self.models)
         if transport_for(self._cli_version, spec) == "acp":
-            session: AgySession = AcpSession(**kw)
+            session: AgySession = AcpSession(**kw, on_levels=self._learn_order)
         else:
             session = AgySession(**kw)
         session.cli_version = self._cli_version

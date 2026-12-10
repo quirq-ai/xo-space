@@ -393,6 +393,11 @@ class ControlTests(AcpCase):
             acp.done("cancelled")], drive=drive)
         self.assertEqual(kept, [f"{acp_session.UNREAD}\n\n[wake]\n\ntwo"])
 
+    async def test_the_thought_levels_agy_lists_set_the_runtimes_effort_order(self) -> None:
+        with mock.patch.object(AgyRuntime, "_learn_order", autospec=True) as learn:
+            await self.run_session([*acp.started(), acp.prompt(), *acp.say("ok"), acp.stop(), acp.done()])
+        self.assertEqual(learn.call_args.args[1], ("low", "medium", "high"))
+
     async def test_model_and_effort_change_without_a_restart(self) -> None:
         async def drive(session, events) -> None:
             await session.send(c.UserInput(text="one"))

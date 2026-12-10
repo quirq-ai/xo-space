@@ -28,7 +28,7 @@ def models_from(result: dict) -> list[c.ModelInfo]:
         if not isinstance(entry, dict) or not isinstance(entry.get("modelId"), str):
             continue
         meta = entry.get("_meta") if isinstance(entry.get("_meta"), dict) else {}
-        # Grok lists its efforts highest first; the contract's order is lowest first.
+        # session/new lists reasoningEfforts highest first (live, grok 4.7: xhigh, high, medium, low); the contract is lowest first.
         rows = [r for r in meta.get("reasoningEfforts") or () if isinstance(r, dict) and isinstance(r.get("value"), str)][::-1]
         found.append(c.ModelInfo(
             id=entry["modelId"], name=entry.get("name"), description=entry.get("description"),

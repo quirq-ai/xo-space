@@ -30,7 +30,7 @@ import os
 from collections import deque
 from dataclasses import replace
 from functools import partial
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from services.cowork_agent.adapters.antigravity.runtime import argv as a
 from services.cowork_agent.adapters.antigravity.runtime.account import is_quota
@@ -90,8 +90,9 @@ MODE_CONFIRM_S = 10.0
 class AcpSession(AgySession):
     """``contract.Session`` on ``agy acp``."""
 
-    def __init__(self, **kw: Any) -> None:
+    def __init__(self, *, on_levels: Callable[[tuple[str, ...]], None] | None = None, **kw: Any) -> None:
         super().__init__(**kw)
+        self._on_levels = on_levels                      # told agy's thought levels, lowest first, as agy lists them
         spec = self._spec
         self._wire = AcpWire(cwd=spec.cwd, runs_detail=spec.runs_detail, thinking=spec.thinking != "off",
                              servers=tuple(agy_server_name(m.name) for m in spec.mcp_servers))
@@ -224,6 +225,8 @@ class AcpSession(AgySession):
                 values = option.get("options") if isinstance(option.get("options"), list) else []
                 self._level = option["currentValue"] if isinstance(option.get("currentValue"), str) else None
                 self._levels = tuple(str(v.get("value")) for v in values if isinstance(v, Mapping))
+                if self._levels and self._on_levels is not None:
+                    self._on_levels(self._levels)
                 return
         if isinstance(options, list):
             self._levels, self._level = (), None         # this model takes no thought level

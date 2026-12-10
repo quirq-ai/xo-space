@@ -18,6 +18,7 @@ from unittest import mock
 
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.antigravity.runtime import support
+from services.cowork_agent.adapters.antigravity.runtime import core as agy_core
 from services.cowork_agent.adapters.antigravity.runtime.core import AgyRuntime, effort_scale, models_from
 from tests.fakes import agy, install as install_fake, scenario
 from tests.fakes.host import ScriptedHost
@@ -84,6 +85,41 @@ class FindBinaryTests(unittest.TestCase):
 
 LIVE_MODELS = [("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"), ("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
                ("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"), ("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)")]
+
+
+class EffortOrderTests(unittest.IsolatedAsyncioTestCase):
+    async def _models(self, runtime: AgyRuntime, run) -> list[c.ModelInfo]:
+        with mock.patch.object(runtime, "_run", side_effect=run), mock.patch.object(runtime, "binary", return_value="agy"), \
+                mock.patch.object(agy_core, "_mtime_ns", return_value=1), \
+                mock.patch.object(agy_core, "account_fingerprint", return_value=f"acct-{id(runtime)}"):
+            return await runtime.models()
+
+    async def test_the_levels_take_the_order_agys_acp_sessions_list_and_help_is_only_the_fallback(self) -> None:
+        listed = json.dumps({"command": {"data": {"models": [{"id": i, "label": n} for i, n in LIVE_MODELS]}}})
+        calls: list[list[str]] = []
+
+        async def run(argv, **_kw):
+            calls.append(argv[1:])
+            return (0, listed) if argv[1:] == list(agy_core.MODELS_ARGV) else (0, "Usage: agy [options]\n")
+        runtime = AgyRuntime()
+        with self.assertLogs(agy_core.logger, "WARNING"):
+            (found,) = await self._models(runtime, run)
+        self.assertEqual(found.efforts, ("high", "xhigh", "medium", "low"))      # neither said: agy's listed order
+        self.assertEqual(calls, [list(agy_core.MODELS_ARGV), ["--help"]])
+        runtime._learn_order(("low", "medium", "high", "xhigh"))                 # an ACP session's thought_level options
+        (found,) = await self._models(runtime, run)
+        self.assertEqual((found.efforts, found.default_effort), (("low", "medium", "high", "xhigh"), "high"))
+        self.assertEqual(len(calls), 2)                                          # the kept list, ranked again
+
+    async def test_a_failed_model_list_reads_no_help(self) -> None:
+        calls: list[list[str]] = []
+
+        async def run(argv, **_kw):
+            calls.append(argv[1:])
+            return 1, ""
+        with self.assertRaises(c.RuntimeFailure) as caught:
+            await self._models(AgyRuntime(), run)
+        self.assertEqual((caught.exception.code, calls), ("auth_required", [list(agy_core.MODELS_ARGV)]))
 
 
 class ModelsTests(unittest.TestCase):
