@@ -486,7 +486,7 @@ async def _intelligence(runtime: c.Runtime, model: str | None, effort: str | Non
     if catalog.problem(model, effort) is not None:
         raise PlainRefused("unsupported_effort", f"Effort {effort} isn't offered here: "
                                                  f"{', '.join(catalog.efforts(model)) or 'none'}.")
-    return Intelligence(*catalog.running(model, effort))
+    return Intelligence(*catalog.running(model, effort)).informed(catalog)
 
 
 async def _catalog(runtime: c.Runtime) -> Catalog:

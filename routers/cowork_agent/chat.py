@@ -41,7 +41,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from routers.cowork_agent.bff.errors import ForbidExtra
+from routers.cowork_agent.bff.errors import EffortId, ForbidExtra
 from routers.cowork_agent.storm.errors import storm_error
 from services.cowork_agent.adapters.loader import try_load_capability
 from services.cowork_agent.engine.chat_state import active_streams
@@ -67,7 +67,7 @@ class PlainPrompt(ForbidExtra):
     session_id: Optional[str] = Field(None, min_length=1, max_length=200)
     agent: Optional[str] = Field(None, min_length=1, max_length=64)
     model: Optional[str] = Field(None, max_length=200)
-    effort: Optional[Literal["low", "medium", "high", "xhigh", "max"]] = None
+    effort: Optional[EffortId] = None
     permission_mode: Optional[Literal["ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass"]] = None
     comms: Optional[bool] = None
     cwd: Optional[str] = Field(None, min_length=1, max_length=4096)

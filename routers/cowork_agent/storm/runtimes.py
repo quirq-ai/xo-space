@@ -28,7 +28,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import Field
 
-from routers.cowork_agent.bff.errors import ForbidExtra
+from routers.cowork_agent.bff.errors import EffortId, ForbidExtra
 from routers.cowork_agent.storm.errors import storm_error
 from routers.runtime_scope import known_runtime, unsupported
 
@@ -146,7 +146,7 @@ async def put_project_policy(chat_id: str, body: RuntimePolicy) -> dict:
 class ContinueThread(ForbidExtra):
     agent: Optional[str] = Field(None, max_length=64)
     model: Optional[str] = Field(None, max_length=200)
-    effort: Optional[str] = Field(None, max_length=16)
+    effort: Optional[EffortId] = None
     reason: str = Field("the owner moved it", min_length=1, max_length=200)
 
 

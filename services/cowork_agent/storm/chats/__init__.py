@@ -467,15 +467,14 @@ class Chats:
         for the pinned model (read bounded, ``catalog``): the CLI's own-choice
         row is no override, and one that takes no effort runs with none. None
         when that answer is needed but can't be read now."""
-        if not pin.get("model"):
-            return Intelligence(None, pin.get("effort"))
+        if not pin.get("model") and pin.get("effort"):
+            return Intelligence(None, pin["effort"])
         try:
             catalog = await self.catalog(agent, "run this chat's coordinator", bounded=True)
         except ServiceError as exc:
-            log.warning("storm chats: %s's catalog for a pinned model can't be read (%s): %s", agent, exc.code,
-                        exc.message)
-            return None
-        return Intelligence(*catalog.running(pin["model"], pin.get("effort")))
+            log.warning("storm chats: %s's catalog can't be read (%s): %s", agent, exc.code, exc.message)
+            return None if pin.get("model") else Intelligence()
+        return Intelligence(*catalog.running(pin.get("model"), pin.get("effort"))).informed(catalog)
 
     def _preset(self, chat: Mapping[str, Any], agent: str, runtime: c.Runtime, intelligence: Intelligence) -> Any:
         role, preset = COORDINATOR[chat["kind"]]
@@ -580,6 +579,7 @@ class Chats:
         where = await asyncio.to_thread(place, self.folder(chat), ts)
         agent, runtime, runtime_note = await self.choose_runtime(chat, agent, THREAD_PURPOSE)
         intelligence, note = await routed_intelligence(runtime, chosen, must_choose=must_choose, unchosen=unchosen)
+        intelligence = await self._informed(agent, intelligence)
 
         def effective(conn) -> str:
             return permissions or chat_permissions(conn, chat["id"]) or DEFAULT_SETTING
@@ -665,6 +665,14 @@ class Chats:
                 log.warning("storm chats: %s's catalog can't be listed (%s): %s", agent, exc.code, exc.message)
                 return None
         return list(zip(agents, await asyncio.gather(*(read(a) for a in agents))))
+
+    async def _informed(self, agent: str, intelligence: Intelligence) -> Intelligence:
+        """``intelligence`` with its model's efforts from the kept catalog; as given when that can't be read."""
+        try:
+            return intelligence.informed(await self.catalog(agent, THREAD_PURPOSE, bounded=True))
+        except ServiceError as exc:
+            log.warning("storm chats: %s's catalog can't be read (%s): %s", agent, exc.code, exc.message)
+            return intelligence
 
     async def thread_catalog(self, *, bounded: bool = False) -> Catalog:
         """The catalog a new thread's model and effort are chosen from: that

@@ -208,6 +208,12 @@ class ChatRouteTests(CommsTestCase):
         cleared = await self.http.patch(f"/api/chat/chats/{chat['id']}", json={"routing": None})
         self.assertIsNone(cleared.json()["routing"])
 
+    async def test_continue_thread_takes_ultra(self) -> None:
+        url = "/api/chat/chats/cht_none/threads/1.0/continue"
+        self.assertNotEqual((await self.http.post(url, json={"effort": "ultra"})).status_code, 422)
+        self.assertEqual((await self.http.post(url, json={"effort": "Low; rm"})).status_code, 422)
+        self.assertEqual((await self.http.patch("/api/chat/chats/cht_none", json={"effort": "ultra"})).status_code, 404)
+
     async def test_memory_is_read_only_through_the_api(self) -> None:
         chat = await self.project()
         memory.write(chat["id"], "MEMORY.md", "- [Style](style.md) — terse", if_version="new")

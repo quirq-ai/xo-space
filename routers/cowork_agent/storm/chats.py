@@ -8,7 +8,7 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, Query
 from pydantic import Field, model_validator
 
-from routers.cowork_agent.bff.errors import ForbidExtra
+from routers.cowork_agent.bff.errors import EffortId, ForbidExtra
 from routers.cowork_agent.bff.read_host import require_read_host
 from routers.cowork_agent.bff.ui_writer import require_ui_writer
 from routers.cowork_agent.storm.errors import storm_error
@@ -20,7 +20,6 @@ from services.errors import ServiceError
 
 router = APIRouter()
 
-Effort = Literal["low", "medium", "high", "xhigh", "max"]
 PermissionSetting = Literal["auto", "auto_xo", "skip"]
 
 
@@ -33,7 +32,7 @@ class ChatUpdate(ForbidExtra):
     routing: Optional[Routing] = None          # null clears the chat's override
     agent: Optional[str] = Field(None, max_length=64)
     model: Optional[str] = Field(None, max_length=200)
-    effort: Optional[Effort] = None
+    effort: Optional[EffortId] = None
     permission_mode: Optional[PermissionSetting] = None     # null clears it: the project runs in Auto
 
 
@@ -53,7 +52,7 @@ class NewMessage(ForbidExtra):
 class ThreadIntelligence(ForbidExtra):
     agent: Optional[str] = Field(None, max_length=64)
     model: Optional[str] = Field(None, max_length=200)
-    effort: Optional[Effort] = None
+    effort: Optional[EffortId] = None
 
 
 class ThreadUpdate(ForbidExtra):

@@ -58,6 +58,14 @@ class Intelligence:
     model: str | None = None
     effort: Effort | None = None
     takes_effort: bool = True       # False: the model has no effort setting, so none is passed (not the default)
+    efforts: tuple[str, ...] | None = None      # the model's own efforts; None: the catalog wasn't read
+    default_effort: str | None = None           # the model's default among them
+
+    def informed(self, catalog: Any) -> "Intelligence":
+        """This choice with its model's efforts and default from ``catalog`` (no model: the default model's)."""
+        found = catalog.model(self.model) or next((m for m in catalog.models if m.is_default), None)
+        return dataclasses.replace(self, efforts=tuple(catalog.efforts(self.model)),
+                                   default_effort=found.default_effort if found is not None else None)
 
 
 @dataclass(frozen=True)
@@ -101,17 +109,16 @@ def thread_mode(setting: str | None) -> PermissionMode:
     return SETTING_TO_MODE[DEFAULT_SETTING if setting is None else setting]
 
 
-def default_effort(features: FeatureList, wanted: Effort) -> Effort | None:
-    """The preset's effort when the runtime offers it, else the CLI's own."""
-    return wanted if wanted in offered(features, "effort").values else None
-
-
-def intended_effort(intelligence: Intelligence, features: FeatureList, wanted: Effort) -> Effort | None:
-    """The conversation's effort, else the preset's (``default_effort``);
-    none for a model that takes no effort."""
+def intended_effort(intelligence: Intelligence, wanted: Effort) -> Effort | None:
+    """The conversation's effort, else the preset's ``wanted`` when the model lists it, else the model's
+    default; none when the catalog wasn't read or the model takes no effort (the CLI's own)."""
     if not intelligence.takes_effort:
         return None
-    return intelligence.effort or default_effort(features, wanted)
+    if intelligence.effort:
+        return intelligence.effort
+    if intelligence.efforts is None:
+        return None
+    return wanted if wanted in intelligence.efforts else intelligence.default_effort
 
 
 @functools.cache

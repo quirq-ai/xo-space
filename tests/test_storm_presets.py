@@ -25,7 +25,7 @@ from services.cowork_agent.storm import composio, presets
 from services.cowork_agent.storm.engine import runtime_providers
 from services.cowork_agent.storm.engine.engine import _admit
 from services.cowork_agent.storm.presets import Intelligence, PresetContext, PresetRefused
-from services.cowork_agent.storm.presets.common import thread_mode
+from services.cowork_agent.storm.presets.common import intended_effort, thread_mode
 from services.cowork_agent.storm.review import Action, PolicyContext, SessionRef, decide
 from services.cowork_agent.storm.review.paths import Places
 from tests.test_agy_wire import SKIP_FLAGS as AGY_SKIP_FLAGS, argv_for as agy_argv_for
@@ -80,6 +80,10 @@ COMMS = c.McpServer(name="xo_comms", transport="http", url="http://127.0.0.1:530
                     bearer_env="XO_COMMS_TOKEN", auto_approve=True, terminal_tools=("reply", "update_status"))
 
 
+#: A model whose catalog was read: it lists the efforts the presets ask for.
+READ = Intelligence(efforts=("low", "medium", "high"), default_effort="high")
+
+
 def ctx(preset: str, **kw) -> PresetContext:
     kw.setdefault("comms", COMMS)
     return PresetContext(preset=preset, agent=kw.pop("agent", "some_agent"), cwd=kw.pop("cwd", "/projects/app"), **kw)
@@ -123,7 +127,7 @@ class PresetSpecTests(unittest.TestCase):
         # The workspace coordinator manages work across projects, so it thinks more (coordinators.EFFORTS).
         for name, effort in (("workspace_coordinator", "medium"), ("project_coordinator", "low")):
             with self.subTest(name):
-                spec = build(name).spec
+                spec = build(name, intelligence=READ).spec
                 self.assertEqual((spec.orchestration, spec.permissions.mode, spec.tools.preset),
                                  ("coordinator", "deny_unasked", "read_only"))
                 self.assertEqual(spec.tools.allow, ("read", "search", "list", "shell:git log", "shell:git show",
@@ -174,7 +178,7 @@ class PresetSpecTests(unittest.TestCase):
     def test_a_thread_keeps_every_tool_and_defaults_to_auto(self) -> None:
         for name in ("thread", "job"):
             with self.subTest(name):
-                native = build(name).spec
+                native = build(name, intelligence=READ).spec
                 self.assertEqual((native.permissions.mode, native.tools, native.orchestration, native.effort),
                                  ("auto", c.ToolPolicy(preset="standard"), "none", "high"))
                 self.assertEqual(native.mcp_servers, (COMMS,))
@@ -228,12 +232,23 @@ class PresetSpecTests(unittest.TestCase):
         with self.assertRaises(PresetRefused):
             build("plain_chat", comms=None, request={"comms": True})
 
-    def test_pins_win_and_an_effort_the_runtime_lacks_is_left_to_the_cli(self) -> None:
+    def test_preset_effort_follows_the_model(self) -> None:
+        deepseek = Intelligence("deepseek", efforts=("high", "max"), default_effort=None)
+        grok = Intelligence("grok-4.5", efforts=("low", "high"), default_effort="high")
+        cases = ((deepseek, "medium", None), (grok, "xhigh", "high"), (grok, "low", "low"),
+                 (Intelligence("grok-4.5"), "high", None), (dataclasses.replace(grok, effort="ultra"), "low", "ultra"),
+                 (dataclasses.replace(grok, takes_effort=False), "low", None))
+        for intelligence, wanted, effort in cases:
+            with self.subTest(model=intelligence.model, wanted=wanted):
+                self.assertEqual(intended_effort(intelligence, wanted), effort)
+        self.assertEqual(build("thread", intelligence=grok).spec.effort, "high")
+        self.assertIsNone(build("thread").spec.effort)
+
+    def test_pins_win_and_an_unread_catalog_leaves_effort_to_the_cli(self) -> None:
         pinned = build("thread", intelligence=Intelligence(model="haiku", effort="low")).spec
         self.assertEqual((pinned.model, pinned.effort), ("haiku", "low"))
-        no_effort = dataclasses.replace(CLAUDE, features={k: v for k, v in CLAUDE.features.items() if k != "effort"})
-        self.assertIsNone(build("workspace_coordinator", no_effort).spec.effort)
-        self.assertIsNone(build("thread", no_effort).spec.effort)
+        self.assertIsNone(build("workspace_coordinator").spec.effort)       # catalog unread: the CLI's own
+        self.assertIsNone(build("thread").spec.effort)
 
 
 class PluggableTests(unittest.TestCase):

@@ -75,6 +75,22 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((missing.status_code, missing.json()["detail"]["code"]), (404, "session_not_found"))
         self.assertEqual((await self.client.get("/api/chat/sessions", params={"limit": 0})).status_code, 422)
 
+    async def test_ultra_passes_the_edge(self) -> None:
+        kit = self.kit
+        runtime = NoEffortChange(claude_home=kit.home / ".claude")
+        kit.engine = await storm_engine.boot(runtimes=lambda a: runtime if a == AGENT else None, providers=[AGENT],
+                                             clock=kit.clock)
+        sid = await kit.session()
+        reply = await self.client.patch(f"/api/chat/sessions/{sid}", json={"effort": "ultra"})
+        self.assertEqual(reply.status_code, 501)            # past validation, refused by the feature list
+
+    async def test_bad_effort_shape_is_422(self) -> None:
+        sid = "cse_x"
+        for bad in ("Low; rm", "x" * 33, ""):
+            with self.subTest(bad):
+                self.assertEqual((await self.client.patch(f"/api/chat/sessions/{sid}", json={"effort": bad}))
+                                 .status_code, 422)
+
     async def test_patch_changes_what_the_feature_list_allows(self) -> None:
         kit = self.kit
         runtime = NoEffortChange(claude_home=kit.home / ".claude")

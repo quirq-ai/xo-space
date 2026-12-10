@@ -57,7 +57,7 @@ def build(ctx: PresetContext, features: FeatureList) -> PresetResult:
     spec = with_persona(SessionSpec(
         cwd=ctx.cwd,
         model=ctx.intelligence.model,
-        effort=intended_effort(ctx.intelligence, features, EFFORT),
+        effort=intended_effort(ctx.intelligence, EFFORT),
         system_prompt=role_prompt("thread"),
         tools=tools,
         permissions=PermissionPolicy(mode=mode),

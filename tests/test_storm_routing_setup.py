@@ -43,6 +43,8 @@ LIVE_FAMILIES = {"opus": "Opus 5.5: For complex work and everyday tasks",
 NO_EFFORT = "claude-haiku-4-5-20251001"
 #: The preset's default a thread falls back to: the CLI's own model, ``high``.
 DEFAULT = (None, "high")
+#: A thread whose catalog was unreadable or empty: the CLI's own model and effort.
+UNREAD = (None, None)
 #: A thread that replies and goes idle.
 THREAD = [*start("th"), claude.mcp_call("reply", {"text": "Done."}), *done("th")]
 #: The models probe of a claude that exits before answering.
@@ -176,7 +178,7 @@ class CoordinatorChoosesTests(SetupTestCase):
         await self.boot_roles({PC: _pc_starting(**CHOICE), TH: THREAD}, probe=UNREADABLE)
         ids = await self.chat_ids()
         session, ts = await self.thread_done(ids["demo"], "Fix the login page")
-        self.assertEqual(self.runs_on(session), DEFAULT)
+        self.assertEqual(self.runs_on(session), UNREAD)
         [note] = self.notes(ids["demo"], ts)
         self.assertTrue(note.startswith(f"{AGENT}'s models can't be read now ("), note)
         self.assertTrue(note.endswith(f", {ON_DEFAULT}."), note)
@@ -264,7 +266,7 @@ class CatalogToolTests(SetupTestCase):
         root = await self.owner_message(chat, "Fix the login page")
         started = await self.call(token, "create_task", message_id=root["id"], title="T", instructions="x")
         spec = json.loads(self.rows("SELECT spec FROM sessions WHERE id = ?", (started["session_id"],))[0][0])
-        self.assertEqual((spec["model"], spec["effort"]), DEFAULT)
+        self.assertEqual((spec["model"], spec["effort"]), UNREAD)
         return started
 
     async def test_with_the_catalog_unreadable_an_agent_may_leave_the_choice_out(self) -> None:
@@ -409,7 +411,7 @@ class PersonsPinTests(SetupTestCase):
             raise storm_chats.ChatRefused("catalog_slow", f"{agent}'s models weren't read within 5 s", status=503)
         with mock.patch.object(self.chats, "catalog", unreadable), \
                 self.assertLogs("services.cowork_agent.storm.chats", "WARNING"):
-            self.assertEqual(self.runs(await self.coordinator(chat)), (NO_EFFORT, "low"))
+            self.assertEqual(self.runs(await self.coordinator(chat)), (NO_EFFORT, None))
 
     async def test_the_catalogs_default_model_pinned_on_a_chat_is_no_model_override(self) -> None:
         await self.boot()
@@ -504,7 +506,7 @@ class DecisionModelChoosesTests(SetupTestCase):
         with self.assertLogs("services.cowork_agent.storm.chats", "WARNING"):
             session, ts, action, asked = await self.route_with({}, probe=UNREADABLE)
         self.assertEqual([q.id for q in asked], [router.INTENT_ID])
-        self.assertEqual(self.runs_on(session), DEFAULT)
+        self.assertEqual(self.runs_on(session), UNREAD)
         [note] = self.notes(self.ids["demo"], ts)
         self.assertEqual(note, f"{router.NOT_ASKED}, {ON_DEFAULT}.")         # not "unsure": it wasn't asked
         self.assertEqual(action, {"kind": "start_thread", "note": note})
@@ -522,7 +524,7 @@ class SlowCatalogRoutingTests(SetupTestCase):
                 self.assertLogs("services.cowork_agent.storm.chats", "WARNING"):
             session, ts, action, asked = await self.route_with({}, probe=SLOW_PROBE)
         self.assertEqual([q.id for q in asked], [router.INTENT_ID])
-        self.assertEqual(self.runs_on(session), DEFAULT)
+        self.assertEqual(self.runs_on(session), UNREAD)
         self.assertEqual(self.notes(self.ids["demo"], ts), [f"{router.NOT_ASKED}, {ON_DEFAULT}."])
 
 
@@ -542,11 +544,10 @@ class SetupDecisionTests(unittest.TestCase):
                                              "(big only low, high; plain only low, medium; quick takes no effort)")
 
     def test_a_model_that_takes_no_effort_is_built_with_none(self) -> None:
-        features = c.FeatureList(agent=AGENT, cli_version="1", contract_version="1",
-                                 features={"effort": c.FeatureSupport(values=("high",))})
-        self.assertEqual([intended_effort(i, features, "high") for i in (
-            Intelligence("quick", None, takes_effort=False), Intelligence("big", None), Intelligence("big", "low"))],
-            [None, "high", "low"])
+        listed = dict(efforts=("low", "high"), default_effort="high")
+        self.assertEqual([intended_effort(i, "high") for i in (
+            Intelligence("quick", None, takes_effort=False), Intelligence("big", None, **listed),
+            Intelligence("big", "low", **listed), Intelligence("big", None))], [None, "high", "low", None])
 
     def test_setup_is_taken_only_when_the_model_is_sure_of_each_it_was_asked(self) -> None:
         def route(catalog: Catalog | None = self.CATALOG, **answers: dm.Answer) -> dict:
