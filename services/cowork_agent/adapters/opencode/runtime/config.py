@@ -71,7 +71,7 @@ def session_config(spec: SessionSpec, *, plugin: Path | None, prompt_file: Path 
         config["permissions"] = rules
     config["mcp"] = {"servers": {s.name: _mcp_entry(s) for s in spec.mcp_servers}}
     if servers:
-        config["provider"] = {s["provider_id"]: local_models.provider(s) for s in servers}
+        config["providers"] = {s["provider_id"]: local_models.provider(s) for s in servers}
     return config | _prompt(spec, prompt_file)
 
 

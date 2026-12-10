@@ -165,6 +165,24 @@ def _check_key(key: str | None) -> None:
         raise ModelServerError("bad_key", "A key is one line of printable ASCII, without a leading or trailing space or quote.")
 
 
+def _listing_fix(status, body, title: str, base_url: str) -> str | None:
+    if status is None:
+        return UNREACHABLE.format(title=title, base_url=base_url)
+    if status in (401, 403):
+        return REFUSED.format(title=title)
+    if status == 200 and isinstance(body, dict):
+        return None
+    return f"{title} answered /models with HTTP {status}. Check the address."
+
+
+async def listing_fix(base_url: str, key: str | None, title: str, timeout: float) -> str | None:
+    base_url = normalize_base_url(base_url)
+    _check_key(key)
+    async with _client(timeout) as client:
+        status, body = await _get(client, base_url + "/models", _auth(key))
+    return _listing_fix(status, body, title, base_url)
+
+
 async def check(base_url: str, key: str | None) -> dict:
     base_url = normalize_base_url(base_url)
     _check_key(key)
@@ -174,17 +192,12 @@ async def check(base_url: str, key: str | None) -> dict:
         kind = kind or "other"
         title = TITLES[kind]
         result = {"base_url": base_url, "kind": kind, "title": title, "models": [], "fix": None}
-        if status is None:
-            result["fix"] = UNREACHABLE.format(title=title, base_url=base_url)
-        elif status in (401, 403):
-            result["fix"] = REFUSED.format(title=title)
-        elif status == 200 and isinstance(body, dict):
+        result["fix"] = _listing_fix(status, body, title, base_url)
+        if result["fix"] is None:
             listed = {m["id"]: m for m in body.get("data", []) if isinstance(m, dict) and isinstance(m.get("id"), str)}
             windows = await _windows(client, base_url, kind, list(listed), listed)
             result["models"] = [{"id": m, "window": w, "tools": None, "fix": _small_window_fix(kind, m, w)}
                                 for m, w in windows.items()]
-        else:
-            result["fix"] = f"{title} answered /models with HTTP {status}. Check the address."
     return result
 
 

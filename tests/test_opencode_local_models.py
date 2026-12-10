@@ -8,14 +8,14 @@ from pathlib import Path
 import pytest
 
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters.opencode import lifecycle, model_servers as ms, models, models_status, providers_status
+from services.cowork_agent.adapters.opencode import lifecycle, local_models, model_servers as ms, models, models_status, providers_status
 from services.cowork_agent.adapters.opencode.runtime import OpencodeRuntime, probe, runtime
 from services.cowork_agent.adapters.opencode.runtime.config import session_config
 from tests.fakes import install, scenario
 from tests.fakes.agy import acp as base
 from tests.fakes.host import ScriptedHost
 from tests.fakes.opencode import cases
-from tests.test_opencode_model_servers import OLLAMA, Servers, ollama, serve, tool_call
+from tests.fakes.opencode.servers import OLLAMA, Servers, ollama, serve, tool_call
 
 KEY = "sekrit-key"
 LOCAL = "xo-home/qwen"
@@ -65,15 +65,15 @@ def catalog(options, runs=1):
 def test_saved_server_is_an_xo_provider_with_its_running_window(home):
     with serve(up()):
         save()
-    assert config()["provider"] == {"xo-home": {
-        "npm": "@opencode/ai/providers/openai-compatible", "name": "Ollama", "options": {"baseURL": OLLAMA},
-        "models": {"qwen": {"name": "qwen", "limit": {"context": 70000}}}}}
+    assert config()["providers"] == {"xo-home": {
+        "name": "Ollama", "package": "@opencode/ai/providers/openai-compatible", "settings": {"baseURL": OLLAMA},
+        "models": {"qwen": {"name": "qwen", "limit": {"context": 70000, "output": 8192}, "capabilities": {"tools": True}}}}}
 
 
 def test_key_by_env_reference_only(monkeypatch, home):
     with serve(up()):
         save(KEY)
-    options = config()["provider"]["xo-home"]["options"]
+    options = config()["providers"]["xo-home"]["settings"]
     assert options["apiKey"] == "{env:XO_OPENCODE_KEY_HOME}" and KEY not in json.dumps(config())
     fake = installed(monkeypatch, home, cases.handshake())
     seen = {}
@@ -91,7 +91,7 @@ def test_key_by_env_reference_only(monkeypatch, home):
 def test_server_without_a_key_has_no_api_key(home):
     with serve(up()):
         save()
-    assert "apiKey" not in config()["provider"]["xo-home"]["options"]
+    assert "apiKey" not in config()["providers"]["xo-home"]["settings"]
 
 
 def test_saved_models_in_the_picker_at_once(monkeypatch, home):
@@ -104,7 +104,7 @@ def test_saved_models_in_the_picker_at_once(monkeypatch, home):
     with serve(up()):
         save(KEY)
     asyncio.run(models.available_models())
-    assert "provider" not in written[0] and "xo-home" in written[1]["provider"]
+    assert "providers" not in written[0] and "xo-home" in written[1]["providers"]
     assert fake.invocations()[-1]["env"]["XO_OPENCODE_KEY_HOME"] == KEY
 
 
@@ -139,7 +139,7 @@ def test_down_server_marks_its_models(monkeypatch, home):
         tiles = asyncio.run(providers_status.get_providers_status())["api_keys"]
     assert status["models"] == [{"id": f"opencode/{LOCAL}", "status": "error", "fix": fix},
                                 {"id": "opencode/fake/m1", "status": "ok"}]
-    assert tiles == {"xo-home": {"connected": False, "label": "Ollama"}}
+    assert tiles == {"xo-home": {"connected": False, "label": "home"}}
     with serve(up()):
         assert [m["status"] for m in asyncio.run(models_status.get_models_status())["models"]] == ["ok", "ok"]
         assert asyncio.run(providers_status.get_providers_status())["api_keys"]["xo-home"]["connected"] is True
@@ -203,3 +203,30 @@ def test_logged_in_with_only_a_local_server(home, monkeypatch):
     with serve(up()):
         save()
     assert lifecycle.logged_in()
+
+
+def test_a_slow_server_counts_as_down(monkeypatch, home):
+    with serve(up()):
+        save()
+
+    async def stuck(*args):
+        await asyncio.sleep(5)
+    monkeypatch.setattr(local_models, "UP_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(ms, "listing_fix", stuck)
+    assert asyncio.run(local_models.fixes()) == {"xo-home": ms.UNREACHABLE.format(title="Ollama", base_url=OLLAMA)}
+
+
+def test_the_up_check_reads_only_the_model_list(home):
+    with serve(up()):
+        save()
+    servers = Servers(p11434={"GET /v1/models": {"data": [{"id": f"m{n}"} for n in range(30)]}})
+    with serve(servers):
+        assert asyncio.run(local_models.fixes()) == {"xo-home": None}
+    assert [r.url.path for r in servers.seen] == ["/v1/models"]
+
+
+def test_discovered_twin_needs_a_loopback_host():
+    here, elsewhere = {"base_url": OLLAMA}, {"base_url": "http://192.168.1.5:11434/v1"}
+    assert local_models.discovered_twin("ollama/qwen", [here])
+    assert not local_models.discovered_twin("ollama/qwen", [elsewhere])
+    assert not local_models.discovered_twin("fake/m1", [here])
