@@ -53,6 +53,8 @@ class OpencodeCli(FakeCli):
         await super().write(data)
         msg = self.sent[-1]
         method = msg.get("method")
+        if method == "session/cancel":
+            self.finish()
         if method in ("_session/steering", "session/set_config_option", "session/delete"):
             self.wire.append(msg)
             self.reply(msg["id"], self.steering if method == "_session/steering" else {"configOptions": self.options})
@@ -490,6 +492,23 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
         await session.tool_hook(evaluate("shell", {"command": "ls"}))
         self.assertEqual([r.run for r in host.permission_requests], [None])
         self.assertEqual(session.state, "idle")
+
+    async def test_interrupt_survives_a_child_finishing_meanwhile(self):
+        cli = OpencodeCli()
+
+        class Finishing(Guard):
+            async def send(self, message):
+                if message["session"] == "ses_child":
+                    cli.push(child_update("ses_two", "completed"))
+                    for _ in range(30):
+                        await asyncio.sleep(0)
+                return await super().send(message)
+
+        _cli, _host, session = await self.make("ask", cli=cli, guard=Finishing())
+        await self.child(cli)
+        await self.child(cli, "ses_two")
+        await session.interrupt(1)
+        self.assertEqual([m["method"] for m in cli.sent if m.get("method") == "session/cancel"], ["session/cancel"])
 
     async def test_interrupt_withdraws_a_childs_review(self):
         async def wait(req):

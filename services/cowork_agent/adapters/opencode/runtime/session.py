@@ -269,7 +269,10 @@ class OpencodeSession(AcpSession):
         return self._guard is not None and await self._guard.send({"op": "interrupt", "session": run})
 
     async def _stop(self, run):
-        self._runs[run].stopping = True
+        live = self._runs.get(run)
+        if live is None:          # it finished while another run's interrupt was awaited
+            return True
+        live.stopping = True
         self._cancel_holds(run)
         return await self._interrupt_run(run)
 
