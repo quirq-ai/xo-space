@@ -1248,7 +1248,7 @@ class LiveCatalogTests(CommsTestCase):
         from unittest import mock
         from services.cowork_agent.storm import chats as storm_chats
 
-        async def unreadable(runtime):
+        async def unreadable(runtime, catalogs=None):
             raise ChatRefused("runtime_unavailable", f"{runtime.name}'s models can't be read now (gone)", status=503)
         with mock.patch.object(storm_chats, "read_catalog", unreadable):
             started = await self.call(self.pc_token, "create_task", message_id=self.root["id"], title="T",

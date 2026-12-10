@@ -35,7 +35,7 @@ from routers.runtime_scope import known_runtime, unsupported
 from services import advisory as space_advisory
 from services.cowork_agent.adapters.contract import Runtime, RuntimeFailure, RuntimeInfo
 from services.cowork_agent.adapters.describe_once import describe_once
-from services.cowork_agent.storm.engine.catalog import Catalog
+from services.cowork_agent.storm.engine.catalog import Catalogs
 from services.cowork_agent.storm import engine as storm_engine, health, runtime_policy
 from services.errors import ServiceError
 from services.cowork_agent.storm.engine import EngineUnavailable, load_runtime, runtime_providers
@@ -93,16 +93,23 @@ async def list_runtimes() -> dict:
     return {"runtimes": list(await asyncio.gather(*(_describe(name, rt, default) for name, rt in found)))}
 
 
+def _catalogs() -> Catalogs:
+    """The engine's catalogs, so a read here labels its views too; a throwaway store when no engine runs."""
+    try:
+        return storm_engine.current().catalogs
+    except EngineUnavailable:
+        return Catalogs()
+
+
 @router.get("/api/chat/runtimes/{name}/models")
 async def runtime_models(name: str) -> dict:
     runtime = load_runtime(known_runtime(name))
     if runtime is None:
         raise unsupported(name, "runtime")
     try:
-        models = await runtime.models()
+        catalog = await _catalogs().read(runtime, name)
     except RuntimeFailure as exc:
         raise HTTPException(status_code=503, detail={"code": "runtime_unavailable", "message": exc.message})
-    catalog = Catalog.of(name, models)
     offered = {m.id for m in catalog.offered()}
     rows = [{**dataclasses.asdict(m), "offered": m.id in offered} for m in catalog.models]
     for m in catalog.models:     # an old pin's id still renders: a row per alias in the full row shape, never offered

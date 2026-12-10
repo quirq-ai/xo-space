@@ -9,25 +9,70 @@ arriving mid-check share its outcome; ``forget`` never waits: a check running
 when it is called is returned but not kept. Not warmed at boot (owner, 11-27).
 
 ``KeptProbe`` is the same rule for a check that is a coroutine (a probe a
-runtime runs through its ``Launcher``), shared across threads and event loops.
+runtime runs through its ``Launcher``), shared across threads and event loops;
+with ``persist`` its last answer is saved, so a restart's callers needn't wait
+on the first probe.
 """
 
 from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import dataclasses
 import hashlib
+import json
+import logging
 import os
 import threading
 import time
 from typing import Any, Awaitable, Callable, Generic, Hashable, Iterable, Mapping, TypeVar
 
-from services.cowork_agent.adapters.contract import RuntimeFailure
+from services.cowork_agent.adapters.contract import ModelInfo, RuntimeFailure
+from services.storage.atomic_write import write_json_atomic
+from services.storage.layout import cache_dir
+
+log = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
 #: How long an outcome that isn't an answer is kept before the CLI is asked again (seconds).
 RETRY_AFTER_S = 30.0
+#: Where a ``persist`` probe's last answer is saved, one ``<name>.json`` each (a cache: safe to delete).
+SAVED_DIR = "kept-probes"
+_UNREAD = object()
+
+
+def _digest(key: Hashable) -> str:
+    """The key as saved: a digest, so nothing it holds (a path, an env digest) is written out."""
+    return hashlib.sha256(json.dumps(key, default=repr).encode()).hexdigest()
+
+
+def _saved_path(name: str):
+    return cache_dir() / SAVED_DIR / f"{name}.json"
+
+
+def _read_saved(name: str, restore: Callable[[Any], Any]) -> tuple[str, Any] | None:
+    try:
+        raw = json.loads(_saved_path(name).read_text(encoding="utf-8"))
+        return raw["key"], restore(raw["answer"])
+    except FileNotFoundError:
+        return None
+    except Exception as exc:        # a damaged or older cache file: ignored, the next answer replaces it
+        log.info("kept probe %s: its saved answer isn't readable (%s)", name, exc)
+        return None
+
+
+def saved_models(raw: Any) -> list[ModelInfo]:
+    """A saved model list read back (``restore`` for a runtime's models probe)."""
+    return [ModelInfo.from_dict(row) for row in raw]
+
+
+def _write_saved(name: str, digest: str, answer: Any) -> None:
+    try:
+        write_json_atomic(_saved_path(name), {"key": digest, "answer": json.loads(json.dumps(
+            answer, default=lambda o: dataclasses.asdict(o) if dataclasses.is_dataclass(o) else repr(o)))})
+    except Exception as exc:        # a cache: the answer still stands in memory
+        log.warning("kept probe %s: its answer wasn't saved (%s)", name, exc)
 
 
 def stamp(paths: Iterable[str | os.PathLike[str]], env: Mapping[str, str] | None = None) -> tuple[Hashable, ...]:
@@ -126,13 +171,18 @@ class KeptProbe(Generic[T]):
     ``what`` names what it reads, for those messages. ``answer_for_s``: an
     answer is also read again after that long (None: only when the key
     moves). The durations may be callables, read when used. ``forget`` never waits: a probe
-    running then is neither kept nor shared with a caller after it."""
+    running then is neither kept nor shared with a caller after it. ``persist`` (a file name) saves each
+    answer with a digest of its key (``restore`` reads one back); after a restart, a caller that would wait
+    on the first probe under that same key gets the saved answer at once, and the probe's answer replaces it."""
 
     def __init__(self, what: str, *, retry_after_s: float | Callable[[], float] = RETRY_AFTER_S,
                  answer_for_s: float | Callable[[], float] | None = None,
                  wait_s: float | Callable[[], float] | None = None,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 persist: str | None = None, restore: Callable[[Any], T] | None = None) -> None:
         self._what = what
+        self._persist, self._restore = persist, restore
+        self._saved: Any = _UNREAD if persist else None     # (key digest, answer) from the last run, once read
         self._retry_after_s, self._answer_for_s = retry_after_s, answer_for_s
         self._wait_s, self._clock = wait_s, clock
         self._lock = threading.Lock()           # guards the fields below; never held across an await
@@ -144,6 +194,8 @@ class KeptProbe(Generic[T]):
         """The answer kept under ``key``, else ``probe()``'s, then kept.
         ``fresh``: a kept answer isn't taken (a kept failure and a running
         probe still are)."""
+        if self._saved is _UNREAD:
+            self._saved = await asyncio.to_thread(_read_saved, self._persist, self._restore or (lambda raw: raw))
         with self._lock:
             kept = self._kept if _found(self._kept, key, self._clock(), _value(self._retry_after_s),
                                         _value(self._answer_for_s)) else None
@@ -165,6 +217,8 @@ class KeptProbe(Generic[T]):
                                                f"{_value(self._retry_after_s):g} s; not asked again yet)",
                                  retryable=True)
         if shared is not None:
+            if self._saved is not None and self._saved[0] == _digest(key):
+                return self._saved[1]           # the last run's answer under this key, while the probe reads anew
             return await self._wait(shared)
         try:
             outcome = await probe()
@@ -176,6 +230,9 @@ class KeptProbe(Generic[T]):
             raise
         self._settle(mine, epoch, (key, outcome, self._clock(), True))
         mine.set_result(outcome)
+        if self._persist:
+            self._saved = None                  # this run's answer stands in memory from now on
+            await asyncio.to_thread(_write_saved, self._persist, _digest(key), outcome)
         return outcome
 
     def _settle(self, mine: concurrent.futures.Future, epoch: int, kept: tuple | None) -> None:

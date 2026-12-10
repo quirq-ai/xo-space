@@ -29,7 +29,7 @@ from services.cowork_agent.adapters.claude_code.runtime.account import (
 from services.cowork_agent.adapters.claude_code.runtime.command import credential_ask_rules
 from services.cowork_agent.adapters.claude_code.runtime.env import session_env
 from services.cowork_agent.adapters.claude_code.runtime.session import ClaudeSession
-from services.cowork_agent.adapters.kept_check import KeptProbe
+from services.cowork_agent.adapters.kept_check import KeptProbe, saved_models
 from services.cowork_agent.adapters.claude_code.lifecycle import CLI_PATH_ENV, DEFAULT_BINARY, find_binary  # noqa: F401 - re-exported
 from services.cowork_agent.adapters.contract import (
     CONTRACT_VERSION,
@@ -86,7 +86,8 @@ class ClaudeRuntime:
         self._probed = KeptProbe[tuple[str, dict]]("claude's version and login", retry_after_s=0)
         self._models = KeptProbe[list[ModelInfo]](
             "claude's model list", retry_after_s=lambda: MODELS_FAILURE_TTL_S,
-            wait_s=lambda: probe.INITIALIZE_PROBE_TIMEOUT_S + probe.KILL_GRACE_S)
+            wait_s=lambda: probe.INITIALIZE_PROBE_TIMEOUT_S + probe.KILL_GRACE_S, persist="claude_code-models",
+            restore=saved_models)
         self._cli_version: str | None = None
 
     @property

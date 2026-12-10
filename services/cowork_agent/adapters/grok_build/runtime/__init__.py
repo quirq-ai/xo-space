@@ -11,7 +11,7 @@ import tempfile
 from services.cowork_agent.acp.runtime import AcpRuntime
 from services.cowork_agent.adapters.contract import ModelInfo, RuntimeFailure
 from services.cowork_agent.adapters.env_whitelist import base_env
-from services.cowork_agent.adapters.kept_check import KeptProbe, stamp
+from services.cowork_agent.adapters.kept_check import KeptProbe, saved_models, stamp
 from services.cowork_agent.adapters.questions import native_answer, options as question_options
 from services.cowork_agent.adapters.grok_build import lifecycle
 from services.cowork_agent.adapters.grok_build.lifecycle import AUTH_ENV, BINARIES, EXTRA_ENV, PATH_ENV
@@ -47,7 +47,8 @@ class GrokRuntime(AcpRuntime):
         super().__init__()
         self._models = KeptProbe[list[ModelInfo]]("Grok's model list", retry_after_s=MODELS_FAILURE_TTL_S,
                                                    wait_s=model_probe.TIMEOUT_S + model_probe.DELETE_TIMEOUT_S
-                                                   + KEEP_WAITING_S)
+                                                   + KEEP_WAITING_S, persist="grok_build-models",
+                                                   restore=saved_models)
 
     async def models(self):
         binary = self.binary()

@@ -79,7 +79,7 @@ from services.cowork_agent.storm.control.halt import EVENT as HALT_EVENT
 from services.cowork_agent.storm.control.halt import Halted
 from services.cowork_agent.storm.engine import admission, records
 from services.cowork_agent.storm.engine.admission import Candidate, Pool, Wait
-from services.cowork_agent.storm.engine.catalog import Catalog, effort_label
+from services.cowork_agent.storm.engine.catalog import Catalog, Catalogs
 from services.cowork_agent.storm.engine.model import (
     IMAGE_INPUT_MAX_BYTES,
     PERSON_MESSAGE,
@@ -257,6 +257,7 @@ class Engine:
         #: never raise.
         self.advisory = advisory or space_advisory.current()
         self.xo_ports = xo_ports
+        self.catalogs = Catalogs()              # each runtime's last good catalog, for effort labels
         self.project_config_paths: tuple[str, ...] = ()
         self.main_checkout_config_paths: tuple[str, ...] = ()
         self._runtimes = runtimes
@@ -2263,7 +2264,7 @@ class Engine:
         catalog = None
         if model is not None or effort is not None:
             try:
-                catalog = Catalog.of(runtime.name, await runtime.models())
+                catalog = await self.catalogs.read(runtime)
             except c.RuntimeFailure as exc:
                 raise SessionRefused("runtime_unavailable", exc.message, status=503) from exc
             if model is not None and catalog.model(model) is None:
@@ -2288,15 +2289,15 @@ class Engine:
         live = self._live.get(session_id)
         turn = live.facts.turn if live else None
         runtime = self._runtimes(agent)
-        running = live.session.running() if live and live.session and hasattr(live.session, "running") else None
+        running = live.session.running() if live and live.session else None
         return {
             "id": session_id, "seq": seq, "chat_id": chat_id, "thread_ts": thread_ts, "role": role,
             "preset": preset, "agent": agent, "pool": pool, "model": spec.get("model"), "effort": spec.get("effort"),
-            "effort_label": effort_label(agent, spec.get("model"), spec.get("effort")),
+            "effort_label": self.catalogs.label(agent, spec.get("model"), spec.get("effort")),
             "permission_mode": (spec.get("permissions") or {}).get("mode"), "cwd": spec.get("cwd"),
             "native_id": native_id, "state": status, "epoch": epoch, "recycle_pending": bool(recycle),
             "paused": paused, "retired_at": retired_at, "created_at": created_at, "updated_at": updated_at,
-            "running": {"model": running[0], "effort": running[1], "effort_label": effort_label(agent, *running)}
+            "running": {"model": running[0], "effort": running[1], "effort_label": self.catalogs.label(agent, *running)}
             if running else None,
             "current_turn": {"id": turn.id, "origin": turn.origin} if turn else None,
             "live_runs": len(live.facts.runs) if live else 0,

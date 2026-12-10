@@ -138,7 +138,7 @@ async def create_job(t: ToolCall) -> dict[str, Any]:
     if rule is not None:
         payload = {**checked, "schedule": rule}     # as checked: the rule with its zone, an interval as every_seconds
     _agent, runtime = await t.chats.runtime_for(agent, "run this job")
-    await check_pin(runtime, {}, {"model": model, "effort": effort})
+    await check_pin(runtime, {}, {"model": model, "effort": effort}, t.chats.engine.catalogs)
     when = schedule.words({**job, "schedule": rule}, job["every_seconds"])
     chosen = ", ".join(part for part in (agent, model and f"model {model}", effort and f"effort {effort}") if part)
     where = f"{project} with {chosen}" if chosen else project

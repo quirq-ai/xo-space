@@ -23,7 +23,6 @@ from typing import Any, Mapping
 from services.cowork_agent.storm.chats import Chats, ChatRefused, check_pin, memory, projects, router, rows
 from services.cowork_agent.storm.chats import catchup, chat_permissions, deletion, live_coordinator, thread_scope
 from services.cowork_agent.storm.engine import Writes
-from services.cowork_agent.storm.engine.catalog import effort_label
 from services.cowork_agent.storm.presets.common import DEFAULT_SETTING, SETTING_TO_MODE
 from services.cowork_agent.storm.runs.operations import counts as run_counts
 from services.errors import ServiceError
@@ -93,7 +92,7 @@ async def update_chat(chats: Chats, chat_id: str, *, routing: Any = UNSET, agent
     if wanted:
         target = wanted.get("agent", pin.get("agent"))
         _agent, runtime = await chats.runtime_for(target, "run this chat's coordinator")
-        stored = await check_pin(runtime, pin, wanted)
+        stored = await check_pin(runtime, pin, wanted, engine.catalogs)
         reset = stored.pop("effort_reset", None)
 
     def save(w: Writes) -> None:
@@ -225,19 +224,19 @@ async def list_threads(chats: Chats, chat_id: str, ts: str | None = None) -> lis
     found = await chats.engine.store.read(lambda conn: _threads(conn, chat_id, ts))
     live = await chats.engine.get_sessions(t["session_id"] for t in found)
     runs = await run_counts(chats.engine, [t["session_id"] for t in found])
-    return [{**t, "runs": runs[t["session_id"]], "pin": _labelled(t["pin"], live.get(t["session_id"])),
+    return [{**t, "runs": runs[t["session_id"]], "pin": _labelled(chats, t["pin"], live.get(t["session_id"])),
              "busy": bool(live[t["session_id"]]["busy"]) if t["session_id"] in live else False,
              "session": {k: live[t["session_id"]][k] for k in ("state", "agent", "model", "effort", "effort_label",
                                                                 "running", "live_runs", "paused", "busy", "waiting")}
              if t["session_id"] in live else None} for t in found]
 
 
-def _labelled(pin: Mapping[str, Any], session: Mapping[str, Any] | None) -> dict[str, Any]:
+def _labelled(chats: Chats, pin: Mapping[str, Any], session: Mapping[str, Any] | None) -> dict[str, Any]:
     """A thread's pin with its effort's CLI label (its session's agent's catalog), when it pins an effort."""
     if not pin.get("effort"):
         return dict(pin)
     agent = pin.get("agent") or (session or {}).get("agent")
-    return {**pin, "effort_label": effort_label(agent, pin.get("model"), pin["effort"])}
+    return {**pin, "effort_label": chats.engine.catalogs.label(agent, pin.get("model"), pin["effort"])}
 
 
 async def _apply_permissions(chats: Chats, chat: Mapping[str, Any], thread_ts: str | None, *,

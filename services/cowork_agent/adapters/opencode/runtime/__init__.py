@@ -11,7 +11,7 @@ from pathlib import Path
 from services.cowork_agent.acp.runtime import AcpRuntime
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.env_whitelist import base_env
-from services.cowork_agent.adapters.kept_check import KeptProbe, stamp
+from services.cowork_agent.adapters.kept_check import KeptProbe, saved_models, stamp
 from services.cowork_agent.registry.agent_registry import get_agent
 from services.cowork_agent.adapters.opencode import history, lifecycle, local_models, model_servers
 from services.cowork_agent.adapters.opencode.lifecycle import BINARIES, PATH_ENV
@@ -45,7 +45,8 @@ class OpencodeRuntime(AcpRuntime):
     def __init__(self):
         super().__init__()
         self._models = KeptProbe[list[c.ModelInfo]]("OpenCode's model list", retry_after_s=MODELS_FAILURE_TTL_S,
-                                                       wait_s=probe.MAX_PROBE_S + probe.DELETE_TIMEOUT_S + KEEP_WAITING_S)
+                                                       wait_s=probe.MAX_PROBE_S + probe.DELETE_TIMEOUT_S + KEEP_WAITING_S,
+                                                       persist="opencode-models", restore=saved_models)
         self._unread = 0
 
     @property
