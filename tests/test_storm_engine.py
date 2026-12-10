@@ -12,6 +12,7 @@ import unittest
 import unittest.mock
 
 from services.cowork_agent.adapters import contract as c
+from services.cowork_agent.storm.engine.catalog import Catalog
 from services.cowork_agent.adapters.claude_code.runtime import ClaudeRuntime
 from services.cowork_agent.adapters.codex.runtime.core import CodexRuntime
 from tests.fakes import claude, expect, install, scenario
@@ -79,8 +80,13 @@ class TurnTests(EngineTestCase):
         live = engine._live[sid]
         view = await engine.get_session(sid)
         self.assertEqual((view["running"]["model"], view["running"]["effort"]), live.session.running())
+        # The label is the CLI's word from the agent's last read catalog (process-wide): read one here, so the
+        # view doesn't depend on which test read that agent's catalog before.
+        Catalog.of(view["agent"], [c.ModelInfo(id="m-1", effort_options=(c.EffortOption(id="high", label="High"),))])
         with unittest.mock.patch.object(live.session, "running", return_value=("m-1", "high")):
-            self.assertEqual((await engine.get_session(sid))["running"], {"model": "m-1", "effort": "high", "effort_label": None})
+            self.assertEqual((await engine.get_session(sid))["running"], {"model": "m-1", "effort": "high", "effort_label": "High"})
+            Catalog.of(view["agent"], [c.ModelInfo(id="m-1")])           # listed without that effort: no label
+            self.assertIsNone((await engine.get_session(sid))["running"]["effort_label"])
 
     async def test_view_running_none_when_cold(self) -> None:
         kit = self.kit
