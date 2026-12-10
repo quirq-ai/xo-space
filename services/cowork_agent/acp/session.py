@@ -484,6 +484,8 @@ class AcpSession:
             return next((o.get("currentValue") for o in self._options if isinstance(o, dict) and match(o)), None)
         model = value(lambda o: o.get("category") == "model" or o.get("id") == "model") or self._current_model
         effort = value(lambda o: self.effort_option is not None and o.get("id") == self.effort_option)
+        if self.effort_option is None:
+            effort = self.spec.effort       # no effort option to read: the effort it was launched with
         return (model if isinstance(model, str) else None, effort if isinstance(effort, str) else None)
 
     async def update(self, **changes):

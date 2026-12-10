@@ -29,7 +29,7 @@ def effort(args: Mapping[str, Any], key: str = "effort") -> str | None:
     value = text(args, key, required=False, limit=EFFORT_ID_MAX)
     if value is not None and not re.fullmatch(EFFORT_ID_PATTERN, value):
         raise CommsError("invalid_argument", f"{key} is the CLI's effort id: lowercase letters, digits, '_' and "
-                                             "'-'; the runtime's catalog lists them.")
+                                             "'-', starting with a letter or digit; the runtime's catalog lists them.")
     return value
 
 

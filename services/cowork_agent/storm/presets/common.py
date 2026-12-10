@@ -63,7 +63,8 @@ class Intelligence:
 
     def informed(self, catalog: Any) -> "Intelligence":
         """This choice with its model's efforts and default from ``catalog`` (no model: the default model's)."""
-        found = catalog.model(self.model) or next((m for m in catalog.models if m.is_default), None)
+        found = (catalog.model(self.model) if self.model is not None
+                 else next((m for m in catalog.models if m.is_default), None))
         return dataclasses.replace(self, efforts=tuple(catalog.efforts(self.model)),
                                    default_effort=found.default_effort if found is not None else None)
 

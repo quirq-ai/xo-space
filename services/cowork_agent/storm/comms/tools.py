@@ -179,12 +179,14 @@ TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
                         "(cite their message in context_message_ids). It sends the thread's content to the new "
                         "runtime's provider. To change only a thread's model or effort, use change_thread_setup.",
                         _schema({"thread_id": _t(), "agent": _t(WORD_MAX), "reason": _t(WORD_MAX),
-                                 "model": _t(WORD_MAX), "effort": _t(WORD_MAX), "instructions": _t(),
+                                 "model": _t(WORD_MAX), "effort": {**_t(EFFORT_ID_MAX), "pattern": EFFORT_ID_PATTERN},
+                                 "instructions": _t(),
                                  "context_message_ids": _IDS}, ("thread_id", "reason"))),
     "change_thread_setup": ("act", "Change a thread's model, effort or both in place, from its runtime's catalog: "
                             "it keeps its session, context, folder and task. applies says whether it takes effect "
                             "now or at the thread's next turn (a turn is running).",
-                            _schema({"thread_id": _t(), "model": _t(WORD_MAX), "effort": _t(WORD_MAX)},
+                            _schema({"thread_id": _t(), "model": _t(WORD_MAX),
+                                     "effort": {**_t(EFFORT_ID_MAX), "pattern": EFFORT_ID_PATTERN}},
                                     ("thread_id",))),
     "stop_thread": ("act", "Stop a thread's running turn and its sub-agents, with nothing sent after it: for work "
                     "that is abandoned or moving elsewhere. The thread keeps its session and can be resumed with "

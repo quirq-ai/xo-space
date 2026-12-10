@@ -721,7 +721,7 @@ async def change_thread_setup(t: ToolCall) -> dict[str, Any]:
     """Change one of the coordinator's threads' model or effort on its own session (``Engine.update``)."""
     thread_id = a.text(t.args, "thread_id")
     model = a.text(t.args, "model", required=False, limit=WORD_MAX)
-    effort = a.text(t.args, "effort", required=False, limit=WORD_MAX)
+    effort = a.effort(t.args)
     if model is None and effort is None:
         raise CommsError("missing_argument", "Pass model, effort or both.")
     thread = await t.engine.store.read(lambda conn: _thread(conn, t, thread_id))
@@ -752,7 +752,7 @@ async def continue_thread(t: ToolCall) -> dict[str, Any]:
     reason = a.text(t.args, "reason", limit=WORD_MAX)
     agent = a.text(t.args, "agent", required=False, limit=WORD_MAX)
     model = a.text(t.args, "model", required=False, limit=WORD_MAX)
-    effort = a.text(t.args, "effort", required=False, limit=WORD_MAX)
+    effort = a.effort(t.args)
     instructions = a.text(t.args, "instructions", required=False)
     message_ids = a.ids(t.args, "context_message_ids", limit=MAX_CITED)
     chat = await t.chats.chat(caller.chat_id)

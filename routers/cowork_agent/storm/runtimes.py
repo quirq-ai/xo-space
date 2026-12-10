@@ -105,12 +105,12 @@ async def runtime_models(name: str) -> dict:
     catalog = Catalog.of(name, models)
     offered = {m.id for m in catalog.offered()}
     rows = [{**dataclasses.asdict(m), "offered": m.id in offered} for m in models]
-    for m in models:     # an old pin's id still renders: a row per alias, never offered
+    for m in models:     # an old pin's id still renders: a row per alias in the full row shape, never offered
         for alias, implied in m.aliases.items():
             option = next((o for o in m.effort_options if o.id == implied), None)
-            rows.append({"id": alias, "name": m.name, "efforts": [implied] if implied else [],
+            rows.append({**dataclasses.asdict(m), "id": alias, "efforts": [implied] if implied else [],
                          "effort_options": [dataclasses.asdict(option)] if option else [],
-                         "offered": False, "alias_of": m.id})
+                         "is_default": False, "family_default": False, "offered": False, "alias_of": m.id})
     chosen = runtime.features().features.get("models")
     return {"name": name, "models": rows, "default_is_last_used": getattr(chosen, "behaviour", None) == "default_is_last_used"}
 

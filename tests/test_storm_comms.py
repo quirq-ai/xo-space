@@ -999,6 +999,19 @@ class SchemaLimitTests(unittest.TestCase):
 
     READS = re.compile(r'a\.(text|ids)\(t\.args, "(\w+)"[^)]*?(?:limit=([\w.]+))?\)')
 
+    def test_every_tool_takes_effort_in_one_shape(self) -> None:
+        import inspect
+
+        from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, EFFORT_ID_PATTERN
+        from services.cowork_agent.storm.comms import talk
+        taking = sorted(tool for tool, (_k, _d, schema) in tools.TOOLS.items() if "effort" in schema["properties"])
+        self.assertEqual(taking, ["change_thread_setup", "continue_thread", "create_job", "create_task"])
+        for tool in taking:
+            with self.subTest(tool=tool):
+                prop = tools.TOOLS[tool][2]["properties"]["effort"]
+                self.assertEqual((prop.get("pattern"), prop.get("maxLength")), (EFFORT_ID_PATTERN, EFFORT_ID_MAX))
+        self.assertNotIn('a.text(t.args, "effort"', inspect.getsource(talk))
+
     def test_each_argument_states_the_limit_its_handler_checks(self) -> None:
         import inspect
 

@@ -251,6 +251,14 @@ class PresetSpecTests(unittest.TestCase):
         self.assertIsNone(build("thread").spec.effort)
 
 
+    def test_an_unlisted_model_never_borrows_the_default_models_effort(self) -> None:
+        from services.cowork_agent.storm.engine.catalog import Catalog
+        catalog = Catalog.of("rt", [c.ModelInfo(id="d", is_default=True, default_effort="high",
+                                                effort_options=c.EffortOption.plain("low", "high"))])
+        self.assertEqual(Intelligence(model="gone").informed(catalog).default_effort, None)
+        self.assertEqual(Intelligence().informed(catalog).default_effort, "high")
+
+
 class PluggableTests(unittest.TestCase):
     def test_no_preset_branches_on_the_agent(self) -> None:
         for name in presets.PRESETS:

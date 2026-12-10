@@ -945,7 +945,7 @@ class ModelSwitchTests(EngineTestCase):
         view = await engine.get_session(sid)
         self.assertEqual((view["model"], view["effort"]), ("grok-4.7", "xhigh"))
 
-    async def test_a_refused_reset_is_reported_not_applied_never_update_refused(self) -> None:
+    async def test_a_refused_reset_is_kept_and_respawns_never_update_refused(self) -> None:
         kit = self.kit
         kit.scenario(self.started(*claude.text_turn(SID, "ok"), claude.idle(SID), {"sleep": 5}))
         engine = await self.boot()
@@ -961,8 +961,10 @@ class ModelSwitchTests(EngineTestCase):
                               note="a sub-agent runs")))
         live.update = update
         view = await engine.update(sid, model="grok-4.5")             # no update_refused: effort wasn't sent
-        self.assertEqual((view["model"], view["effort"]), ("grok-4.5", "xhigh"))
-        self.assertEqual((view["effort_reset"]["to"], view["effort_reset"]["applied"]), ("high", False))
+        # Kept as reset, never the old unlisted effort: the process is released and the next turn starts on it.
+        self.assertEqual((view["model"], view["effort"]), ("grok-4.5", "high"))
+        self.assertEqual((view["effort_reset"]["to"], view["effort_reset"]["applied"]), ("high", True))
+        self.assertTrue(live.respawn or live.ended)
 
     async def test_resumed_alias_effort_change(self) -> None:
         engine = await self.boot()

@@ -207,8 +207,10 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         body = await self._models_body([c.ModelInfo(
             id="m", name="M", effort_options=c.EffortOption.plain("low", "high"), aliases={"m-high": "high", "m-plain": None})])
         rows = {m["id"]: m for m in body["models"]}
-        self.assertEqual(rows["m-high"], {"id": "m-high", "name": "M", "efforts": ["high"], "offered": False, "alias_of": "m",
+        self.assertEqual(rows["m-high"], {**rows["m"], "id": "m-high", "efforts": ["high"], "offered": False, "alias_of": "m",
+                                          "is_default": False, "family_default": False,
                                           "effort_options": [{"id": "high", "label": "high", "description": None}]})
+        self.assertEqual(set(rows["m-plain"]) - {"alias_of"}, set(rows["m"]))     # every row has one shape
         self.assertEqual((rows["m-plain"]["efforts"], rows["m-plain"]["effort_options"]), ([], []))
         self.assertTrue(rows["m"]["offered"])
         self.assertNotIn("alias_of", rows["m"])

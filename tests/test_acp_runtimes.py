@@ -36,6 +36,17 @@ class PermissionModeTests(unittest.TestCase):
             self.assertEqual(caught.exception.report.weakest("permissions.mode").support, "refused")
 
 
+class RunningTests(unittest.TestCase):
+    def test_a_cli_with_no_effort_option_reports_the_effort_it_was_launched_with(self):
+        from services.cowork_agent.acp.session import AcpSession
+        session = object.__new__(AcpSession)
+        session.spec = c.SessionSpec(cwd="/work", model="m", effort="high")
+        session._options, session._current_model = [], "m"
+        self.assertEqual(session.running(), ("m", "high"))
+        session.effort_option = "effort"
+        self.assertEqual(session.running(), ("m", None))       # it has one: what the CLI says, nothing else
+
+
 class ObservationTests(unittest.TestCase):
     def test_messages_and_prompt_details(self):
         with tempfile.TemporaryDirectory() as tmp:
