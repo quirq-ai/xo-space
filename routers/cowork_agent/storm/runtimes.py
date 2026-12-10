@@ -110,7 +110,7 @@ async def runtime_models(name: str) -> dict:
             options = [o for o in m.effort_options if o.id == implied] if implied else list(m.effort_options)
             rows.append({**dataclasses.asdict(m), "id": alias, "efforts": [o.id for o in options],
                          "effort_options": [dataclasses.asdict(o) for o in options],
-                         "default_effort": implied or m.default_effort, "aliases": {},
+                         "default_effort": (implied if options else None) if implied else m.default_effort, "aliases": {},
                          "is_default": False, "family_default": False, "offered": False, "alias_of": m.id})
     chosen = runtime.features().features.get("models")
     return {"name": name, "models": rows, "default_is_last_used": getattr(chosen, "behaviour", None) == "default_is_last_used"}

@@ -2213,7 +2213,7 @@ class Engine:
             if model is not None and catalog.model(model) is None:
                 raise SessionRefused("unsupported_model", f"{model} isn't one of {runtime.name}'s models: "
                                                           f"{', '.join(sorted(m.id for m in catalog.models))}.")
-            if effort is not None and catalog.problem(model or spec.model, effort) == "unsupported_effort":
+            if effort is not None and catalog.problem(model or spec.model, effort) is not None:
                 efforts = catalog.efforts(model or spec.model)
                 raise SessionRefused("unsupported_effort", f"Effort {effort} isn't offered here: "
                                                            f"{', '.join(efforts) or 'none'}.")

@@ -67,8 +67,9 @@ class Intelligence:
                  else next((m for m in catalog.models if m.is_default), None))
         efforts = tuple(catalog.efforts(self.model))
         # No efforts listed: unread ones (the CLI judges) when the catalog says so, else none to pass.
+        held = found is not None or self.model is None       # a model the catalog doesn't hold keeps its pin
         return dataclasses.replace(self, efforts=efforts, default_effort=found.default_effort if found else None,
-                                   takes_effort=self.takes_effort and bool(efforts or catalog.unknown_efforts(self.model)))
+                                   takes_effort=self.takes_effort and (not held or bool(efforts or catalog.unknown_efforts(self.model))))
 
 
 @dataclass(frozen=True)

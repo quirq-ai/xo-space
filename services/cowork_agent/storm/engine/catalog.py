@@ -29,7 +29,7 @@ def _storable(m: ModelInfo) -> ModelInfo:
         return m
     return dataclasses.replace(m, effort_options=kept, takes_effort=m.takes_effort and bool(kept),
                                default_effort=m.default_effort if _fits(m.default_effort) else None,
-                               aliases={a: e for a, e in m.aliases.items() if e is None or _fits(e)})
+                               aliases={a: e if _fits(e) else None for a, e in m.aliases.items()})
 
 
 @dataclass(frozen=True)

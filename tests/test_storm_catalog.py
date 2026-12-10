@@ -57,7 +57,7 @@ def test_an_effort_id_xo_cant_hold_is_never_listed():
     odd = M("odd", effs=("Ultra Max",))
     cat = Catalog.of("rt", [big, odd])
     assert cat.efforts("big") == ("high",) and cat.model("big").default_effort is None
-    assert dict(cat.model("big").aliases) == {"big-hi": "high"}
+    assert dict(cat.model("big").aliases) == {"big-45": None, "big-hi": "high"}     # an old pin still resolves
     assert cat.model("odd").takes_effort is False and cat.problem("odd", "ultra") == "unsupported_effort"
 
 
