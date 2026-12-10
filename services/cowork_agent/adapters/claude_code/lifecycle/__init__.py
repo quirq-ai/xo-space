@@ -8,7 +8,8 @@ import os
 from pathlib import Path
 
 from services.cowork_agent.adapters.claude_code.adapter import ClaudeCodeAdapter, config_file
-from services.cowork_agent.adapters.claude_code.lifecycle.login import account_fingerprint, api_key_login, logged_in
+from services.cowork_agent.adapters.claude_code.lifecycle.login import (account_fingerprint, api_key_login, logged_in,
+                                                                    signed_in_email)
 from services.cowork_agent.adapters.claude_code.lifecycle.signin import LEGACY, SIGN_IN
 from services.cowork_agent.adapters.cli_status import resolve_binary
 from services.runtime_lifecycle.contract import LifecycleSpec
@@ -35,4 +36,4 @@ def _account() -> str | None:
 
 
 SPEC = LifecycleSpec(title="Claude", binary=find_binary, logged_in=logged_in, account=_account,
-                     via_api_key=api_key_login, sign_in=SIGN_IN, legacy=LEGACY)
+                     via_api_key=api_key_login, email=signed_in_email, sign_in=SIGN_IN, legacy=LEGACY)

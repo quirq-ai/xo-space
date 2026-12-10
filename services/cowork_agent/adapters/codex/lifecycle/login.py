@@ -115,9 +115,20 @@ def credential() -> Credential | None:
     access = tokens.get("access_token") or tokens.get("id_token")
     if not isinstance(access, str) or not access:
         return None
-    claims = _jwt_claims(tokens.get("id_token"))
-    exp = claims.get("exp")
-    return Credential(access=access, refresh=tokens.get("refresh_token") or None,
-                      email=claims.get("email") if isinstance(claims.get("email"), str) else None,
+    exp = _jwt_claims(tokens.get("id_token")).get("exp")
+    return Credential(access=access, refresh=tokens.get("refresh_token") or None, email=_id_email(tokens),
                       expires_ms=int(exp) * 1000 if isinstance(exp, (int, float)) else None,
                       release=lambda: path.unlink(missing_ok=True))
+
+
+def _id_email(tokens: Mapping[str, Any]) -> str | None:
+    email = _jwt_claims(tokens.get("id_token")).get("email")
+    return email if isinstance(email, str) and email else None
+
+
+def signed_in_email(home: Path, environ: Mapping[str, str] | None = None) -> str | None:
+    """The email of codex's ChatGPT login (its ``id_token``); None on an API key."""
+    if api_key_login(home, environ):
+        return None
+    auth = read_auth(home)
+    return _id_email(_tokens(auth)) if auth and not auth.get("unreadable") else None

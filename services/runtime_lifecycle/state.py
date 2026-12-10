@@ -4,11 +4,13 @@ its local login check and the job XO runs on it, if any."""
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from services.cowork_agent.registry.agent_registry import installed
 from services.runtime_lifecycle import jobs
 from services.runtime_lifecycle.registry import ACTIONS, Runtime
 
+log = logging.getLogger(__name__)
 _RUNNING = {"install": "installing", "update": "updating", "uninstall": "uninstalling"}
 
 
@@ -24,7 +26,8 @@ async def state(rt: Runtime, *, version: str | None = None, read_login: bool = T
     else:
         signed_in = is_installed and await asyncio.to_thread(rt.spec.logged_in)
         word = "signed_in" if signed_in else "installed" if is_installed else "not_installed"
-    out: dict = {"name": rt.name, "state": word, "installed": is_installed, "signed_in": signed_in,
+    email = await asyncio.to_thread(_email, rt) if signed_in else None
+    out: dict = {"name": rt.name, "state": word, "installed": is_installed, "signed_in": signed_in, "email": email,
                  "actions": [a for a in ACTIONS if rt.command(a)] + (["sign_in"] if rt.spec.sign_in else [])}
     job = jobs.last(rt.name)
     if job is not None and (job.status == "failed" or (job.status == "running" and job.action in _RUNNING)):
@@ -33,3 +36,12 @@ async def state(rt: Runtime, *, version: str | None = None, read_login: bool = T
         note = rt.spec.update_note(version)
         out.update(version=version, needs_update=note is not None, update=note)
     return out
+
+
+def _email(rt: Runtime) -> str | None:
+    try:
+        found = rt.spec.email()
+    except Exception as exc:                # a broken reader leaves the email unknown, never the list broken
+        log.warning("runtime lifecycle: %s's email can't be read (%s)", rt.name, type(exc).__name__)
+        return None
+    return found if isinstance(found, str) and found else None

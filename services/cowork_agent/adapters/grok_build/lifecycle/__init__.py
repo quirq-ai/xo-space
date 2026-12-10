@@ -94,12 +94,26 @@ def own_login() -> bool:
     return authenticated(_probe(keys=False))
 
 
+def signed_in_email(env: Mapping[str, str] | None = None) -> str | None:
+    """The email of its stored login (it outranks ``XAI_API_KEY``): one person's, and not lapsed."""
+    env = base_env(names=EXTRA_ENV + AUTH_ENV) if env is None else env
+    if _lapsed(env):
+        return None
+    try:
+        logins = json.loads(login_files(env)[0].read_text())
+    except (OSError, ValueError):
+        return None
+    entries = logins.values() if isinstance(logins, dict) else ()
+    found = {e.get("email") for e in entries if isinstance(e, dict) and isinstance(e.get("email"), str)} - {""}
+    return found.pop() if len(found) == 1 else None
+
+
 def auth_url(line: str) -> str | None:
     found = _LINK.search(line)
     return found.group(0) if found else None
 
 
 SPEC = LifecycleSpec(title="Grok Build", binary=find_binary, logged_in=logged_in, forget=forget_login,
-                     login_polled=False,
+                     login_polled=False, email=signed_in_email,
                      sign_in=SignIn(style="device_code", argv=("login", "--device-auth"), auth_url=auth_url,
                                     landed=own_login, relogin=True))

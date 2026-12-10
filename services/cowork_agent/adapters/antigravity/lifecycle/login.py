@@ -81,6 +81,16 @@ def account_fingerprint(environ: Mapping[str, str] | None = None) -> str | None:
     return None
 
 
+def signed_in_email(environ: Mapping[str, str] | None = None) -> str | None:
+    """The email of agy's own Google login; None when a key or ADC runs it."""
+    environ = os.environ if environ is None else environ
+    if api_key_login(environ):
+        return None
+    data = _token(environ)
+    email = data.get("id_token_email") if isinstance(data, dict) else None
+    return email if isinstance(email, str) and email else None
+
+
 def api_key_login(environ: Mapping[str, str] | None = None) -> bool:
     """Whether agy runs on a key or cloud credentials (billed per use), not its own sign-in."""
     environ = os.environ if environ is None else environ

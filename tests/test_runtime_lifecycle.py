@@ -423,7 +423,7 @@ class StateTest(Fake):
     async def test_states_and_actions(self) -> None:
         rt = self.runtime({"update": {"command": ["{binary}", "update"]}})
         self.assertEqual(await state(rt, version="1.2.3"), {
-            "name": "fake", "state": "installed", "installed": True, "signed_in": False,
+            "name": "fake", "state": "installed", "installed": True, "signed_in": False, "email": None,
             "actions": ["update", "sign_in"], "version": "1.2.3", "needs_update": True, "update": "old"})
         self.mark.touch()
         self.assertEqual((await state(rt))["state"], "signed_in")
@@ -435,12 +435,25 @@ class StateTest(Fake):
         rt = dataclasses.replace(rt, spec=dataclasses.replace(rt.spec, login_polled=False,
                                                               logged_in=lambda: reads.append(1) or True))
         self.assertEqual(await state(rt, read_login=False), {
-            "name": "fake", "state": "checking", "installed": True, "signed_in": None, "actions": ["update", "sign_in"]})
+            "name": "fake", "state": "checking", "installed": True, "signed_in": None, "email": None,
+            "actions": ["update", "sign_in"]})
         self.assertEqual(reads, [])
         self.assertEqual((await state(rt))["state"], "signed_in")
         polled = self.runtime()                                     # a login read from files is read regardless
         self.mark.touch()
         self.assertEqual((await state(polled, read_login=False))["state"], "signed_in")
+
+    async def test_the_email_is_said_only_when_signed_in(self) -> None:
+        rt = self.runtime()
+        rt = dataclasses.replace(rt, spec=dataclasses.replace(rt.spec, email=lambda: "a@b.test"))
+        self.assertIsNone((await state(rt))["email"])
+        self.mark.touch()
+        self.assertEqual((await state(rt))["email"], "a@b.test")
+
+        def broken() -> str:
+            raise OSError("unreadable")
+        rt = dataclasses.replace(rt, spec=dataclasses.replace(rt.spec, email=broken))
+        self.assertIsNone((await state(rt))["email"])           # a broken reader doesn't break the list
 
     def test_agy_floor(self) -> None:
         from services.cowork_agent.adapters.antigravity.lifecycle import update_note
