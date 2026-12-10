@@ -289,3 +289,12 @@ def test_a_server_level_fix_lands_on_every_model_row_and_the_session_check(home)
 
 def test_no_fix_for_a_model_of_no_saved_server(home):
     assert asyncio.run(local_models.fix_for("fake/m1")) is None
+
+
+def test_a_listing_whose_data_is_not_a_list_is_empty_not_an_error(home):
+    with serve(up()):
+        save()
+    for data in (None, "x", {"id": "qwen"}):
+        with serve(Servers(p11434={"GET /v1/models": {"object": "list", "data": data}})):
+            assert asyncio.run(local_models.model_fixes()) == {LOCAL: MISSING}
+            assert asyncio.run(local_models.fix_for(LOCAL)) == MISSING

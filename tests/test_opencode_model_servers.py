@@ -353,3 +353,10 @@ def test_the_keys_file_is_written_before_the_servers_file(state):
     with mock.patch.object(ms, "write_text_durable", lambda path, text: order.append(path.name)):
         ms._write([], {})
     assert order == ["opencode-model-servers.env", "model-servers.json"]
+
+
+def test_check_treats_data_that_is_not_a_list_as_no_models(state):
+    for data in (None, "x"):
+        with serve(Servers(p11434={"GET /api/version": {}, "GET /v1/models": {"object": "list", "data": data}})):
+            result = asyncio.run(ms.check(OLLAMA, None))
+        assert result["models"] == [] and result["fix"] is None

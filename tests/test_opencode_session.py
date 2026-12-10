@@ -460,6 +460,15 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(runs[1].last_tool)
         self.assertNotEqual(session.state, "closed")
 
+    async def test_a_child_update_whose_params_are_not_a_dict_is_skipped(self):
+        cli, _host, session = await self.make("ask", cli=OpencodeCli())
+        for params in (None, ["x"], "s"):
+            cli.push({"method": "opencode/session/child_update", "params": params})
+        cli.push(child_update("ses_a", "running"))
+        await self.settle()
+        self.assertEqual([type(e).__name__ for e in self.seen(session, c.RunStarted)], ["RunStarted"])
+        self.assertNotEqual(session.state, "closed")
+
     async def test_injected_turn(self):
         cli, _host, session = await self.idle_session()
         await session.tool_hook(execution("succeeded"))

@@ -215,7 +215,8 @@ class OpencodeSession(AcpSession):
 
     def _update(self, method, params):
         if method == CHILD_UPDATE:
-            self._child_update(params)
+            if isinstance(params, dict):
+                self._child_update(params)
         else:
             super()._update(method, params)
 

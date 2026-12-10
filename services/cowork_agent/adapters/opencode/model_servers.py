@@ -185,7 +185,9 @@ def _listing_fix(status, body, title: str, base_url: str) -> str | None:
 
 
 def _listed(body) -> dict[str, dict]:
-    return {m["id"]: m for m in body.get("data", []) if isinstance(m, dict) and isinstance(m.get("id"), str)}
+    # Ollama answers "data": null when nothing is pulled: anything but a list is an empty listing
+    data = body.get("data")
+    return {m["id"]: m for m in (data if isinstance(data, list) else []) if isinstance(m, dict) and isinstance(m.get("id"), str)}
 
 
 async def listing(base_url: str, key: str | None, title: str, timeout: float) -> tuple[str | None, set[str]]:
