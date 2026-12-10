@@ -193,6 +193,9 @@ class Lifecycle:
             thread = rows.get_thread(w, chat_id, ts)
             if thread is None:
                 return
+            gone = rows.deleted(w, chat_id, ts)
+            if gone is not None and gone[1] is not None:
+                return                  # purged: its session's retirement ends no input worth a card
             items = w.execute("SELECT title, blocking FROM review_items WHERE chat_id = ? AND thread_ts = ? "
                               "AND state = 'open' ORDER BY seq", (chat_id, ts)).fetchall()
             card = cards.card(thread=thread, replies=found["replies"], failed=failed, error=error,
