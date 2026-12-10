@@ -592,16 +592,20 @@ class AcpSession(AgySession):
                                          f"{exc.message}") from exc
                 # The reply acknowledges the change. The current_mode_update may arrive later.
                 self._synced_mode = mode
-            if self.model and self.model != self._agy["model"]:
+            model, effort = self.model, self._effort
+            if model and model != self._agy["model"]:
+                row = await self._row(model)            # a legacy per-level id: agy's base model at that level
+                if row is not None and model != row.id and model in row.aliases:
+                    model, effort = row.id, effort or row.aliases[model]
+            if model and model != self._agy["model"]:
                 changed = await self._call("session/set_config_option", {"sessionId": sid, "configId": "model",
-                                                                          "value": self.model},
+                                                                          "value": model},
                                            timeout=START_TIMEOUT_S)
-                self._agy["model"], self._agy["effort"] = self.model, None
+                self._agy["model"], self._agy["effort"] = model, None
+                self._levels = None                     # the old model's levels say nothing of this one
                 if isinstance(changed, Mapping) and changed.get("configOptions"):
-                    self._levels = None
                     self._read_options(changed["configOptions"])
-                    self._agy["model"] = self.model
-            effort = self._effort
+                    self._agy["model"] = model
             if effort and effort != self._agy["effort"]:
                 if self._levels is None or effort in self._levels:
                     await self._call("session/set_config_option", {"sessionId": sid, "configId": "thought_level",
@@ -611,7 +615,7 @@ class AcpSession(AgySession):
                     offered = ", ".join(self._levels) or "none"
                     self._level_refused.append(SupportItem(
                         feature="update.effort", support="refused", mechanism="session/set_config_option thought_level",
-                        enforced_by="none", note=f"agy offers {self.model} the levels {offered}, not {effort}"))
+                        enforced_by="none", note=f"agy offers {model} the levels {offered}, not {effort}"))
                 self._agy["effort"] = effort
 
     async def _say_refused(self) -> None:

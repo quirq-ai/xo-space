@@ -86,6 +86,7 @@ from services.cowork_agent.adapters.contract import (
     Error,
     Event,
     Host,
+    ModelInfo,
     Notice,
     PermissionDecision,
     PermissionRequest,
@@ -304,15 +305,15 @@ class AgySession:
             path = await asyncio.to_thread(transcript_file, self.native_id)
             self._thinking_tail = await asyncio.to_thread(Tail(path).skip_to_end)
 
-    async def _aliases(self, model: str | None) -> Mapping[str, str | None]:
-        """agy's own ids for the model at each level (none when agy's list can't be read)."""
-        if not (model and self._effort and self._models):
-            return {}
+    async def _row(self, model: str | None) -> ModelInfo | None:
+        """agy's listed model that ``model`` is, or is an alias of (None when agy's list can't be read)."""
+        if not (model and self._models):
+            return None
         try:
             listed = await self._models()
         except RuntimeFailure:
-            return {}
-        return next((m.aliases for m in listed if model == m.id or model in m.aliases), {})
+            return None
+        return next((m for m in listed if model == m.id or model in m.aliases), None)
 
     def _missing_cwd(self) -> RuntimeFailure:
         return RuntimeFailure("spec_refused", f"the session's folder {self._spec.cwd} doesn't exist; recreate it, "
@@ -329,8 +330,10 @@ class AgySession:
                                       else None, label=f"agy session {self.id}")
         schema_file = await asyncio.to_thread(self._schema_file)
         model = self.model or spec.model
+        row = await self._row(model)
         command = a.argv(self._binary, spec, mode=self._mode, resume=resume, model=model, effort=self._effort,
-                         schema_file=schema_file, aliases=await self._aliases(model))
+                         schema_file=schema_file, aliases=row.aliases if row else None,
+                         default_effort=row.default_effort if row else None)
         loop = asyncio.get_running_loop()
         self._init = loop.create_future()
         self._planned = None

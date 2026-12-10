@@ -124,6 +124,19 @@ class ModelsTests(unittest.TestCase):
         out = a.argv("agy", spec, mode="ask", resume=None, model="other", effort="low")
         self.assertEqual((out[out.index("--model") + 1], out[out.index("--effort") + 1]), ("other", "low"))
 
+    def test_print_argv_sends_the_default_levels_alias_for_a_base_model_with_no_effort(self) -> None:
+        from services.cowork_agent.adapters.antigravity.runtime import argv as a
+        (found,) = models_from("\n".join(f"{i}\t{n}" for i, n in LIVE_MODELS))
+        spec = c.SessionSpec(cwd="/w")
+
+        def model(name, effort=None):
+            out = a.argv("agy", spec, mode="ask", resume=None, model=name, effort=effort, aliases=found.aliases,
+                         default_effort=found.default_effort)
+            return out[out.index("--model") + 1], "--effort" in out
+        self.assertEqual(model("gemini-4-hydrogen"), ("gemini-4-hydrogen-high", False))
+        self.assertEqual(model("gemini-4-hydrogen", "xhigh"), ("gemini-4-hydrogen-xhigh", False))
+        self.assertEqual(model("gemini-4-hydrogen-low"), ("gemini-4-hydrogen-low", False))     # already agy's own id
+
 
 async def wait_for(events: list, kind: type, *, count: int = 1, timeout: float = 20) -> None:
     async def seen() -> None:
