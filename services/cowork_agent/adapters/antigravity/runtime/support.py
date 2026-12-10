@@ -222,7 +222,7 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...], transport: s
     }
     if transport == "acp":
         listed.update({
-            "model": f(note="session/set_model; a change applies at once, agy carries on"),
+            "model": f(note="session/set_config_option model; a change applies at once, agy carries on"),
             "effort": f(values=EFFORTS, note="agy's thought_level, as given; a level agy doesn't list is refused"),
             "resume": f(note="session/load; a conversation agy doesn't have is reported, never replaced silently"),
             "thinking": f(note="streamed by agy", values=("off", "summary")),
@@ -231,7 +231,7 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...], transport: s
                                                               "on for it (Stop)"),
             "interrupt": f(note="session/cancel: agy ends the turn and its sub-agents, and stays up",
                            behaviour="stops_runs"),
-            "update.model": f(note="session/set_model, at once"),
+            "update.model": f(note="session/set_config_option model, at once"),
             "update.effort": f(note="session/set_config_option thought_level, at once"),
             "output_schema": f(note="--json-schema: a session with a schema runs on print mode"),
         })
