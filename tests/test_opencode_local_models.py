@@ -243,14 +243,14 @@ def test_a_slow_server_counts_as_down(monkeypatch, home):
     async def stuck(*args):
         await asyncio.sleep(5)
     monkeypatch.setattr(local_models, "UP_TIMEOUT_S", 0.05)
-    monkeypatch.setattr(ms, "listing_fix", stuck)
+    monkeypatch.setattr(ms, "listing", stuck)
     assert asyncio.run(local_models.fixes()) == {"xo-home": ms.UNREACHABLE.format(title="Ollama", base_url=OLLAMA)}
 
 
 def test_the_up_check_reads_only_the_model_list(home):
     with serve(up()):
         save()
-    servers = Servers(p11434={"GET /v1/models": {"data": [{"id": f"m{n}"} for n in range(30)]}})
+    servers = Servers(p11434={"GET /v1/models": {"data": [{"id": f"m{n}"} for n in range(30)] + [{"id": "qwen"}]}})
     with serve(servers):
         assert asyncio.run(local_models.fixes()) == {"xo-home": None}
     assert [r.url.path for r in servers.seen] == ["/v1/models"]
@@ -261,3 +261,31 @@ def test_discovered_twin_needs_a_loopback_host():
     assert local_models.discovered_twin("ollama/qwen", [here])
     assert not local_models.discovered_twin("ollama/qwen", [elsewhere])
     assert not local_models.discovered_twin("fake/m1", [here])
+
+
+MISSING = ("Ollama no longer lists qwen. Load it in Ollama again, or connect the server again to update its models.")
+
+
+def test_a_model_the_server_no_longer_lists_has_its_own_fix(home):
+    with serve(up()):
+        save()
+    with serve(Servers(p11434={"GET /v1/models": {"data": [{"id": "other"}]}})):
+        assert asyncio.run(local_models.model_fixes()) == {LOCAL: MISSING}
+        assert asyncio.run(local_models.fix_for(LOCAL)) == MISSING
+        assert asyncio.run(local_models.fixes()) == {"xo-home": MISSING}
+
+
+def test_a_server_level_fix_lands_on_every_model_row_and_the_session_check(home):
+    with serve(up()):
+        save()
+    down = ms.UNREACHABLE.format(title="Ollama", base_url=OLLAMA)
+    with serve(Servers()):
+        assert asyncio.run(local_models.model_fixes()) == {LOCAL: down}
+        assert asyncio.run(local_models.fix_for(LOCAL)) == down
+        assert asyncio.run(local_models.fix_for("xo-home/not-saved")) == down
+    with serve(Servers(p11434={"GET /v1/models": (401, {})})):
+        assert asyncio.run(local_models.model_fixes()) == {LOCAL: "Ollama refused the key."}
+
+
+def test_no_fix_for_a_model_of_no_saved_server(home):
+    assert asyncio.run(local_models.fix_for("fake/m1")) is None

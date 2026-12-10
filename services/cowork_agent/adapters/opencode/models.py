@@ -15,8 +15,12 @@ log = logging.getLogger(__name__)
 AGENT = "opencode"
 
 
+def prefixed(raw_id: str) -> str:
+    return f"{get_agent(AGENT).model_prefix}/{raw_id}"
+
+
 def model_id(model: ModelInfo) -> str:
-    return f"{get_agent(AGENT).model_prefix}/{model.id}"
+    return prefixed(model.id)
 
 
 def model_rows(models: list[ModelInfo]) -> list[dict]:

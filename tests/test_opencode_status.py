@@ -9,7 +9,9 @@ import pytest
 
 from services.cowork_agent.adapters.opencode import channels_status, models, models_status, providers_status
 from tests.fakes import install
+from services.cowork_agent.adapters.opencode import model_servers as ms
 from tests.fakes.opencode import cases, db
+from tests.fakes.opencode.servers import OLLAMA, Servers, ollama, serve, tool_call
 
 
 @pytest.fixture(autouse=True)
@@ -49,6 +51,27 @@ def test_status_is_empty_not_signed_out_when_listing_fails(monkeypatch, home):
     fake = install("opencode", home / "bin", {"runs": [[{"exit": 1}]], "argv": cases.probes()})
     monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
     assert asyncio.run(models_status.get_models_status()) == {"default": None, "models": []}
+
+
+def test_every_saved_local_model_has_a_row_even_when_the_probe_fails(monkeypatch, home):
+    fake = install("opencode", home / "bin", {"runs": [[{"exit": 1}]], "argv": cases.probes()})
+    monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
+    table = ollama(loaded=70000, **{"POST /v1/chat/completions": tool_call})
+    with serve(Servers(p11434=table)):
+        asyncio.run(ms.save("home", OLLAMA, None, None))
+        assert asyncio.run(models_status.get_models_status()) == {
+            "default": None, "models": [{"id": "opencode/xo-home/qwen", "status": "ok"}]}
+    with serve(Servers()):
+        rows = asyncio.run(models_status.get_models_status())["models"]
+    assert [(r["id"], r["status"]) for r in rows] == [("opencode/xo-home/qwen", "error")]
+    assert rows[0]["fix"] == ms.UNREACHABLE.format(title="Ollama", base_url=OLLAMA)
+
+
+def test_a_probed_local_model_is_not_listed_twice(monkeypatch, home):
+    with_catalog(monkeypatch, home)
+    view = models_status.build_status_view(asyncio.run(models.available_models()), {"fake/m1": None, "xo-x/y": "gone"})
+    assert [r["id"] for r in view["models"]] == ["opencode/fake/m1", "opencode/fake/m2", "opencode/xo-x/y"]
+    assert view["models"][2] == {"id": "opencode/xo-x/y", "status": "error", "fix": "gone"}
 
 
 def test_account_tile_names_the_workspace(home):

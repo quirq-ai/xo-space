@@ -1,5 +1,6 @@
 import asyncio
 import json
+import httpx
 import stat
 from unittest import mock
 
@@ -122,6 +123,7 @@ def test_put_without_models_saves_the_ready_ones(client, state):
     assert answer.status_code == 200
     assert [m["id"] for m in answer.json()["models"]] == ["qwen"]
     assert ms.saved()[0]["models"] == [{"id": "qwen", "window": 70000}]
+    ms.remove("home")
     with serve(Servers(p11434=ollama(**{"POST /v1/chat/completions": tool_call}))):
         none = client.put("/api/chat/runtimes/opencode/model-servers/other", json={"base_url": OLLAMA})
     assert none.status_code == 400 and "OLLAMA_CONTEXT_LENGTH=65536" in none.json()["detail"]["message"]
@@ -181,9 +183,10 @@ def test_try_loads_an_unloaded_ollama_model_and_save_keeps_the_loaded_window(cli
     with serve(Servers(p11434=loads_on_try(65536))):
         assert client.put("/api/chat/runtimes/opencode/model-servers/home", json={"base_url": OLLAMA}).status_code == 200
     assert ms.saved()[0]["models"] == [{"id": "qwen", "window": 65536}]
+    ms.remove("home")
     with serve(Servers(p11434=loads_on_try(65536))):
         assert client.put("/api/chat/runtimes/opencode/model-servers/two", json={"base_url": OLLAMA, "models": ["qwen"]}).status_code == 200
-    assert ms.saved()[1]["models"] == [{"id": "qwen", "window": 65536}]
+    assert ms.saved()[0]["models"] == [{"id": "qwen", "window": 65536}]
 
 
 def test_an_ollama_model_that_loads_small_is_refused_with_the_fix(client, state):
@@ -208,3 +211,145 @@ def test_refusals_by_status_and_input(client, state):
     assert client.post(f"{base}/check", json={"base_url": OLLAMA, "key": " k"}).status_code == 400
     assert client.put(f"{base}/home", json={"base_url": OLLAMA, "models": []}).status_code == 400
     assert client.delete(f"{base}/nothere").status_code == 404
+
+
+BASE = "/api/chat/runtimes/opencode/model-servers"
+OTHER = "http://127.0.0.1:9999/v1"
+
+
+def other_server(**extra):
+    return Servers(p9999={"GET /v1/models": {"data": [{"id": "m"}]}, "POST /v1/chat/completions": tool_call, **extra})
+
+
+def test_an_other_server_with_an_unknown_window_connects_without_models(client, state):
+    with serve(other_server()):
+        answer = client.put(f"{BASE}/lab", json={"base_url": OTHER})
+    assert answer.status_code == 200 and answer.json()["models"] == [{"id": "m", "window": None}]
+    assert ms.saved()[0]["kind"] == "other"
+
+
+def test_a_keyed_llamacpp_server_sends_its_key_to_the_window_reads(client, state):
+    table = {"GET /props": lambda r: {"default_generation_settings": {"n_ctx": 70000}} if r.headers.get("authorization") == "Bearer k" else (401, None),
+             "GET /v1/models": {"data": [{"id": "m"}]}, "POST /v1/chat/completions": tool_call}
+    with serve(Servers(p9999=table)):
+        answer = client.put(f"{BASE}/lab", json={"base_url": OTHER, "key": "k"})
+    assert answer.status_code == 200 and answer.json()["models"] == [{"id": "m", "window": 70000}]
+
+
+def test_an_empty_listing_has_no_models_loaded(client, state):
+    with serve(Servers(p9999={"GET /v1/models": {"data": []}})):
+        answer = client.put(f"{BASE}/lab", json={"base_url": OTHER})
+    assert (answer.status_code, answer.json()["detail"]["message"]) == (400, "OpenAI-compatible server has no models loaded.")
+
+
+def test_explicit_models_are_tested_and_all_must_pass(client, state):
+    table = {"GET /v1/models": {"data": [{"id": "a"}, {"id": "b"}]},
+             "POST /v1/chat/completions": lambda r: tool_call(r) if json.loads(r.content)["model"] == "a" else {"choices": [{"message": {"content": "hi"}}]}}
+    with serve(Servers(p9999=table)):
+        failed = client.put(f"{BASE}/lab", json={"base_url": OTHER, "models": ["a", "b"]})
+        passed = client.put(f"{BASE}/lab", json={"base_url": OTHER, "models": ["a"]})
+    assert failed.status_code == 400 and "b didn't call a tool" in failed.json()["detail"]["message"]
+    assert passed.status_code == 200 and [m["id"] for m in passed.json()["models"]] == ["a"]
+
+
+def test_explicit_small_window_is_refused_without_a_try(client, state):
+    table = {"GET /props": {"default_generation_settings": {"n_ctx": 8192}}, "GET /v1/models": {"data": [{"id": "m"}]}}
+    with serve(Servers(p9999=table)):
+        answer = client.put(f"{BASE}/lab", json={"base_url": OTHER, "models": ["m"]})
+    assert answer.status_code == 400 and "8,192-token window" in answer.json()["detail"]["message"]
+    assert ms.saved() == []
+
+
+def test_a_timed_out_try_has_its_own_text(state):
+    def slow(request):
+        raise httpx.ReadTimeout("slow")
+    with serve(other_server(**{"POST /v1/chat/completions": slow})):
+        result = asyncio.run(ms.try_model(OTHER, None, "m"))
+    assert result["fix"] == "OpenAI-compatible server didn't answer m within 90 seconds. Try again once the model has loaded."
+
+
+def test_an_http_error_try_has_its_own_text(state):
+    with serve(other_server(**{"POST /v1/chat/completions": (500, {"error": "boom"})})):
+        result = asyncio.run(ms.try_model(OTHER, None, "m"))
+    assert result["fix"] == "OpenAI-compatible server answered HTTP 500 for m. Check that it can run this model."
+
+
+def slowly(monkeypatch, seconds):
+    real = ms.try_model
+
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(seconds)
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(ms, "try_model", slow)
+
+
+def test_the_deadline_leaves_out_models_not_reached(state, monkeypatch):
+    monkeypatch.setattr(ms, "SAVE_DEADLINE_S", 1.5)
+    slowly(monkeypatch, 0.8)
+    table = ollama(window=70000, **{"GET /v1/models": {"data": [{"id": "qwen"}, {"id": "b"}]}, "POST /v1/chat/completions": tool_call,
+                                    "GET /api/ps": {"models": [{"model": "qwen", "context_length": 70000}, {"model": "b", "context_length": 70000}]}})
+    with serve(Servers(p11434=table)):
+        saved = asyncio.run(ms.save("home", OLLAMA, None, None))
+    assert [m["id"] for m in saved["models"]] == ["qwen"]
+
+
+def test_explicit_models_not_reached_by_the_deadline_are_not_ready(client, state, monkeypatch):
+    monkeypatch.setattr(ms, "SAVE_DEADLINE_S", 0.5)
+    table = {"GET /v1/models": {"data": [{"id": "a"}, {"id": "b"}]}, "POST /v1/chat/completions": tool_call}
+    with serve(Servers(p9999=table)):
+        answer = client.put(f"{BASE}/lab", json={"base_url": OTHER, "models": ["a", "b"]})
+    assert answer.status_code == 400
+    assert answer.json()["detail"]["message"] == "XO ran out of time before it could test a. Connect fewer models at once."
+
+
+def test_check_reads_ollama_windows_at_the_same_time(state):
+    table = ollama(**{"GET /v1/models": {"data": [{"id": f"m{n}"} for n in range(5)]}})
+    live, peak = [0], [0]
+
+    async def tracked(client, root, key, model):
+        live[0] += 1
+        peak[0] = max(peak[0], live[0])
+        await asyncio.sleep(0.05)
+        live[0] -= 1
+        return 70000
+    with serve(Servers(p11434=table)), mock.patch.object(ms, "_ollama_configured", tracked):
+        asyncio.run(ms.check(OLLAMA, None))
+    assert peak[0] == 5
+
+
+def test_a_name_with_another_url_is_name_taken(client, state):
+    with serve(other_server()):
+        assert client.put(f"{BASE}/lab", json={"base_url": OTHER}).status_code == 200
+        answer = client.put(f"{BASE}/lab", json={"base_url": "http://127.0.0.1:9998/v1"})
+    assert answer.status_code == 409 and answer.json()["detail"] == {
+        "code": "name_taken", "message": f"lab is already connected to {OTHER}. Remove it first, or pick another name."}
+
+
+def test_a_url_under_another_name_is_url_taken(client, state):
+    with serve(other_server()):
+        assert client.put(f"{BASE}/lab", json={"base_url": OTHER}).status_code == 200
+        answer = client.put(f"{BASE}/lab2", json={"base_url": OTHER})
+    assert answer.status_code == 409 and answer.json()["detail"] == {
+        "code": "url_taken", "message": f"{OTHER} is already connected as lab."}
+
+
+def test_the_same_name_and_url_is_an_update_that_keeps_the_key(client, state):
+    with serve(other_server()):
+        client.put(f"{BASE}/lab", json={"base_url": OTHER, "key": "k1"})
+        again = client.put(f"{BASE}/lab", json={"base_url": OTHER, "models": ["m"]})
+    assert again.status_code == 200 and again.json()["has_key"] is True and len(ms.saved()) == 1
+
+
+def test_the_store_checks_the_owner_again_under_the_lock(state):
+    entry = {"name": "lab", "base_url": OTHER, "kind": "other", "title": "x", "models": []}
+    ms._store("one", {**entry, "name": "one"}, None)
+    with pytest.raises(ms.ModelServerError) as taken:
+        ms._store("two", {**entry, "name": "two"}, None)
+    assert taken.value.code == "url_taken" and taken.value.status == 409
+
+
+def test_the_keys_file_is_written_before_the_servers_file(state):
+    order = []
+    with mock.patch.object(ms, "write_text_durable", lambda path, text: order.append(path.name)):
+        ms._write([], {})
+    assert order == ["opencode-model-servers.env", "model-servers.json"]
