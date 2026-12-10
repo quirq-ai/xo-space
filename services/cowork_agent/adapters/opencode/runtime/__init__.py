@@ -45,8 +45,7 @@ class OpencodeRuntime(AcpRuntime):
     def __init__(self):
         super().__init__()
         self._models = KeptProbe[list[c.ModelInfo]]("OpenCode's model list", retry_after_s=MODELS_FAILURE_TTL_S,
-                                                       wait_s=probe.MAX_PROBE_S + probe.DELETE_TIMEOUT_S + KEEP_WAITING_S,
-            answer_for_s=lambda: MODELS_FAILURE_TTL_S if self._unread else None)
+                                                       wait_s=probe.MAX_PROBE_S + probe.DELETE_TIMEOUT_S + KEEP_WAITING_S)
         self._unread = 0
 
     @property
@@ -84,7 +83,9 @@ class OpencodeRuntime(AcpRuntime):
                 return found
         listed = list(await self._models.get(key, read))
         last = await asyncio.to_thread(self._last_used)
-        return [replace(m, is_default=m.id == last) for m in listed] if last else listed
+        if not last or not any(m.id == last for m in listed):     # unlisted (a provider gone): the probe's default
+            return listed
+        return [replace(m, is_default=m.id == last) for m in listed]
 
     @staticmethod
     def _last_used():

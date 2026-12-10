@@ -46,7 +46,7 @@ CONTRACT_VERSION = "1.4"
 #: An effort is the CLI's own id for it (``EffortOption.id``); only the catalog says which a model takes.
 Effort = str
 #: The shape of an effort id where text enters (personas, jobs, the API edge); the catalog checks the id itself.
-EFFORT_ID_PATTERN = r"^[a-z0-9_-]+$"
+EFFORT_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]*$"
 EFFORT_ID_MAX = 32
 
 #: A neutral tool name, never a CLI's own: "read" "search" "list" "edit"

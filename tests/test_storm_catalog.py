@@ -41,9 +41,15 @@ def test_effort_on_model_without_effort_is_refused():
     assert cat.running("mimo", None) == ("mimo", None, False)
 
 
-def test_a_model_listing_no_efforts_takes_none_listed():
-    cat = Catalog.of("rt", [M("plain")])
-    assert cat.efforts("plain") == () and cat.problem("plain", "low") == "unsupported_effort"
+def test_a_model_whose_efforts_are_unknown_takes_any_shaped_effort():
+    cat = Catalog.of("rt", [M("plain"), M("big", effs=("low",), is_default=True)])
+    assert cat.efforts("plain") == () and [m.id for m in cat.offered()] == ["plain", "big"]
+    assert cat.problem("plain", "ultra") is None and cat.problem("plain", "minimal") is None
+    assert cat.problem("plain", "Ultra") == "unsupported_effort" and cat.problem("plain", "-x") == "unsupported_effort"
+    assert cat.problem("plain", "x" * 33) == "unsupported_effort"
+    assert cat.running("plain", "ultra") == ("plain", "ultra", True)
+    assert cat.reset("plain", "ultra") is None
+    assert cat.problem("big", "ultra") == "unsupported_effort"
 
 
 def test_alias_resolves_everywhere():
@@ -77,6 +83,7 @@ def test_options_and_effort_option_carry_the_clis_words():
 def test_effort_id_shape():
     import re
     assert re.fullmatch(EFFORT_ID_PATTERN, "x-high_2") and not re.fullmatch(EFFORT_ID_PATTERN, "High")
+    assert re.fullmatch(EFFORT_ID_PATTERN, "0x") and not any(re.fullmatch(EFFORT_ID_PATTERN, b) for b in ("--foo", "_x", ""))
     assert EFFORT_ID_MAX == 32
 
 

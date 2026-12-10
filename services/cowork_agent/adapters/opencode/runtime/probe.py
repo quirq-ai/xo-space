@@ -18,7 +18,7 @@ from utils.commands import spawn_stream
 
 TIMEOUT_S = 30
 PER_MODEL_S = 2
-MAX_PROBE_S = 120
+MAX_PROBE_S = 60
 EFFORT_OPTION = "effort"
 DELETE_TIMEOUT_S = 5
 logger = logging.getLogger(__name__)
@@ -48,8 +48,9 @@ def _models(options, per_model: dict[str, tuple[c.EffortOption, ...] | None]) ->
     found = []
     for o in offered:
         efforts = per_model.get(o["value"])
-        found.append(c.ModelInfo(id=o["value"], name=o.get("name"), effort_options=efforts or (), takes_effort=bool(efforts),
-                                 is_default=o["value"] == chosen.get("currentValue")))
+        read = o["value"] in per_model                      # unread: effort unknown, so takes_effort with none listed
+        found.append(c.ModelInfo(id=o["value"], name=o.get("name"), effort_options=efforts or (),
+                                 takes_effort=bool(efforts) or not read, is_default=o["value"] == chosen.get("currentValue")))
     return found
 
 
@@ -74,8 +75,8 @@ async def _list(binary: str, cwd: str, env: dict[str, str]) -> tuple[list[c.Mode
                                                                               configId="model", value=model.id), timeout=None)
                     per_model[model.id] = _efforts(reply.get("configOptions") if isinstance(reply, dict) else None)
         except TimeoutError:
-            logger.warning("opencode models probe hit its %ss cap: %d of %d models not read", MAX_PROBE_S,
-                           len(found) - len(per_model), len(found))
+            logger.warning("opencode models probe hit its %ss cap: %d of %d models' efforts not read (kept as "
+                           "unknown)", MAX_PROBE_S, len(found) - len(per_model), len(found))
         return _models(options, per_model), len(found) - len(per_model)
     finally:
         if opened:

@@ -368,9 +368,21 @@ def test_probe_partial_on_timeout(monkeypatch, home):
     monkeypatch.setattr("services.cowork_agent.adapters.opencode.runtime.probe.TIMEOUT_S", 1)
     monkeypatch.setattr("services.cowork_agent.adapters.opencode.runtime.probe.PER_MODEL_S", 0.5)
     runtime = OpencodeRuntime()
-    deepseek, mimo = models_of(monkeypatch, home, probe_per_model(stall=MIMO), runtime)
-    assert deepseek.efforts == ("low", "high", "max") and (mimo.efforts, mimo.takes_effort) == ((), False)
+    fake = install("opencode", home / "bin", scenario(probe_per_model(stall=MIMO), argv=cases.probes()))
+    monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
+    deepseek, mimo = asyncio.run(runtime.models())
+    assert deepseek.efforts == ("low", "high", "max") and (mimo.efforts, mimo.takes_effort) == ((), True)
     assert runtime._unread == 1
+    later = runtime._models._clock() + 3600                 # a partial answer is kept like a whole one
+    runtime._models._clock = lambda: later
+    assert [m.id for m in asyncio.run(runtime.models())] == [DEEPSEEK, MIMO]
+    assert len([run for run in fake.invocations() if run["argv"] == ["acp"]]) == 1
+
+
+def test_probe_waits_a_minute_at_most():
+    from services.cowork_agent.adapters.opencode.runtime import probe
+    assert probe.MAX_PROBE_S == 60
+    assert OpencodeRuntime()._models._wait_s <= probe.MAX_PROBE_S + probe.DELETE_TIMEOUT_S + 5
 
 
 def test_probe_leaves_model_json_alone(monkeypatch, home):
@@ -396,6 +408,14 @@ def test_default_follows_model_json(monkeypatch, home):
     assert default("deepseek") == [DEEPSEEK]
     assert default("mimo") == [MIMO]
     assert len([run for run in fake.invocations() if run["argv"] == ["acp"]]) == 1
+
+
+def test_default_stays_the_probes_when_model_json_names_an_unlisted_model(monkeypatch, home):
+    state = home / "xdg" / "opencode"
+    state.mkdir(parents=True)
+    (state / "model.json").write_text(json.dumps({"recent": [{"providerID": "gone", "modelID": "away"}]}))
+    monkeypatch.setenv("XDG_STATE_HOME", str(home / "xdg"))
+    assert [m.id for m in models_of(monkeypatch, home, probe_per_model()) if m.is_default] == [DEEPSEEK]
 
 
 def test_default_without_model_json(monkeypatch, home):

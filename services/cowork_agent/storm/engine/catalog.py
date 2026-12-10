@@ -3,16 +3,18 @@
 checked against it: the person's pins, a live session's change
 (``Engine.update``) and the router's choice of a new thread's model and
 effort (§0.105). One rule: a model takes the efforts it lists, nothing is
-mapped or clamped, and a model's alias resolves to it everywhere. Pure: the
+mapped or clamped, and a model's alias resolves to it everywhere. A model
+that takes effort but lists none is unknown: any shaped id passes. Pure: the
 caller reads ``Runtime.models()``.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
-from services.cowork_agent.adapters.contract import Effort, EffortOption, ModelInfo
+from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, EFFORT_ID_PATTERN, Effort, EffortOption, ModelInfo
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,11 @@ class Catalog:
     def efforts(self, model_id: str | None) -> tuple[Effort, ...]:
         return tuple(o.id for o in self.options(model_id))
 
+    def unknown_efforts(self, model_id: str | None) -> bool:
+        """The model (None: the default row) takes effort but its CLI didn't say which: any shaped id is let through."""
+        found = self.model(model_id) if model_id is not None else next((m for m in self.models if m.is_default), None)
+        return found is not None and found.takes_effort and not found.effort_options
+
     def offered(self) -> tuple[ModelInfo, ...]:
         """The models a person or router chooses from: one per family (its ``family_default`` model, else the
         first listed), else one per name, in catalog order; never the CLI's own-choice row."""
@@ -81,6 +88,8 @@ class Catalog:
         if model is not None and self.model(model) is None:
             return "unsupported_model"
         if effort is not None and effort not in self.efforts(model):
+            if self.unknown_efforts(model) and len(effort) <= EFFORT_ID_MAX and re.fullmatch(EFFORT_ID_PATTERN, effort):
+                return None
             return "unsupported_effort"
         return None
 
@@ -88,7 +97,8 @@ class Catalog:
         """A kept effort the newly picked ``model`` doesn't list: ``{from, to, why}``, ``to`` its default effort
         (else None, the CLI's own); None when the model takes it, takes none, or isn't held."""
         found = self.model(model)
-        if kept is None or found is None or not found.takes_effort or kept in self.efforts(model):
+        if kept is None or found is None or not found.takes_effort or kept in self.efforts(model) \
+                or self.unknown_efforts(model):
             return None
         to = found.default_effort if found.default_effort in self.efforts(model) else None
         return {"from": kept, "to": to, "why": f"{found.id} doesn't take effort {kept}, so it runs at "
