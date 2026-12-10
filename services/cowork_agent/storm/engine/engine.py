@@ -2225,12 +2225,14 @@ class Engine:
         live = self._live.get(session_id)
         turn = live.facts.turn if live else None
         runtime = self._runtimes(agent)
+        running = live.session.running() if live and live.session and hasattr(live.session, "running") else None
         return {
             "id": session_id, "seq": seq, "chat_id": chat_id, "thread_ts": thread_ts, "role": role,
             "preset": preset, "agent": agent, "pool": pool, "model": spec.get("model"), "effort": spec.get("effort"),
             "permission_mode": (spec.get("permissions") or {}).get("mode"), "cwd": spec.get("cwd"),
             "native_id": native_id, "state": status, "epoch": epoch, "recycle_pending": bool(recycle),
             "paused": paused, "retired_at": retired_at, "created_at": created_at, "updated_at": updated_at,
+            "running": {"model": running[0], "effort": running[1]} if running else None,
             "current_turn": {"id": turn.id, "origin": turn.origin} if turn else None,
             "live_runs": len(live.facts.runs) if live else 0,
             # An agent is running: a turn or its start or stop, or a sub-agent working on after its turn ended.

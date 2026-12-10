@@ -69,6 +69,26 @@ class TurnTests(EngineTestCase):
         self.assertEqual([t for t in types if t.startswith("turn.")], ["turn.started", "turn.finished"])
         self.assertIn("step.text", types)
 
+    async def test_view_reports_running_live(self) -> None:
+        kit = self.kit
+        kit.scenario(self.started(*claude.text_turn(SID, "hi"), claude.idle(SID)))
+        engine = await kit.boot()
+        sid = await kit.session()
+        await engine.deliver(sid, message(1, "hello"))
+        await kit.recorder.seen("turn.finished", session_id=sid)
+        live = engine._live[sid]
+        view = await engine.get_session(sid)
+        self.assertEqual((view["running"]["model"], view["running"]["effort"]), live.session.running())
+        with unittest.mock.patch.object(live.session, "running", return_value=("m-1", "high")):
+            self.assertEqual((await engine.get_session(sid))["running"], {"model": "m-1", "effort": "high"})
+
+    async def test_view_running_none_when_cold(self) -> None:
+        kit = self.kit
+        kit.scenario(self.started(*claude.text_turn(SID, "hi"), claude.idle(SID)))
+        engine = await kit.boot()
+        sid = await kit.session()
+        self.assertIsNone((await engine.get_session(sid))["running"])
+
     async def test_a_wake_is_delivered_once_and_waiting_wakes_share_one_turn_in_order(self) -> None:
         kit = self.kit
         kit.scenario(self.started({"sleep": 1.0}, *claude.text_turn(SID, "one"), claude.idle(SID),

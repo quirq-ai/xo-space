@@ -135,6 +135,8 @@ async def steer(session, text) -> bool:
 
 
 class OpencodeSession(AcpSession):
+    effort_option = EFFORT_OPTION
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._native_prompt = True      # the role text is in the session config

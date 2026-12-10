@@ -107,6 +107,7 @@ class AcpSession(AgySession):
         self._agy: dict[str, str | None] = {"mode": None, "model": None, "effort": None}
         self._synced_mode: str | None = None
         self._mode_noted = asyncio.Event()               # agy reported a mode (``current_mode_update``)
+        self._level: str | None = None                   # the thought level agy runs
         self._levels: tuple[str, ...] | None = None      # the thought levels agy offers for its model
         self._level_refused: list[SupportItem] = []             # efforts agy's levels don't include, for update()'s report
 
@@ -221,10 +222,14 @@ class AcpSession(AgySession):
         for option in options if isinstance(options, list) else ():
             if isinstance(option, Mapping) and option.get("id") == "thought_level":
                 values = option.get("options") if isinstance(option.get("options"), list) else []
+                self._level = option["currentValue"] if isinstance(option.get("currentValue"), str) else None
                 self._levels = tuple(str(v.get("value")) for v in values if isinstance(v, Mapping))
                 return
         if isinstance(options, list):
-            self._levels = ()                            # this model takes no thought level
+            self._levels, self._level = (), None         # this model takes no thought level
+
+    def running(self) -> tuple[str | None, str | None]:
+        return self._agy["model"], self._level
 
     # ── JSON-RPC ─────────────────────────────────────────────────────────
 
@@ -601,6 +606,7 @@ class AcpSession(AgySession):
                 if self._levels is None or effort in self._levels:
                     await self._call("session/set_config_option", {"sessionId": sid, "configId": "thought_level",
                                                                     "value": effort}, timeout=START_TIMEOUT_S)
+                    self._level = effort
                 else:
                     offered = ", ".join(self._levels) or "none"
                     self._level_refused.append(SupportItem(

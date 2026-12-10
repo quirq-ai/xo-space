@@ -1191,6 +1191,9 @@ class AgySession:
             self._handle = None
             self._process_done.set()
 
+    def running(self) -> tuple[str | None, str | None]:
+        return self.model, self._effort
+
     async def update(self, *, model: str | None = None, effort: Effort | None = None) -> SupportReport:
         """A new model or effort restarts agy on the same conversation after the turn."""
         self._require_live()

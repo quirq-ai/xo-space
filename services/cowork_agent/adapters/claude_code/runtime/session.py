@@ -644,6 +644,9 @@ class ClaudeSession:
             await handle.terminate(KILL_GRACE_S)
             await self._await_end(handle)
 
+    def running(self) -> tuple[str | None, str | None]:
+        return self._spec.model, self._spec.effort
+
     async def update(self, *, model: str | None = None, effort: Effort | None = None) -> SupportReport:
         self._require_live()
         items: list[SupportItem] = []

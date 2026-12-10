@@ -417,6 +417,20 @@ class ControlTests(AcpCase):
             spec={"model": "gemini-3.8-flash", "effort": "high"})
         self.assertEqual([e.code for e in of(events, c.Notice)], ["effort_unsupported"])
 
+    async def test_agy_running_reads_thought_level(self) -> None:
+        async def drive(session, events) -> None:
+            self.assertEqual(session.running(), ("gemini-3.8-flash", "high"))
+            await session.send(c.UserInput(text="one"))
+            await wait_for(events, c.SessionIdle)
+            await session.update(effort="low")
+            await session.send(c.UserInput(text="two"))
+            await wait_for(events, c.SessionIdle, count=2)
+            self.assertEqual(session.running(), ("gemini-3.8-flash", "low"))
+        await self.run_session([
+            *acp.started(), acp.prompt("one"), *acp.say("one"), acp.stop(), acp.done(),
+            *acp.call("session/set_config_option", {"configOptions": []}, configId="thought_level", value="low"),
+            acp.prompt("two"), *acp.say("two"), acp.stop(), acp.done()], drive=drive)
+
     async def test_acp_sets_config_options_as_given(self) -> None:
         async def drive(session, events) -> None:
             await session.send(c.UserInput(text="one"))

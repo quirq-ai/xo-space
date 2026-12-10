@@ -232,6 +232,16 @@ def test_open_applies_model_and_effort(monkeypatch, home):
     assert (session.spec.model, session.spec.effort) == ("fake/m2", "high")
 
 
+def test_opencode_running_after_open_is_the_picked_model(monkeypatch, home):
+    chosen = cases.options(current="fake/m2", efforts=("high", "low"))
+    installed(monkeypatch, home, [
+        *cases.handshake(configured=cases.options(efforts=("low", "high"))),
+        *base.call("session/set_config_option", {"configOptions": chosen}, configId="model", value="fake/m2"),
+        *base.call("session/set_config_option", {"configOptions": chosen}, configId="effort", value="high")])
+    _, session = opened(home, model="fake/m2", effort="high")
+    assert session.running() == ("fake/m2", "high")
+
+
 def test_open_refuses_unlisted_effort(monkeypatch, home):
     chosen = cases.options(current="fake/m2", efforts=("low", "high"))
     installed(monkeypatch, home, [

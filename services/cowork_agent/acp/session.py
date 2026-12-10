@@ -124,6 +124,8 @@ class AcpSession:
         self._calls = {}
         self._closed = asyncio.Event()
         self._native_prompt = False
+        self._options = []                  # the CLI's latest configOptions
+        self._current_model = None
         self._rpc = AcpConnection(process, on_update=self._update, on_request=self._request)
         self._watcher = asyncio.create_task(self._watch(process))
 
@@ -172,6 +174,9 @@ class AcpSession:
             raise c.RuntimeFailure("protocol", "ACP returned no session ID")
         self.state = "idle"
         current = (result.get("models") or {}).get("currentModelId") if isinstance(result, dict) else None
+        self._current_model = current if isinstance(current, str) else None
+        if isinstance(result, dict) and isinstance(result.get("configOptions"), list):
+            self._options = result["configOptions"]
         self._emit(c.SessionStarted, model=self.spec.model or (current if isinstance(current, str) else None),
                    cwd=self.spec.cwd, cli_version=version)
 
@@ -471,6 +476,15 @@ class AcpSession:
             self._closed.set()
             if not was_failed:
                 self._emit(c.SessionClosed, reason="closed")
+
+    effort_option = None
+
+    def running(self):
+        def value(match):
+            return next((o.get("currentValue") for o in self._options if isinstance(o, dict) and match(o)), None)
+        model = value(lambda o: o.get("category") == "model" or o.get("id") == "model") or self._current_model
+        effort = value(lambda o: self.effort_option is not None and o.get("id") == self.effort_option)
+        return (model if isinstance(model, str) else None, effort if isinstance(effort, str) else None)
 
     async def update(self, **changes):
         raise c.RuntimeFailure("unsupported", "Start a new session to change these settings")
