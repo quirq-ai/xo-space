@@ -449,7 +449,7 @@ class DecisionModelChoosesTests(SetupTestCase):
         setup = {q.id: q.options for q in asked if q.id in (router.MODEL_ID, router.EFFORT_ID)}
         # One option per family claude marks, its alias standing for it (§0.116), not live 2.1.306's 12 models;
         # the default entry is no choice of model (the CLI's own).
-        self.assertEqual(setup, {router.MODEL_ID: LIVE_FAMILIES, router.EFFORT_ID: dict(router.EFFORT_FITS)})
+        self.assertEqual(setup, {router.MODEL_ID: LIVE_FAMILIES, router.EFFORT_ID: {e: e for e in ("low", "medium", "high", "xhigh", "max")}})
         self.assertEqual(self.runs_on(session), ("sonnet", "medium"))
         self.assertEqual(action, {"kind": "start_thread", "setup": {"model": "sonnet", "effort": "medium"}})
         self.assertEqual(self.pin(self.ids["demo"], ts), [("sonnet", "medium", "router")])
@@ -646,7 +646,6 @@ class SetupDecisionTests(unittest.TestCase):
                          {"kind": "start_thread", "setup": {"model": "only", "effort": "high"}})
 
     def test_every_effort_has_a_fit_and_the_questions_are_over_the_catalog(self) -> None:
-        self.assertEqual(set(router.EFFORT_FITS), {"low", "medium", "high", "xhigh", "max"})
         questions = {q.id: q.options for q in router.project_questions([], self.CATALOG)}
         self.assertEqual(questions[router.MODEL_ID], {"big": "Big", "plain": "plain", "quick": "quick"})
         self.assertEqual(list(questions[router.EFFORT_ID]), ["low", "high", "medium"])     # first seen
@@ -656,7 +655,7 @@ class SetupDecisionTests(unittest.TestCase):
         catalog = _catalog(c.ModelInfo(id="sol", effort_options=(*c.EffortOption.plain("low"), ultra)),
                            c.ModelInfo(id="odd", effort_options=(c.EffortOption(id="turbo", label="Turbo"),)))
         [effort] = [q for q in router.setup_questions(catalog) if q.id == router.EFFORT_ID]
-        self.assertEqual(effort.options, {"low": router.EFFORT_FITS["low"], "ultra": "Ultra: Deepest reasoning",
+        self.assertEqual(effort.options, {"low": "low", "ultra": "Ultra: Deepest reasoning",
                                           "turbo": "Turbo"})
 
     def test_a_catalog_of_only_its_own_choice_row_asks_nothing_and_says_nothing(self) -> None:

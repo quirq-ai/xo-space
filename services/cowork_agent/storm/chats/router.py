@@ -81,14 +81,6 @@ INTENTS = {
     "chat": "a greeting, thanks, or a remark that asks for nothing",
 }
 NO_THREAD = "none"
-#: What each effort fits, for a decision model choosing one.
-EFFORT_FITS = {
-    "low": "a small, quick edit or lookup",
-    "medium": "an ordinary change",
-    "high": "hard work: a feature, a tricky bug, a change across several files",
-    "xhigh": "very hard work: a large feature or a deep investigation",
-    "max": "the hardest work, where depth matters more than time",
-}
 
 
 class RouterRefused(ServiceError):
@@ -246,10 +238,10 @@ def model_options(catalog: Catalog) -> dict[str, str]:
 
 
 def effort_text(catalog: Catalog, eid: str) -> str:
-    """An effort option's text: ``EFFORT_FITS``'s words for an id it knows, else the CLI's label and description."""
+    """An effort option's text, in the CLI's own words: its label and description (the id when it has none)."""
     option = catalog.effort_option(eid)
-    if EFFORT_FITS.get(eid) or option is None:
-        return EFFORT_FITS.get(eid, eid)
+    if option is None:
+        return eid
     text = f"{option.label}: {option.description}" if option.description else option.label
     return text if len(text) <= OPTION_TEXT_MAX else text[:OPTION_TEXT_MAX - 1].rstrip() + "…"
 
