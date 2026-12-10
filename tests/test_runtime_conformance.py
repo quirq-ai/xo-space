@@ -540,7 +540,7 @@ class ConformanceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.found = runtimes()
         if not self.found:
-            self.skipTest("no adapter ships a runtime yet (the claude_code runtime arrives in B2)")
+            self.fail("no adapter ships a runtime: the registry or the adapters' discovery is broken")
 
     def test_every_runtime_has_a_binding(self) -> None:
         for agent, _ in self.found:
@@ -598,7 +598,7 @@ class SessionConformanceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.found = runtimes()
         if not self.found:
-            self.skipTest("no adapter ships a runtime yet")
+            self.fail("no adapter ships a runtime: the registry or the adapters' discovery is broken")
         self.found += [(name, type(runtime)()) for agent, runtime in list(self.found)
                        for name in VARIANTS if name.split("+")[0] == agent]
 
@@ -764,7 +764,7 @@ class TranscriptConformanceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.found = runtimes()
         if not self.found:
-            self.skipTest("no adapter ships a runtime yet")
+            self.fail("no adapter ships a runtime: the registry or the adapters' discovery is broken")
 
     async def test_a_run_reads_as_the_contract_s_items(self) -> None:
         for agent, runtime in self.found:

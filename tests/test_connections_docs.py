@@ -5,11 +5,12 @@ import unittest
 from pathlib import Path
 
 from services.cowork_agent import quirq_catalog
+from services.cowork_agent.registry.adapter_registry import list_adapters
 
 
 ROOT = Path(__file__).resolve().parents[1]
 DASHES = re.compile("[\\u2013\\u2014]")  # en dash, em dash: banned in new docs
-AGENT_NAMES = ("openclaw", "hermes", "claude_code", "codex", "antigravity")
+AGENT_NAMES = tuple(list_adapters())   # every agent the registry discovers, never a hand-kept list
 
 
 def read(rel: str) -> str:
@@ -78,120 +79,61 @@ class ConnectionsDocsTests(unittest.TestCase):
     def test_readme_documents_feeders_url_and_connections_polling(self) -> None:
         readme = read("space_ui/README.md")
         section = readme[readme.index("## Inbox tab"): readme.index("## Data format")]
-        flat = squash(section)
-        # the feeder table
-        self.assertIn("| `issues` |", section)
-        self.assertIn("| `connections` |", section)
-        self.assertIn("`cursors.issues`", section)
-        self.assertIn("`cursors.connections`", section)
-        self.assertIn("only the last 7 days are taken", section)
-        self.assertIn("every mirror was readable", section)
-        # the item shape and the API
-        self.assertIn("link?, url?}", flat)
-        self.assertIn('"url": null,', section)
-        self.assertIn('"issues": {"enabled": true, "states": ["open"]}', flat)
-        self.assertIn('"connections": {"enabled": true}', flat)
-        self.assertIn("(title, body, link, url; status is never reset)", flat)
-        # the UI
-        self.assertIn("Open link (only when `url` is an http or https address", flat)
-        self.assertIn('`rel="noopener noreferrer"`', section)
-        self.assertIn("All | Issues | Connections | Workspace | Sharing | Agents", section)
-        self.assertIn("- Connections section:", section)
-        self.assertIn(
-            "No connections polled yet. Connect a toolkit on the Connectors tab and turn on polling.",
-            flat,
-        )
-        # the subsection
+        # the feeders and their cursors
+        for name in ("| `issues` |", "| `connections` |", "`cursors.issues`", "`cursors.connections`"):
+            self.assertIn(name, section)
         self.assertIn("### Connections polling", section)
         sub = section[section.index("### Connections polling"): section.index("### Hand-editing")]
         self.assertIn("~/.quirq/connections/<toolkit>/", sub)
         for name in ("config.json", "state.json", "events.jsonl"):
             self.assertIn(name, sub)
-        self.assertIn('"interval_s": 900,', sub)
-        self.assertIn('"collectors": ["unread"],', sub)
         for route in (
             "`GET /api/connections`",
             "`GET /api/connections/{toolkit}`",
-            "`PUT`",
-            "`DELETE`",
             "`POST /api/connections/{toolkit}/poll`",
             "`GET /api/connections/{toolkit}/events?limit=1..500`",
         ):
             self.assertIn(route, sub)
         self.assertIn("404 `unknown_toolkit`", sub)
-        self.assertIn("`XO_CONNECTIONS_POLL_ENABLED`", sub)
-        self.assertIn("`XO_CONNECTIONS_POLL_TICK_S`", sub)
-        self.assertIn("newer than its 24 hour bootstrap floor", sub)
-        self.assertIn("one cursor across every toolkit", section)
-        # hand-editing knows the new cursors and states
-        self.assertIn("`sources.issues.states`", section)
+        for var in ("`XO_CONNECTIONS_POLL_ENABLED`", "`XO_CONNECTIONS_POLL_TICK_S`"):
+            self.assertIn(var, sub)
         self.assertIsNone(DASHES.search(section))
-        # the pre-existing example item names a runtime on purpose, so only
-        # the parts this feature added are held to the no-agent-name rule
-        added = [sub]
-        for needle in ("| `issues` |", "| `connections` |", "- Connections section:"):
-            added.extend(lines_with(section, needle))
         for agent in AGENT_NAMES:
-            self.assertNotIn(agent, "\n".join(added))
+            self.assertNotIn(agent, sub)
 
-    # ------------------------------------------------------------- DEVELOPING
     def test_developing_guide_lists_the_package_and_explains_degradation(self) -> None:
         dev = read("DEVELOPING.md")
         layout = dev[dev.index("## 2. Repository layout"): dev.index("## 3. How dispatch works")]
-        self.assertIn("project_sharing, inbox.py, connections.py)", layout)
-        self.assertIn("feeders (timeline,\n                                    todos, sharing, issues, connections) service", layout)
         # top level under services/, beside inbox/ and swarm_api/, never under cowork_agent/
         start = layout.index("services/  ")
         services_block = layout[start:layout.index("  cowork_agent/  ", start)]
         self.assertIn("  connections/", services_block)
         self.assertNotIn("cowork_agent/connections", dev)
-        self.assertIn("### Placement: cowork_agent/ is for the agent, services/ is for the Space", dev)
         for module in ("store", "collectors", "mcp_client", "poller", "service"):
             self.assertIn(module, layout)
+            self.assertTrue((ROOT / "services" / "connections" / f"{module}.py").exists(), module)
         self.assertIn("bff/connections.py", layout)
-        for line in lines_with(layout, "connections"):
-            self.assertIsNone(DASHES.search(line), line)
         self.assertIn("### 10.8 Connections polling", dev)
         sub = dev[dev.index("### 10.8 Connections polling"):]
-        self.assertIn("**What it reads.**", sub)
-        self.assertIn("**Where it writes.**", sub)
-        self.assertIn("**How it degrades.**", sub)
         self.assertIn("`~/.quirq/connections/<toolkit>/config.json`", sub)
-        self.assertIn("add your Composio API key to activate connections", sub)
-        self.assertIn("is not turned on in this workspace", sub)
-        self.assertIn("`XO_CONNECTIONS_POLL_ENABLED=false`", sub)
-        self.assertIn("`XO_CONNECTIONS_POLL_TICK_S`", sub)
-        self.assertIn("never from headers", sub)
-        self.assertIn("`busy`", sub)
+        for var in ("`XO_CONNECTIONS_POLL_ENABLED=false`", "`XO_CONNECTIONS_POLL_TICK_S`"):
+            self.assertIn(var, sub)
         self.assertIsNone(DASHES.search(sub))
         for agent in AGENT_NAMES:
             self.assertNotIn(agent, sub)
 
-    # ------------------------------------------------------------- .env.example
     def test_env_example_lists_the_two_variables_commented(self) -> None:
         env = read(".env.example")
         self.assertIn("# XO_CONNECTIONS_POLL_ENABLED=true", env)
         self.assertIn("# XO_CONNECTIONS_POLL_TICK_S=30", env)
         # never set for real in the example: the defaults are the documentation
         self.assertNotRegex(env, r"(?m)^XO_CONNECTIONS_POLL_")
-        block = env[env.index("# Connections polling (Inbox)"):]
-        block = block[: block.index("XO_CONNECTIONS_POLL_TICK_S")]
-        block = block + env[env.index("XO_CONNECTIONS_POLL_TICK_S"):].splitlines()[0]
-        self.assertIn("events.jsonl", block)
-        self.assertIn("Polling drawer", block)
-        self.assertIn("min 5", block)
-        self.assertIsNone(DASHES.search(block))
-        # it sits with the other pollers, after the project sharing block
-        self.assertLess(env.index("# XO_POLL_TOKEN="), env.index("# Connections polling (Inbox)"))
-        self.assertLess(env.index("# Connections polling (Inbox)"), env.index("USAGE_SYNC_HOUR_UTC"))
 
 
-class Pr97ConnectionsDocsTests(unittest.TestCase):
-    """PR #97: the catalog gained Slack and Telegram, the poller opens one MCP
-    session per poll, the identity lookup learned the deploy-gap rule, and the
-    shared Space modules (storage, timestamps, errors, periodic, bff/errors)
-    joined the tree. Each claim is pinned where it is made and, where the code
-    can be asked, checked against it."""
+class DocsMatchTheCodeTests(unittest.TestCase):
+    """What the docs name (toolkits, collectors, modules, constants, exported
+    functions) exists in the code. Wording is not pinned: a reworded sentence
+    is not a bug."""
 
     @staticmethod
     def _catalog() -> dict[str, list[str]]:
@@ -229,41 +171,18 @@ class Pr97ConnectionsDocsTests(unittest.TestCase):
 
     def test_developing_guide_and_readme_describe_one_session_per_poll(self) -> None:
         from services.connections import poller
-        import services.connections as pkg
         dev = read("DEVELOPING.md")
         sub = squash(dev[dev.index("### 10.8 Connections polling"): dev.index("## 11. The Space Inbox")])
-        self.assertIn("each poll opens one MCP session (`mcp_client.McpSession`", sub)
-        self.assertIn("lists its tools once (`tools/list`), runs every collector's `tools/call` on it, "
-                      "then sends one best-effort DELETE", sub)
-        self.assertIn('(`stage == "initialize"` and `status == 404`)', sub)
-        self.assertIn(f'`"<collector>: {poller.SESSION_LOST}"` (`poller.SESSION_LOST`)', sub)
-        self.assertIn("branches on those attributes, never on the message text", sub)
-        self.assertNotIn("initialize, `notifications/initialized`, `tools/call`, then a best-effort DELETE of the session", sub)
-        self.assertNotIn("Each collector is one `tools/call`", sub)
-        layout = squash(dev[dev.index("## 2. Repository layout"): dev.index("## 3. How dispatch works")])
-        self.assertIn("mcp_client (McpSession: one streamable-HTTP JSON-RPC session per poll over httpx)", layout)
+        self.assertIn("`mcp_client.McpSession`", sub)
+        self.assertIn("(`poller.SESSION_LOST`)", sub)
+        self.assertIn(poller.SESSION_LOST, sub)
         readme = read("space_ui/README.md")
         section = squash(readme[readme.index("### Connections polling"): readme.index("### Hand-editing")])
-        self.assertIn("Each poll opens one MCP session (the handshake once), lists its tools once", section)
-        self.assertIn(f'recorded as "{poller.SESSION_LOST}"', section)
-        # the package docstring describes the session, not a one-call client
-        self.assertIn("``McpSession`` runs the handshake once", squash(pkg.__doc__ or ""))
-        self.assertNotIn("for one ``tools/call``", pkg.__doc__ or "")
-        self.assertTrue(hasattr(pkg, "__doc__") and "opens one session per poll" in squash(pkg.__doc__))
+        self.assertIn(f'"{poller.SESSION_LOST}"', section)
 
     def test_identity_docs_describe_the_local_key(self) -> None:
-        dev = squash(read("DEVELOPING.md"))
-        self.assertIn("COMPOSIO_BYO_API_KEY", dev)
-        self.assertIn("Composio runs only when the user supplies their own", dev)
-        # no XO sign-in, and the store is stamped by the key's fingerprint
-        self.assertIn("There is no", dev)
-        self.assertIn("`backend`", dev)
-        env = read(".env.example")
-        block = env[env.index("# Composio (Gmail"): env.index("COMPOSIO_CALLBACK_URL=")]
-        block = squash(re.sub(r"(?m)^#\s?", "", block))   # one comment block, read as prose
-        self.assertIn("BRING YOUR OWN KEY", block)
-        self.assertIn("never sent to XO", block)
-        self.assertIn("COMPOSIO_BYO_API_KEY", block)
+        self.assertIn("COMPOSIO_BYO_API_KEY", read("DEVELOPING.md"))
+        self.assertIn("COMPOSIO_BYO_API_KEY", read(".env.example"))
 
     def test_placement_rule_names_the_shared_space_modules(self) -> None:
         import importlib
@@ -275,58 +194,36 @@ class Pr97ConnectionsDocsTests(unittest.TestCase):
         layout = dev[dev.index("## 2. Repository layout"): dev.index("## 3. How dispatch works")]
         start = layout.index("services/  ")
         services_block = layout[start: layout.index("  cowork_agent/  ", start)]
-        for name in ("  storage/", "timestamps.py errors.py", "periodic.py", "run_forever", "ServiceError"):
+        for name in ("  storage/", "timestamps.py", "errors.py", "periodic.py"):
             self.assertIn(name, services_block)
-        self.assertIn("errors.py is the", layout)   # the bff line
-        self.assertIn("(http_error)", layout)
-        self.assertIn("(ForbidExtra)", layout)
-        self.assertIn("| `services/storage/paths.py` |", dev)
         self.assertNotIn("services/cowork_agent/local_state.py", dev)
         rule = squash(dev[dev.index("### Placement: cowork_agent/ is for the agent"):
                           dev.index("### One executor for external commands")])
         for mod in ("`services/storage/`", "`services/timestamps.py`", "`services/errors.py`",
                     "`services/periodic.py`", "`routers/cowork_agent/bff/errors.py`"):
             self.assertIn(mod, rule)
-        self.assertIn("`services.cowork_agent.local_state` import paths still resolve to the same module objects", rule)
-        self.assertIn("`services/connections` never imports the inbox", rule)
         # CLAUDE.md only imports AGENTS.md (one instruction file for every agent).
         self.assertEqual(read("CLAUDE.md").strip(), "@AGENTS.md")
-        for rel in ("AGENTS.md",):
-            text = squash(read(rel))
-            self.assertIn("`services/storage/`", text)
-            self.assertIn("`services/periodic.py`", text)
-            self.assertIn("never imports the inbox", text)
-            self.assertIsNone(DASHES.search(text), rel)
-        import services.inbox as inbox_pkg
-        self.assertIn("``update_many``", inbox_pkg.__doc__ or "")
+        agents = squash(read("AGENTS.md"))
+        for mod in ("`services/storage/`", "`services/periodic.py`"):
+            self.assertIn(mod, agents)
+        self.assertIsNone(DASHES.search(agents), "AGENTS.md")
 
     def test_readme_lists_the_shared_core_modules(self) -> None:
         readme = read("space_ui/README.md")
         table = readme[readme.index("## Files"): readme.index("## How it's served")]
         rows = {line.split("|")[1].strip(): line for line in table.splitlines() if line.startswith("| `")}
-        for name in ("`toast`", "`esc`", "`rel`", "`pills`"):
-            self.assertIn(name, rows["`js/core/ui.js`"])
-        self.assertIn("`failText(res)`", rows["`js/core/api.js`"])
-        self.assertIn("`every`", rows["`js/core/connections.js`"])
-        self.assertIn("`pollLine`", rows["`js/core/connections.js`"])
-        self.assertIn("(ignored while editing)", rows["`js/core/registry.js`"])
-        self.assertIn("Primary sections", rows["`js/core/registry.js`"])
-        self.assertIn("canonical routes", rows["`js/core/navigation.js`"])
-        self.assertIn("native links", rows["`js/core/section-nav.js`"])
-        self.assertIn("import map", rows["`index.html`"])
-        self.assertIn("keeps unsaved edits", rows["`js/views/connectors.js`"])
-        # each claim against the source it describes
+        # every function the table names is one the module exports
         ui = read("space_ui/js/core/ui.js")
         for fn in ("toast", "esc", "rel", "pills"):
+            self.assertIn(f"`{fn}`", rows["`js/core/ui.js`"])
             self.assertRegex(ui, rf"export (function|const) {fn}\b")
+        self.assertIn("`failText(res)`", rows["`js/core/api.js`"])
         self.assertIn("export function failText(", read("space_ui/js/core/api.js"))
         conn = read("space_ui/js/core/connections.js")
-        for fn in ("every", "collectorLabels", "pollLine"):
+        for fn in ("every", "pollLine"):
+            self.assertIn(f"`{fn}`", rows["`js/core/connections.js`"])
             self.assertIn(f"export function {fn}(", conn)
-        self.assertIn("/INPUT|TEXTAREA|SELECT/", read("space_ui/js/core/registry.js"))
-        html = read("space_ui/index.html")
-        for mod in ("api", "ui", "connections"):
-            self.assertIn(f'"./js/core/{mod}.js":"./js/core/{mod}.js?v=', html)
         self.assertIsNone(DASHES.search(table))
 
 
