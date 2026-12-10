@@ -17,7 +17,9 @@ from pathlib import Path
 
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.claude_code.runtime import support
+from services.cowork_agent.adapters.contract import REVIEWED_BY_HOST
 from services.cowork_agent.adapters.loader import load_capability
+from services.cowork_agent.adapters.opencode.runtime.config import session_config
 from services.cowork_agent.registry.agent_registry import all_agents
 from services.cowork_agent.storm import composio, presets
 from services.cowork_agent.storm.engine import runtime_providers
@@ -55,11 +57,25 @@ def acp_bypassed(argv: list[str]) -> bool:
     return any(flag in argv for flag in ACP_SKIP_FLAGS) or session["meta"].get("yoloMode") is True
 
 
+def opencode_line(spec: c.SessionSpec) -> list[str]:
+    # opencode's argv is only `acp`: its approvals live in the session config (the ask rule) and the mode
+    config = session_config(spec, plugin=None, prompt_file=None)
+    return ["acp", json.dumps({"mode": spec.permissions.mode, "config": config})]
+
+
+def opencode_bypassed(argv: list[str]) -> bool:
+    line = json.loads(argv[-1])
+    asks = {"action": "*", "resource": "*", "effect": "ask"} in line["config"].get("permissions", [])
+    return any(flag in argv for flag in ACP_SKIP_FLAGS) or line["mode"] == "bypass" or \
+        (line["mode"] in REVIEWED_BY_HOST and not asks)
+
+
 ARGV = {"claude_code": (argv_for, lambda argv: argv[argv.index("--permission-mode") + 1] == "bypassPermissions"),
         "codex": (app_server_for, lambda argv: '"approvalPolicy": "never"' in argv[-1]),
         # agy's line never says bypass: XO's hook answers every call (its mode lives there)
         "antigravity": (agy_argv_for, lambda argv: any(flag in argv for flag in AGY_SKIP_FLAGS)),
-        "grok_build": (acp_line_for("grok_build"), acp_bypassed)}
+        "grok_build": (acp_line_for("grok_build"), acp_bypassed),
+        "opencode": (opencode_line, opencode_bypassed)}
 COMMS = c.McpServer(name="xo_comms", transport="http", url="http://127.0.0.1:5302/mcp/space-comms",
                     bearer_env="XO_COMMS_TOKEN", auto_approve=True, terminal_tools=("reply", "update_status"))
 

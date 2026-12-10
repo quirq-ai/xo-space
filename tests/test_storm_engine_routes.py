@@ -177,7 +177,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         import server
         from fastapi.routing import iter_route_contexts
         from routers.cowork_agent import chat, remote_control, usage
-        from routers.cowork_agent.runtimes import lifecycle
+        from routers.cowork_agent.runtimes import lifecycle, model_servers
         paths = server.app.openapi()["paths"]
         mine: dict[str, set[str]] = {}
         hidden: set[str] = set()
@@ -187,7 +187,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
                     yield from declared(route.original_router)
                 else:
                     yield route
-        for router in (*storm_routers, chat.router, lifecycle.router):
+        for router in (*storm_routers, chat.router, lifecycle.router, model_servers.router):
             for route in declared(router):
                 if not route.include_in_schema:     # the comms endpoint, for the CLIs only (ch 17 §2.9)
                     hidden.add(route.path)
