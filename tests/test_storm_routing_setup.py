@@ -382,7 +382,8 @@ class PersonsPinTests(SetupTestCase):
         await self.boot()
         chat, ts, session = await self.thread()
         with self.switch_models():
-            await self.patch(f"/api/chat/chats/{chat['id']}/threads/{ts}", {"intelligence": {"model": "big"}})
+            changed = await self.patch(f"/api/chat/chats/{chat['id']}/threads/{ts}", {"intelligence": {"model": "big"}})
+        self.assertEqual({k: changed["effort_reset"][k] for k in ("from", "to")}, {"from": "low", "to": "high"})  # L5
         self.assertEqual(self.runs(session), ("big", "high"))
         self.assertEqual(self.pin(chat["id"], ts), [("big", "high", "person")])
         self.assertIn("big doesn't take effort low, so it runs at effort high, its default.",
@@ -406,6 +407,19 @@ class PersonsPinTests(SetupTestCase):
         self.assertEqual({k: pinned["effort_reset"][k] for k in ("from", "to")}, {"from": "low", "to": "high"})
         self.assertIn("big doesn't take effort low, so it runs at effort high, its default.",
                       self.system_notes(chat["id"], None))
+
+    async def test_clearing_a_chats_model_resets_its_effort_against_the_default_model(self) -> None:
+        """M9: clearing the model treats an effort the default model lacks as picking a model does."""
+        await self.boot()
+        chat = await self.project()
+        models = [c.ModelInfo(id="haiku", effort_options=c.EffortOption.plain("low", "max")),
+                  c.ModelInfo(id="big", effort_options=c.EffortOption.plain("high"), default_effort="high",
+                              is_default=True)]
+        with mock.patch.object(type(self.kit.engine._runtimes(AGENT)), "models", mock.AsyncMock(return_value=models)):
+            await self.patch(f"/api/chat/chats/{chat['id']}", {"model": "haiku", "effort": "max"})
+            cleared = await self.patch(f"/api/chat/chats/{chat['id']}", {"model": None})
+        self.assertEqual(cleared["pin"], {"agent": None, "model": None, "effort": "high"})
+        self.assertEqual({k: cleared["effort_reset"][k] for k in ("from", "to")}, {"from": "max", "to": "high"})
 
     async def test_a_chat_pin_whose_catalog_cant_be_read_builds_as_today(self) -> None:
         await self.boot()
@@ -540,12 +554,12 @@ class SetupDecisionTests(unittest.TestCase):
     def test_the_catalog_checks_an_effort_with_its_model(self) -> None:
         catalog = self.CATALOG
         self.assertEqual([catalog.efforts(m) for m in ("big", "plain", "quick", None)],
-                         [("low", "high"), ("low", "medium"), (), ("low", "high", "medium")])
-        self.assertEqual(catalog.all_efforts(), ("low", "high", "medium"))          # first seen, the CLIs' order
+                         [("low", "high"), ("low", "medium"), (), ("low", "medium", "high")])
+        self.assertEqual(catalog.all_efforts(), ("low", "medium", "high"))          # each model's order kept, lowest to highest
         self.assertEqual([catalog.problem(m, e) for m, e in (("big", "high"), ("plain", "high"), ("nope", None),
                                                              (None, "medium"), ("quick", "low"), ("quick", None))],
                          [None, "unsupported_effort", "unsupported_model", None, "unsupported_effort", None])
-        self.assertEqual(catalog.describe(), "the models big (Big), plain, quick, at effort low, high, medium "
+        self.assertEqual(catalog.describe(), "the models big (Big), plain, quick, at effort low, medium, high "
                                              "(big only low, high; plain only low, medium; quick takes no effort)")
 
     def test_a_model_that_takes_no_effort_is_built_with_none(self) -> None:
@@ -669,7 +683,7 @@ class SetupDecisionTests(unittest.TestCase):
     def test_every_effort_has_a_fit_and_the_questions_are_over_the_catalog(self) -> None:
         questions = {q.id: q.options for q in router.project_questions([], self.CATALOG)}
         self.assertEqual(questions[router.MODEL_ID], {"big": "Big", "plain": "plain", "quick": "quick"})
-        self.assertEqual(list(questions[router.EFFORT_ID]), ["low", "high", "medium"])     # first seen
+        self.assertEqual(list(questions[router.EFFORT_ID]), ["low", "medium", "high"])     # lowest to highest
 
     def test_effort_question_handles_ultra(self) -> None:
         ultra = c.EffortOption(id="ultra", label="Ultra", description="Deepest reasoning")

@@ -120,7 +120,7 @@ async def update_chat(chats: Chats, chat_id: str, *, routing: Any = UNSET, agent
     if wanted:
         await _apply_pin(chats, chat, wanted)       # as asked: the engine applies the catalog's meaning too
     view = await get_chat(chats, chat_id)
-    return {**view, "effort_reset": reset} if reset is not None else view
+    return with_reset(view, reset)
 
 
 async def _apply_pin(chats: Chats, chat: Mapping[str, Any], wanted: Mapping[str, Any]) -> None:
@@ -356,4 +356,9 @@ async def update_thread(chats: Chats, chat_id: str, ts: str, *, resolved: bool |
         # The rule for the loop breaker's pause (w2-w3 design §6): the person's explicit resume, as here, or
         # their own message in that thread lifts it; nothing else does.
         await engine.resume(session_id)
-    return await get_thread(chats, chat_id, ts)
+    return with_reset(await get_thread(chats, chat_id, ts), reset)
+
+
+def with_reset(view: dict[str, Any], reset: Mapping[str, Any] | None) -> dict[str, Any]:
+    """A chat's or thread's view after a pin change, saying when a kept effort the new model lacks was reset."""
+    return {**view, "effort_reset": reset} if reset is not None else view

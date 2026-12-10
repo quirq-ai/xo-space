@@ -98,13 +98,13 @@ def test_no_model_takes_the_default_models_efforts_else_the_union():
     named = Catalog.of("rt", [M("a", effs=("low", "high")), M("d", is_default=True, effs=("medium",))])
     assert named.efforts(None) == ("medium",)
     none = Catalog.of("rt", [M("default", cli_choice=True), M("a", effs=("low", "high")), M("b", effs=("max", "low"))])
-    assert none.efforts(None) == ("low", "high", "max")
+    assert none.efforts(None) == ("max", "low", "high")              # b lists max below low: each list's order kept
 
 
-def test_all_efforts_in_first_seen_order_over_offered_models():
+def test_all_efforts_keep_each_offered_models_order():
     cat = Catalog.of("rt", [M("default", cli_choice=True, effs=("zzz",)), M("a", effs=("low", "ultra")),
                             M("b", effs=("medium", "low"))])
-    assert cat.all_efforts() == ("low", "ultra", "medium")
+    assert cat.all_efforts() == ("medium", "low", "ultra")          # b puts medium below low; never the CLI's row
 
 
 def test_options_and_effort_option_carry_the_clis_words():
@@ -124,3 +124,9 @@ def test_effort_id_shape():
 def test_describe_skips_the_cli_choice_row():
     cat = Catalog.of("rt", [M("default", cli_choice=True, effs=("zzz",)), M("a", effs=("low",))])
     assert cat.describe() == "the models a, at effort low"
+
+
+def test_efforts_across_models_keep_lowest_to_highest():
+    cat = Catalog.of("rt", [M("a", effs=("low", "high")), M("b", effs=("low", "medium", "high", "max"))])
+    assert cat.all_efforts() == ("low", "medium", "high", "max")      # not low, high, medium, max (first seen)
+    assert cat.efforts(None) == ("low", "medium", "high", "max")      # no default model: every chooser's, merged

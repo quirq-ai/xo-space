@@ -14,7 +14,7 @@ import dataclasses
 import re
 import threading
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Iterable
 
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, EFFORT_ID_PATTERN, Effort, EffortOption, ModelInfo
@@ -32,6 +32,21 @@ def _storable(m: ModelInfo) -> ModelInfo:
     return dataclasses.replace(m, effort_options=kept, takes_effort=m.takes_effort and bool(kept),
                                default_effort=m.default_effort if _fits(m.default_effort) else None,
                                aliases={a: e if _fits(e) else None for a, e in m.aliases.items()})
+
+
+def _merged(lists: Iterable[Iterable[str]]) -> tuple[str, ...]:
+    """Lowest-to-highest lists as one, keeping each list's order: an id new to the result goes after the one
+    before it in its own list."""
+    out: list[str] = []
+    for ids in lists:
+        at = 0
+        for eid in ids:
+            if eid in out:
+                at = out.index(eid) + 1
+            else:
+                out.insert(at, eid)
+                at += 1
+    return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -61,12 +76,9 @@ class Catalog:
             default = next((m for m in self.models if m.is_default), None)
             if default is not None:
                 return self.options(default.id)
-            every: dict[str, EffortOption] = {}
-            for m in self.models:
-                if not m.cli_choice:
-                    for o in self.options(m.id):
-                        every.setdefault(o.id, o)
-            return tuple(every.values())
+            every = [self.options(m.id) for m in self.models if not m.cli_choice]
+            first = {o.id: o for options in reversed(every) for o in options}
+            return tuple(first[eid] for eid in _merged([o.id for o in options] for options in every))
         found = self.model(model_id)
         return found.effort_options if found is not None and found.takes_effort else ()
 
@@ -91,8 +103,8 @@ class Catalog:
         return tuple(stands.values())
 
     def all_efforts(self) -> tuple[Effort, ...]:
-        """Every effort an offered model takes, in first-seen order."""
-        return tuple(dict.fromkeys(e for m in self.offered() for e in self.efforts(m.id)))
+        """Every effort an offered model takes, lowest to highest as the models list them."""
+        return _merged(self.efforts(m.id) for m in self.offered())
 
     def effort_option(self, eid: str) -> EffortOption | None:
         """The first model's option with the id ``eid`` (its label and description)."""
@@ -111,9 +123,9 @@ class Catalog:
         return None
 
     def reset(self, model: str | None, kept: str | None) -> dict[str, Any] | None:
-        """A kept effort the newly picked ``model`` doesn't list: ``{from, to, why}``, ``to`` its default effort
-        (else None, the CLI's own); None when the model takes it, takes none, or isn't held."""
-        found = self.model(model)
+        """A kept effort the newly picked ``model`` (None: the default model) doesn't list: ``{from, to, why}``,
+        ``to`` its default effort (else None, the CLI's own); None when it takes it, takes none, or isn't held."""
+        found = self.model(model) if model is not None else next((m for m in self.models if m.is_default), None)
         if kept is None or found is None or not found.takes_effort or kept in self.efforts(model) \
                 or self.unknown_efforts(model):
             return None
