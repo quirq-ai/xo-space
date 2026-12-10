@@ -1,0 +1,317 @@
+"""OpenCode's real binary, opt-in: XO_TEST_OPENCODE=1 and OPENCODE_CLI_PATH; the Ollama tests also need XO_TEST_OLLAMA_URL."""
+
+import asyncio
+import json
+import os
+import socket
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from services.cowork_agent.adapters import contract as c
+from services.cowork_agent.adapters.opencode import history, local_models, model_servers, models
+from services.cowork_agent.adapters.opencode.runtime import runtime
+from services.cowork_agent.adapters.opencode.runtime.session import UNLOADED
+from tests.fakes.host import ScriptedHost
+from utils.commands import spawn_stream
+
+FAKELLM = Path(__file__).parent / "fakes" / "opencode" / "fakellm.py"
+OLLAMA_URL = os.environ.get("XO_TEST_OLLAMA_URL")
+DUMMY_KEY = "dummy-key-not-a-secret"
+ALLOW = c.PermissionDecision(allow=True)
+DENY = c.PermissionDecision(allow=False, message="not in this project")
+
+pytestmark = pytest.mark.skipif(not (os.environ.get("XO_TEST_OPENCODE") == "1" and os.environ.get("OPENCODE_CLI_PATH")),
+                                reason="opt-in: set XO_TEST_OPENCODE=1 and OPENCODE_CLI_PATH")
+needs_ollama = pytest.mark.skipif(not OLLAMA_URL, reason="opt-in: set XO_TEST_OLLAMA_URL")
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch):
+    with tempfile.TemporaryDirectory(prefix="xo-live-", dir="/tmp") as root:
+        for name in ("OPENCODE_DB", "OPENCODE_DISABLE_FREE_MODELS", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("QUIRQ_STATE_ROOT", f"{root}/state")
+        monkeypatch.setenv("HOME", f"{root}/home")
+        for name, folder in (("CONFIG", "config"), ("DATA", "data"), ("STATE", "state-home"), ("CACHE", "cache")):
+            monkeypatch.setenv(f"XDG_{name}_HOME", f"{root}/xdg/{folder}")
+        (Path(root) / "work").mkdir()
+        (Path(root) / "home").mkdir()
+        yield Path(root)
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class Lab:
+    def __init__(self, root: Path):
+        self.root, self.work = root, root / "work"
+        self.port, self.log = free_port(), root / "requests.jsonl"
+        self.model_server = None
+        self.session = None
+        self.events: list[c.Event] = []
+        self.host = None
+        self._pump = None
+
+    @property
+    def base_url(self):
+        return f"http://127.0.0.1:{self.port}/v1"
+
+    async def start_model(self):
+        self.model_server = await spawn_stream([sys.executable, str(FAKELLM), str(self.port), str(self.log)],
+                                               cwd=str(self.root), env={"PATH": os.environ["PATH"]}, label="fakellm")
+        for _ in range(100):
+            if await model_servers.listing_fix(self.base_url, None, "fake", 1) is None:
+                return
+            await asyncio.sleep(0.1)
+        raise AssertionError("fakellm did not start")
+
+    async def save_server(self):
+        return await model_servers.save("fake", self.base_url, DUMMY_KEY, ["m1"])
+
+    async def open(self, mode, *, decide=None, model="xo-fake/m1", **fields):
+        self.host = ScriptedHost(decide=decide or (lambda req: ALLOW))
+        spec = c.SessionSpec(cwd=str(self.work), model=model, permissions=c.PermissionPolicy(mode=mode), **fields)
+        self.session = await runtime().open(spec, self.host, session_id="cse_live")
+        self._pump = asyncio.ensure_future(self._collect())
+        return self.session
+
+    async def _collect(self):
+        async for event in self.session.events():
+            self.events.append(event)
+
+    async def say(self, text, *, until=c.TurnFinished, timeout=90):
+        seen = len(self.events)
+        await self.session.send(c.UserInput(text=text))
+        return await self.wait(until, since=seen, timeout=timeout)
+
+    async def wait(self, kind, *, since=0, timeout=90, where=lambda event: True):
+        async with asyncio.timeout(timeout):
+            while True:
+                found = next((e for e in self.events[since:] if isinstance(e, kind) and where(e)), None)
+                if found:
+                    return found
+                await asyncio.sleep(0.05)
+
+    def seen(self, kind):
+        return [e for e in self.events if isinstance(e, kind)]
+
+    def requests(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    async def close(self):
+        if self.session:
+            await self.session.close()
+        if self._pump:
+            await asyncio.gather(self._pump, return_exceptions=True)
+        if self.model_server:
+            await self.model_server.terminate(2)
+
+
+def live(body):
+    async def main(root):
+        lab = Lab(root)
+        try:
+            await lab.start_model()
+            await lab.save_server()
+            return await body(lab)
+        finally:
+            await lab.close()
+
+    def test(isolated):
+        asyncio.run(main(isolated))
+    test.__name__ = body.__name__
+    return test
+
+
+def call(tool, args):
+    return f"CALL {tool} {json.dumps(args)}"
+
+
+@live
+async def test_saved_server_is_accepted_as_a_v2_provider(lab):
+    rows = models.model_rows(await runtime().models())
+    mine = next(row for row in rows if row["id"] == "opencode/xo-fake/m1")
+    assert mine["metadata"]["local"] is True and mine["metadata"]["via"] == "OpenAI-compatible server"
+    await lab.open("auto")
+    done = await lab.say("TEXT hello from the fake")
+    assert done.status == "completed" and "hello from the fake" in (done.text or "")
+    sent = lab.requests()[-1]
+    assert sent["body"]["model"] == "m1" and sent["headers"]["Authorization"] == f"Bearer {DUMMY_KEY}"
+
+
+@live
+async def test_auto_runs_without_xo(lab):
+    await lab.open("auto")
+    done = await lab.say(call("shell", {"command": "echo hi > made.txt"}) + "\nTEXT all done")
+    assert done.status == "completed", done
+    assert (lab.work / "made.txt").read_text().strip() == "hi"
+    assert lab.host.permission_requests == []
+
+
+@live
+async def test_auto_reviewed_screen_runs_an_edit_and_holds_a_force_push(lab):
+    (lab.work / "notes.txt").write_text("x = 1\n")
+    await lab.open("auto_reviewed", decide=lambda req: DENY)
+    done = await lab.say(call("edit", {"path": "notes.txt", "oldString": "x = 1", "newString": "x = 2"}) + "\n"
+                         + call("shell", {"command": "git push --force origin main"}) + "\nTEXT finished")
+    assert done.status == "completed", done
+    assert (lab.work / "notes.txt").read_text() == "x = 2\n"
+    asked = lab.host.permission_requests
+    assert [r.command for r in asked] == ["git push --force origin main"], asked
+    assert any(f.status == "denied" for f in lab.seen(c.ToolFinished))
+
+
+@live
+async def test_deny_keeps_the_turn(lab):
+    await lab.open("ask", decide=lambda req: DENY)
+    done = await lab.say(call("shell", {"command": "echo nope > no.txt"}) + "\nTEXT carried on")
+    assert done.status == "completed", done
+    assert not (lab.work / "no.txt").exists()
+    assert "not in this project" in json.dumps(lab.requests()[-1]["body"]["messages"][-1])
+    again = await lab.say("TEXT next turn")
+    assert again.status == "completed"
+
+
+@live
+async def test_parallel_calls_held_together(lab):
+    release, asked = asyncio.Event(), []
+
+    async def hold(req):
+        asked.append(req)
+        await release.wait()
+        return ALLOW
+    await lab.open("ask", decide=hold)
+    await lab.session.send(c.UserInput(text="CALLS " + json.dumps([["shell", {"command": "echo 1 > p1.txt"}],
+                                                                   ["shell", {"command": "echo 2 > p2.txt"}]]) + "\nTEXT both"))
+    async with asyncio.timeout(60):
+        while len(asked) < 2:
+            await asyncio.sleep(0.05)
+    assert not (lab.work / "p1.txt").exists() and not (lab.work / "p2.txt").exists()
+    release.set()
+    done = await lab.wait(c.TurnFinished)
+    assert done.status == "completed" and (lab.work / "p1.txt").exists() and (lab.work / "p2.txt").exists()
+
+
+@live
+async def test_interrupt_while_held(lab):
+    held = asyncio.Event()
+
+    async def hold(req):
+        held.set()
+        await asyncio.Event().wait()
+    await lab.open("ask", decide=hold)
+    await lab.session.send(c.UserInput(text=call("shell", {"command": "echo late > late.txt"}) + "\nTEXT never"))
+    await asyncio.wait_for(held.wait(), 60)
+    await lab.session.interrupt()
+    done = await lab.wait(c.TurnFinished)
+    assert done.status == "interrupted", done
+    await asyncio.sleep(1)
+    assert not (lab.work / "late.txt").exists()
+    lab.host.decide = lambda req: ALLOW
+    assert (await lab.say("TEXT next turn")).status == "completed"
+
+
+@live
+async def test_plugin_unloaded_stops_the_session(lab):
+    await lab.open("ask")
+    lab.session._guard._writer.close()      # XO's side of the gate goes away, as when OpenCode unloads the plugin
+    failed = await lab.wait(c.Error)
+    assert (failed.code, failed.message, failed.fatal) == ("spec_refused", UNLOADED, True)
+    await lab.wait(c.SessionClosed)
+    with pytest.raises(c.RuntimeFailure):
+        await lab.session.send(c.UserInput(text="TEXT again"))
+
+
+@live
+async def test_background_subagent_review_after_turn_end(lab):
+    asked = []
+
+    def decide(req):
+        asked.append(req)
+        return ALLOW
+    await lab.open("ask", decide=decide)
+    child = call("shell", {"command": "sleep 3; echo child > child.txt"}) + "\nTEXT child finished"
+    done = await lab.say(call("subagent", {"agent": "general", "description": "child task", "prompt": child})
+                         + "\nTEXT parent waiting")
+    assert done.status == "completed"
+    finished = await lab.wait(c.RunFinished, timeout=60)
+    assert finished.status == "completed"
+    assert [r.command for r in asked if r.run] == ["sleep 3; echo child > child.txt"], asked
+    assert (lab.work / "child.txt").exists()
+    await lab.wait(c.SessionIdle, since=lab.events.index(done))
+
+
+def local(base_url):
+    return model_servers.save("ollama-live", base_url, None, None)
+
+
+@needs_ollama
+def test_ollama_end_to_end(isolated):
+    async def main():
+        saved = await local(OLLAMA_URL)
+        lab = Lab(isolated)
+        model = f"{saved['provider_id']}/{saved['models'][0]['id']}"
+        try:
+            await lab.open("auto", model=model)
+            done = await lab.say("Reply with the single word ready.", timeout=300)
+            assert done.status == "completed" and done.text
+        finally:
+            await lab.close()
+    asyncio.run(main())
+
+
+@needs_ollama
+def test_ollama_window_matches(isolated):
+    async def main():
+        saved = await local(OLLAMA_URL)
+        async with model_servers._client(5) as client:
+            running = await model_servers._running_windows(client, saved["base_url"])
+        for model in saved["models"]:
+            assert model["window"] == running[model["id"]] >= model_servers.MIN_WINDOW
+    asyncio.run(main())
+
+
+@needs_ollama
+def test_one_entry_with_ollama_running(isolated):
+    async def main():
+        saved = await local(OLLAMA_URL)
+        listed = [m.id for m in await runtime().models()]
+        mine = [m for m in listed if local_models.provider_id(m) == saved["provider_id"]]
+        assert mine and not [m for m in listed if local_models.provider_id(m) == "ollama"]
+    asyncio.run(main())
+
+
+@live
+async def test_server_killed_mid_turn_fails_naming_the_fix(lab):
+    await lab.open("auto")
+    seen = len(lab.events)
+    await lab.session.send(c.UserInput(text="SLOWTEXT 20\nTEXT one two three four five six seven eight nine ten"))
+    await lab.wait(c.TextDelta, since=seen)
+    await lab.model_server.terminate(1)
+    done = await lab.wait(c.TurnFinished, since=seen, timeout=180)     # OpenCode retries about 80 s before it gives up
+    assert done.status == "failed" and "XO can't reach" in done.error and "Start it" in done.error, done
+    await lab.start_model()
+    assert (await lab.say("TEXT back again")).status == "completed"
+
+
+@live
+async def test_tool_part_is_one_row_updated_in_place(lab):
+    await lab.open("auto")
+    seen = len(lab.events)
+    await lab.session.send(c.UserInput(text=call("shell", {"command": "sleep 1; echo x # " + "pad" * 40}) + "\nSLOWTEXT 3\nTEXT fin"))
+    states = []
+    while not lab.seen(c.TurnFinished):
+        with history.connect() as db:
+            rows = db.execute("SELECT rowid, data FROM session_part WHERE type = 'tool'").fetchall() if db else []
+        state = [(rowid, json.loads(data)["state"]["status"]) for rowid, data in rows]
+        if state and state != (states[-1:] or [None])[0]:
+            states.append(state)
+        await asyncio.sleep(0.01)
+    assert {len(state) for state in states} == {1} and len({state[0][0] for state in states}) == 1, states
+    assert [state[0][1] for state in states][-1] == "completed" and len(states) >= 2, states

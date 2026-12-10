@@ -103,7 +103,7 @@ def test_open_writes_config_and_env(monkeypatch, home):
     assert seen["XO_OPENCODE_SOCKET"].endswith("gate.sock")
     assert "OPENCODE_DB" not in seen and "OPENCODE_DISABLE_FREE_MODELS" not in seen
     config = json.loads(seen["config"])
-    assert config["update"] == "disable" and config["share"] == "disabled" and config["plugins"][0].endswith("index.js")
+    assert config["update"] == "disable" and config["share"] == "disabled" and Path(config["plugins"][0]).name == "plugin"
     assert "or-secret" not in seen["config"]
 
 

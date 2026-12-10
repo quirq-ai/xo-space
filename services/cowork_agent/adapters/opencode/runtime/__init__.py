@@ -79,7 +79,7 @@ class OpencodeRuntime(AcpRuntime):
         return list(await self._models.get(key, read))
 
     def _write_session_files(self, spec, gate):
-        plugin = Path(shutil.copytree(PLUGIN, gate.folder / "plugin")) / "index.js"
+        plugin = Path(shutil.copytree(PLUGIN, gate.folder / "plugin"))     # OpenCode loads a plugin directory, not a file
         role = role_text(spec)
         prompt = gate.folder / "role.md" if role else None
         if prompt:
