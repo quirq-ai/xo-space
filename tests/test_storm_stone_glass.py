@@ -138,7 +138,8 @@ class BusyTests(CommsTestCase):
         await self.kit.engine.write(lambda w: w.execute("UPDATE sessions SET status = 'warm' WHERE id = ?",
                                                         (self.sid,)))
         live = mock.Mock(**{"background_runs.return_value": 1, "facts.runs": {"r1"}, "facts.held": {},
-                            "facts.turn": None, "held_items.return_value": []})
+                            "facts.turn": None, "held_items.return_value": [],
+                            "session.running.return_value": (None, None)})
         with mock.patch.dict(self.kit.engine._live, {self.sid: live}):
             self.assertTrue((await self.thread())["busy"])
             (session,) = [s for s in (await self.http.get("/api/chat/sessions", params={"thread": self.ts})).json()[
