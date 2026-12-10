@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, AsyncIterator, ClassVar, Literal, Mapping, Protocol, Sequence
 
-CONTRACT_VERSION = "1.3"
+CONTRACT_VERSION = "1.4"
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 
@@ -266,10 +266,22 @@ class RuntimeInfo:
 
 
 @dataclass(frozen=True, kw_only=True)
+class EffortOption:
+    id: str
+    label: str
+    description: str | None = None
+
+    @staticmethod
+    def plain(*ids: str) -> tuple[EffortOption, ...]:
+        return tuple(EffortOption(id=i, label=i) for i in ids)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ModelInfo:
     id: str
     name: str | None = None
-    efforts: tuple[Effort, ...] = ()
+    effort_options: tuple[EffortOption, ...] = ()
+    efforts: tuple[str, ...] = field(init=False)   # derived from effort_options (HTTP rows only)
     default_effort: Effort | None = None
     context_window: int | None = None
     is_default: bool = False
@@ -278,6 +290,11 @@ class ModelInfo:
     family: str | None = None             # the family of models the runtime puts this one in (None: none)
     family_default: bool = False          # the model the runtime names for its family: exactly one per family
     description: str | None = None        # what the runtime says the model is for, in a sentence
+    aliases: Mapping[str, str | None] = field(default_factory=dict)   # another id the runtime takes for this model -> the effort it implies
+    cli_choice: bool = False              # the row is the CLI's own choice of model
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "efforts", tuple(o.id for o in self.effort_options))
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -37,6 +37,7 @@ from services.cowork_agent.adapters.codex.runtime.session import CodexSession
 from services.cowork_agent.adapters.kept_check import KeptProbe
 from services.cowork_agent.adapters.contract import (
     CONTRACT_VERSION,
+    EffortOption,
     FeatureList,
     Host,
     Launcher,
@@ -275,7 +276,8 @@ def models_from(rows: Sequence[Any]) -> list[ModelInfo]:
         efforts = tuple(e for e in support.EFFORTS if e in names)
         default = row.get("defaultReasoningEffort")
         description = row.get("description")
-        out.append(ModelInfo(id=model_id, name=row.get("displayName") or model_id, efforts=efforts,
+        out.append(ModelInfo(id=model_id, name=row.get("displayName") or model_id,
+                             effort_options=EffortOption.plain(*efforts),
                              default_effort=default if default in support.EFFORTS else None,
                              is_default=bool(row.get("isDefault")), takes_effort=bool(names),
                              description=description if isinstance(description, str) and description else None))

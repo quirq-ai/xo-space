@@ -46,7 +46,8 @@ SAMPLES = [
     c.FeatureList(agent="a", cli_version="1", contract_version=c.CONTRACT_VERSION,
                   features={"interrupt": c.FeatureSupport(support="native")}),
     c.RuntimeInfo(cli_path="/bin/x", cli_version="1", logged_in=True),
-    c.ModelInfo(id="m", efforts=("low", "high")),
+    c.ModelInfo(id="m", effort_options=c.EffortOption.plain("low", "high")),
+    c.EffortOption(id="low", label="Low"),
     c.UsageWindow(name="five_hour", utilization=0.5),
     c.PaidUsage(possible=False, status="rejected", disabled_reason="org_level_disabled"),
     c.UsageSnapshot(windows=(c.UsageWindow(name="weekly"),), account="acct-1", paid=c.PaidUsage(credits=12.5),
@@ -155,6 +156,26 @@ class DataTests(unittest.TestCase):
     def test_no_preset_needs_to_set_limits(self) -> None:
         self.assertEqual(dataclasses.asdict(c.SessionSpec(cwd="/w").limits),
                          {"max_usd": None, "max_turns": None, "max_subagents": None, "max_depth": None})
+
+
+class ModelInfoTests(unittest.TestCase):
+    def test_efforts_derive_from_options(self):
+        m = c.ModelInfo(id="x", effort_options=(c.EffortOption(id="low", label="Low"),
+                                                c.EffortOption(id="ultra", label="Ultra")))
+        self.assertEqual(m.efforts, ("low", "ultra"))
+        self.assertEqual(dataclasses.asdict(m)["efforts"], ("low", "ultra"))
+
+    def test_efforts_is_not_a_constructor_argument(self):
+        with self.assertRaises(TypeError):
+            c.ModelInfo(id="x", efforts=("low",))
+
+    def test_plain_options_label_is_the_id(self):
+        self.assertEqual(c.EffortOption.plain("low"), (c.EffortOption(id="low", label="low"),))
+
+    def test_defaults(self):
+        m = c.ModelInfo(id="x")
+        self.assertEqual((m.efforts, m.effort_options, dict(m.aliases), m.cli_choice), ((), (), {}, False))
+        self.assertEqual(c.CONTRACT_VERSION, "1.4")
 
 
 class EventTests(unittest.TestCase):

@@ -485,7 +485,7 @@ class SlowCatalogRoutingTests(SetupTestCase):
 
 
 class SetupDecisionTests(unittest.TestCase):
-    CATALOG = _catalog(c.ModelInfo(id="big", name="Big", efforts=("low", "high")), c.ModelInfo(id="plain"),
+    CATALOG = _catalog(c.ModelInfo(id="big", name="Big", effort_options=c.EffortOption.plain("low", "high")), c.ModelInfo(id="plain"),
                        c.ModelInfo(id="quick", takes_effort=False))
 
     def test_the_catalog_checks_an_effort_with_its_model(self) -> None:
@@ -588,8 +588,8 @@ class SetupDecisionTests(unittest.TestCase):
                                        router.MODEL_ID: _choice(router.MODEL_ID, "big", 0.4),
                                        router.EFFORT_ID: _choice(router.EFFORT_ID, effort, 0.9)})
             return router.decide("project", result, 0.6, catalog=catalog)["actions"][0]
-        named = _catalog(c.ModelInfo(id="auto", is_default=True, efforts=("low", "high")),
-                         c.ModelInfo(id="big", efforts=("low", "high")), c.ModelInfo(id="small"))
+        named = _catalog(c.ModelInfo(id="auto", is_default=True, effort_options=c.EffortOption.plain("low", "high")),
+                         c.ModelInfo(id="big", effort_options=c.EffortOption.plain("low", "high")), c.ModelInfo(id="small"))
         self.assertEqual(route(named, "high"), {"kind": "start_thread", "setup": {"model": "auto", "effort": "high"}})
         # No default entry: no model named (the CLI's own), at an effort the feature list offers.
         self.assertEqual(route(self.CATALOG, "medium"), {"kind": "start_thread", "setup": {"effort": "medium"}})
@@ -605,9 +605,9 @@ class SetupDecisionTests(unittest.TestCase):
         self.assertEqual(route(one_effort, "high"), unsure)
 
     def test_a_choice_with_one_option_is_not_asked_but_answered(self) -> None:
-        one = _catalog(c.ModelInfo(id="only", efforts=("low", "high")))
+        one = _catalog(c.ModelInfo(id="only", effort_options=c.EffortOption.plain("low", "high")))
         self.assertEqual([q.id for q in router.setup_questions(one)], [router.EFFORT_ID])
-        both = _catalog(c.ModelInfo(id="only", efforts=("high",)))
+        both = _catalog(c.ModelInfo(id="only", effort_options=c.EffortOption.plain("high")))
         self.assertEqual(router.setup_questions(both), [])
         result = dm.Result("jev", {router.INTENT_ID: _choice(router.INTENT_ID, "new_task", 0.9)})
         self.assertEqual(router.decide("project", result, 0.6, catalog=both)["actions"][0],

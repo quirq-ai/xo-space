@@ -34,6 +34,7 @@ from services.cowork_agent.adapters.claude_code.lifecycle import CLI_PATH_ENV, D
 from services.cowork_agent.adapters.contract import (
     CONTRACT_VERSION,
     REVIEWED_BY_HOST,
+    EffortOption,
     FeatureList,
     Host,
     Launcher,
@@ -249,7 +250,8 @@ def _models(raw: object) -> list[ModelInfo]:
         efforts = entry.get("supportedEffortLevels") if isinstance(entry.get("supportedEffortLevels"), list) else []
         efforts = tuple(e for e in efforts if e in EFFORTS)
         description = entry.get("description")
-        out.append(ModelInfo(id=entry["value"], name=entry.get("displayName") or entry["value"], efforts=efforts,
+        out.append(ModelInfo(id=entry["value"], name=entry.get("displayName") or entry["value"],
+                             effort_options=EffortOption.plain(*efforts),
                              is_default=entry["value"] == DEFAULT_MODEL,
                              takes_effort=not says or entry.get("supportsEffort") is True or bool(efforts),
                              family=_family(entry["value"], aliases), family_default=entry["value"] in aliases,
