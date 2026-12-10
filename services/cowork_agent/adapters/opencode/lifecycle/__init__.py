@@ -6,6 +6,7 @@ import os
 import re
 
 from services.cowork_agent.adapters.cli_status import locate
+from services.cowork_agent.adapters.opencode import model_servers
 from services.runtime_lifecycle.contract import LifecycleSpec, SignIn
 
 from .logins import active_logins
@@ -38,7 +39,7 @@ def account() -> str | None:
 
 
 def logged_in() -> bool:
-    return not _free_models_off() or bool(active_logins())
+    return not _free_models_off() or bool(active_logins()) or bool(model_servers.saved())
 
 
 def auth_url(line: str) -> str | None:

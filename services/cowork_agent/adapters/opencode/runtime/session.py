@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from services.cowork_agent.acp.session import CANCELLED, AcpSession
 from services.cowork_agent.adapters import contract as c
+from services.cowork_agent.adapters.opencode import local_models
 from services.cowork_agent.adapters.questions import native_answer, options as question_options
 
 from . import screen, tools
@@ -63,7 +64,13 @@ class _Wire:
         if method == "session/prompt" and params.get("prompt") is not INJECTED and guard is not None and not guard.alive:
             raise c.RuntimeFailure("spec_refused", UNLOADED)
         if params.get("prompt") is not INJECTED:
-            result = await self._inner.call(method, self._with_opencode_params(method, params), timeout=timeout)
+            try:
+                result = await self._inner.call(method, self._with_opencode_params(method, params), timeout=timeout)
+            except c.RuntimeFailure as error:
+                fix = await local_models.fix_for(self._session.spec.model) if method == "session/prompt" else None
+                if fix:
+                    raise c.RuntimeFailure("protocol", fix, retryable=True) from error
+                raise
             if method in ("session/new", "session/load") and isinstance(result.get("configOptions"), list):
                 self._session._options = result["configOptions"]
             return result

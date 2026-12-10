@@ -6,6 +6,7 @@ import asyncio
 import logging
 
 from services.cowork_agent.adapters.contract import ModelInfo, RuntimeFailure
+from services.cowork_agent.adapters.opencode import local_models, model_servers
 from services.cowork_agent.adapters.opencode.runtime import runtime
 from services.cowork_agent.registry.agent_registry import get_agent
 
@@ -20,14 +21,20 @@ def model_id(model: ModelInfo) -> str:
 
 def model_rows(models: list[ModelInfo]) -> list[dict]:
     manifest = get_agent(AGENT)
+    servers = model_servers.saved()
     return [{
         "id": f"{manifest.model_prefix}/{m.id}",
         "name": m.name or m.id,
         "provider_id": AGENT,
         "capabilities": dict(manifest.model_capabilities),
         "pricing": {"prompt": 0, "completion": 0},
-        "metadata": {"model": m.id, "efforts": list(m.efforts), "default": m.is_default},
+        "metadata": {"model": m.id, "efforts": list(m.efforts), "default": m.is_default, **_local(m, servers)},
     } for m in models]
+
+
+def _local(model: ModelInfo, servers: list[dict]) -> dict:
+    server = local_models.owner(model.id, servers)
+    return {"via": server["title"], "local": True} if server else {}
 
 
 async def available_models() -> list[ModelInfo]:

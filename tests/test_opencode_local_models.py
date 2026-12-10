@@ -1,0 +1,205 @@
+"""Saved local servers inside OpenCode: the session config, the picker, a server that is down."""
+
+import asyncio
+import json
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from services.cowork_agent.adapters import contract as c
+from services.cowork_agent.adapters.opencode import lifecycle, model_servers as ms, models, models_status, providers_status
+from services.cowork_agent.adapters.opencode.runtime import OpencodeRuntime, probe, runtime
+from services.cowork_agent.adapters.opencode.runtime.config import session_config
+from tests.fakes import install, scenario
+from tests.fakes.agy import acp as base
+from tests.fakes.host import ScriptedHost
+from tests.fakes.opencode import cases
+from tests.test_opencode_model_servers import OLLAMA, Servers, ollama, serve, tool_call
+
+KEY = "sekrit-key"
+LOCAL = "xo-home/qwen"
+
+
+@pytest.fixture(autouse=True)
+def home(monkeypatch):
+    with tempfile.TemporaryDirectory(prefix="xr-", dir="/tmp") as root:
+        for name in ("OPENCODE_DB", "OPENCODE_DISABLE_FREE_MODELS", "XDG_DATA_HOME", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("QUIRQ_STATE_ROOT", f"{root}/state")
+        monkeypatch.setenv("HOME", f"{root}/home")
+        monkeypatch.setenv("XDG_DATA_HOME", f"{root}/data")
+        (Path(root) / "work").mkdir()
+        runtime().forget_models()
+        yield Path(root)
+
+
+def up():
+    return Servers(p11434=ollama(loaded=70000, **{"POST /v1/chat/completions": tool_call}))
+
+
+def save(key=None):
+    return asyncio.run(ms.save("home", OLLAMA, key, None))
+
+
+def config(**fields):
+    return session_config(c.SessionSpec(cwd="/", **fields), plugin=None, prompt_file=None, servers=ms.saved())
+
+
+def installed(monkeypatch, home, steps):
+    fake = install("opencode", home / "bin", scenario(steps, argv=cases.probes()))
+    monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
+    return fake
+
+
+def local_options(current=LOCAL):
+    return cases.options(models=((LOCAL, "qwen"), ("fake/m1", "Fake One")), current=current)
+
+
+def catalog(options, runs=1):
+    return {"runs": [[*base.call("initialize", {"protocolVersion": 1, "authMethods": []}),
+                      *base.call("session/new", {"sessionId": base.SID, "configOptions": options}, mcpServers=[]),
+                      *base.call("session/delete", {}, sessionId=base.SID)]] * runs, "argv": cases.probes()}
+
+
+def test_saved_server_is_an_xo_provider_with_its_running_window(home):
+    with serve(up()):
+        save()
+    assert config()["provider"] == {"xo-home": {
+        "npm": "@opencode/ai/providers/openai-compatible", "name": "Ollama", "options": {"baseURL": OLLAMA},
+        "models": {"qwen": {"name": "qwen", "limit": {"context": 70000}}}}}
+
+
+def test_key_by_env_reference_only(monkeypatch, home):
+    with serve(up()):
+        save(KEY)
+    options = config()["provider"]["xo-home"]["options"]
+    assert options["apiKey"] == "{env:XO_OPENCODE_KEY_HOME}" and KEY not in json.dumps(config())
+    fake = installed(monkeypatch, home, cases.handshake())
+    seen = {}
+
+    async def main():
+        session = await OpencodeRuntime().open(c.SessionSpec(cwd=str(home / "work")), ScriptedHost(), session_id="cse_oc")
+        run = fake.invocations()[-1]
+        seen.update(run["env"], argv=run["argv"], config=Path(run["env"]["OPENCODE_CONFIG"]).read_text())
+        await session.close()
+    asyncio.run(main())
+    assert seen["XO_OPENCODE_KEY_HOME"] == KEY and seen["argv"] == ["acp"] and KEY not in seen["config"]
+    assert "{env:XO_OPENCODE_KEY_HOME}" in seen["config"]
+
+
+def test_server_without_a_key_has_no_api_key(home):
+    with serve(up()):
+        save()
+    assert "apiKey" not in config()["provider"]["xo-home"]["options"]
+
+
+def test_saved_models_in_the_picker_at_once(monkeypatch, home):
+    fake = install("opencode", home / "bin", catalog(cases.options(), runs=2))
+    monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
+    written = []
+    real = probe.write_config
+    monkeypatch.setattr(probe, "write_config", lambda folder, config, *, isolated: (written.append(config), real(folder, config, isolated=isolated))[1])
+    asyncio.run(models.available_models())
+    with serve(up()):
+        save(KEY)
+    asyncio.run(models.available_models())
+    assert "provider" not in written[0] and "xo-home" in written[1]["provider"]
+    assert fake.invocations()[-1]["env"]["XO_OPENCODE_KEY_HOME"] == KEY
+
+
+def test_picker_rows_say_which_server_they_run_on(monkeypatch, home):
+    with serve(up()):
+        save()
+    fake = install("opencode", home / "bin", catalog(local_options()))
+    monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
+    rows = {row["metadata"]["model"]: row["metadata"] for row in models.list_models()}
+    assert (rows[LOCAL]["via"], rows[LOCAL]["local"]) == ("Ollama", True)
+    assert "via" not in rows["fake/m1"] and "local" not in rows["fake/m1"]
+
+
+def test_one_entry_per_local_model(monkeypatch, home):
+    with serve(up()):
+        save()
+    seen = cases.options(models=(("ollama/qwen", "qwen"), (LOCAL, "qwen"), ("lmstudio/other", "other"), ("fake/m1", "Fake One")),
+                         current=LOCAL)
+    fake = install("opencode", home / "bin", catalog(seen))
+    monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
+    assert [m.id for m in asyncio.run(OpencodeRuntime().models())] == [LOCAL, "lmstudio/other", "fake/m1"]
+
+
+def test_down_server_marks_its_models(monkeypatch, home):
+    with serve(up()):
+        save()
+    fake = install("opencode", home / "bin", catalog(local_options(), runs=2))
+    monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
+    fix = ms.UNREACHABLE.format(title="Ollama", base_url=OLLAMA)
+    with serve(Servers()):
+        status = asyncio.run(models_status.get_models_status())
+        tiles = asyncio.run(providers_status.get_providers_status())["api_keys"]
+    assert status["models"] == [{"id": f"opencode/{LOCAL}", "status": "error", "fix": fix},
+                                {"id": "opencode/fake/m1", "status": "ok"}]
+    assert tiles == {"xo-home": {"connected": False, "label": "Ollama"}}
+    with serve(up()):
+        assert [m["status"] for m in asyncio.run(models_status.get_models_status())["models"]] == ["ok", "ok"]
+        assert asyncio.run(providers_status.get_providers_status())["api_keys"]["xo-home"]["connected"] is True
+
+
+def test_session_on_a_down_server_is_retryable_with_the_fix(monkeypatch, home):
+    with serve(up()):
+        save()
+    installed(monkeypatch, home, cases.handshake())
+    host = ScriptedHost()
+
+    async def main():
+        with pytest.raises(c.RuntimeFailure) as refused:
+            await OpencodeRuntime().open(c.SessionSpec(cwd=str(home / "work"), model=LOCAL), host, session_id="cse_oc")
+        return refused.value
+    with serve(Servers()):
+        failure = asyncio.run(main())
+    assert (failure.retryable, failure.message) == (True, ms.UNREACHABLE.format(title="Ollama", base_url=OLLAMA))
+    assert host.launcher.spawned == []
+
+
+def test_server_dies_mid_turn_names_the_fix(monkeypatch, home):
+    servers = up()
+    with serve(servers):
+        save()
+    chosen = local_options()
+    installed(monkeypatch, home, [
+        *cases.handshake(configured=chosen),
+        *base.call("session/set_config_option", {"configOptions": chosen}, configId="model", value=LOCAL),
+        base.prompt(), {"emit": {"jsonrpc": "2.0", "id": "$pid", "error": {"code": -32603, "message": "fetch failed"}}},
+        base.prompt(), *base.say("back"), base.done()])
+
+    async def turns(session):
+        out = []
+        for _ in range(2):
+            await session.send(c.UserInput(text="go"))
+            async with asyncio.timeout(10):
+                async for event in session.events():
+                    if isinstance(event, c.TurnFinished):
+                        out.append(event)
+                        break
+            servers.by_port = up().by_port
+        return out
+
+    async def main():
+        session = await OpencodeRuntime().open(c.SessionSpec(cwd=str(home / "work"), model=LOCAL), ScriptedHost(), session_id="cse_oc")
+        servers.by_port = {}
+        try:
+            return await turns(session)
+        finally:
+            await session.close()
+    with serve(servers):
+        first, second = asyncio.run(main())
+    assert (first.status, first.error) == ("failed", ms.UNREACHABLE.format(title="Ollama", base_url=OLLAMA))
+    assert second.status == "completed"
+
+
+def test_logged_in_with_only_a_local_server(home, monkeypatch):
+    monkeypatch.setenv("OPENCODE_DISABLE_FREE_MODELS", "1")
+    assert not lifecycle.logged_in()
+    with serve(up()):
+        save()
+    assert lifecycle.logged_in()

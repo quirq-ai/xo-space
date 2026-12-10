@@ -9,6 +9,7 @@ from pathlib import Path
 from services.cowork_agent.acp.transport import AcpConnection
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.env_whitelist import base_env
+from services.cowork_agent.adapters.opencode import local_models, model_servers
 from services.cowork_agent.adapters.opencode.runtime.config import session_config, write_config
 from services.cowork_agent.adapters.opencode.runtime.env import FLAGS, config_location
 from services.cowork_agent.adapters.opencode.runtime.support import AUTH_ENV
@@ -50,10 +51,13 @@ async def _list(binary: str, cwd: str, env: dict[str, str]) -> list[c.ModelInfo]
 
 
 async def models(binary: str, *, cwd: str) -> list[c.ModelInfo]:
-    config = session_config(c.SessionSpec(cwd=cwd), plugin=None, prompt_file=None)
+    servers = await asyncio.to_thread(model_servers.saved)
+    config = session_config(c.SessionSpec(cwd=cwd), plugin=None, prompt_file=None, servers=servers)
     path = write_config(Path(cwd), config, isolated=False)
-    env = {**await asyncio.to_thread(base_env, names=AUTH_ENV), **config_location(path, False), **FLAGS}
+    env = {**await asyncio.to_thread(base_env, names=AUTH_ENV), **await asyncio.to_thread(model_servers.keys),
+           **config_location(path, False), **FLAGS}
     try:
-        return await _list(binary, cwd, env)
+        found = await _list(binary, cwd, env)
+        return [m for m in found if not local_models.discovered_twin(m.id, servers)]
     except (c.RuntimeFailure, OSError, TimeoutError) as error:
         raise c.RuntimeFailure("protocol", FAILED, retryable=True) from error

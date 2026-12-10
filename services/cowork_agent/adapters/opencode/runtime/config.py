@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from services.cowork_agent.adapters.contract import McpServer, SessionSpec
+from services.cowork_agent.adapters.opencode import local_models
 from services.cowork_agent.adapters.opencode.runtime import permissions
 from services.cowork_agent.adapters.opencode.runtime.env import server_token, stdio_secret
 from services.storage.atomic_write import write_text_durable
@@ -69,6 +70,8 @@ def session_config(spec: SessionSpec, *, plugin: Path | None, prompt_file: Path 
     if rules:
         config["permissions"] = rules
     config["mcp"] = {"servers": {s.name: _mcp_entry(s) for s in spec.mcp_servers}}
+    if servers:
+        config["provider"] = {s["provider_id"]: local_models.provider(s) for s in servers}
     return config | _prompt(spec, prompt_file)
 
 

@@ -1,6 +1,7 @@
 """OpenCode over ACP (`opencode acp`), with XO's plugin and gate in front of its tool calls."""
 
 import asyncio
+import json
 import shutil
 import tempfile
 from pathlib import Path
@@ -10,7 +11,7 @@ from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.env_whitelist import base_env
 from services.cowork_agent.adapters.kept_check import KeptProbe, stamp
 from services.cowork_agent.registry.agent_registry import get_agent
-from services.cowork_agent.adapters.opencode import history, lifecycle
+from services.cowork_agent.adapters.opencode import history, lifecycle, local_models, model_servers
 from services.cowork_agent.adapters.opencode.lifecycle import BINARIES, PATH_ENV
 from services.cowork_agent.adapters.opencode.lifecycle.logins import active_logins
 from services.cowork_agent.adapters.opencode.runtime import probe, support, tools
@@ -68,7 +69,9 @@ class OpencodeRuntime(AcpRuntime):
         await self._current()
         keys = {name: value for name, value in (await asyncio.to_thread(base_env, names=self.auth_env)).items()
                 if name in self.auth_env}
-        key = (await asyncio.to_thread(stamp, [binary], keys), tuple(await asyncio.to_thread(active_logins)))
+        servers = await asyncio.to_thread(model_servers.saved)
+        key = (await asyncio.to_thread(stamp, [binary], keys | await asyncio.to_thread(model_servers.keys)),
+               tuple(await asyncio.to_thread(active_logins)), json.dumps(servers, sort_keys=True))
 
         async def read():
             with tempfile.TemporaryDirectory(prefix="xo-opencode-probe-") as folder:
@@ -82,13 +85,16 @@ class OpencodeRuntime(AcpRuntime):
         if prompt:
             prompt.write_text(role, encoding="utf-8")
         isolated = spec.isolation != "user"
-        config = write_config(gate.folder, session_config(spec, plugin=plugin, prompt_file=prompt), isolated=isolated)
-        return session_env(spec, config_path=config, isolated=isolated, socket=gate.socket)
+        servers = model_servers.saved()
+        config = write_config(gate.folder, session_config(spec, plugin=plugin, prompt_file=prompt, servers=servers),
+                              isolated=isolated)
+        return session_env(spec, config_path=config, isolated=isolated, socket=gate.socket) | model_servers.keys()
 
     async def open(self, spec, host, *, session_id):
         report = self.check(spec)
         binary = self.binary()
         await self._current()
+        await self._require_server(spec.model)
         env = await asyncio.to_thread(base_env, names=self.extra_env + self.auth_env)
         env.update(spec.env)
         gate = OpencodeGate()
@@ -125,6 +131,11 @@ class OpencodeRuntime(AcpRuntime):
             await session.close()
             raise
         return session
+
+    @staticmethod
+    async def _require_server(model):
+        if fix := await local_models.fix_for(model):
+            raise c.RuntimeFailure("protocol", fix, retryable=True)
 
     @staticmethod
     async def _require_comms(spec, gate):
