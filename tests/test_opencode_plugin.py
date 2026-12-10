@@ -97,6 +97,17 @@ def test_evaluate_round_trip_applies_xos_answer():
     run(scenario_fn)
 
 
+def test_two_evaluates_for_one_call_both_carry_the_input():
+    async def scenario_fn(gate, harness, seen):
+        await harness.call("before", {"id": "c1", "tool": "read", "input": {"path": "/etc/hosts"}})
+        await harness.call("evaluate", {**EVALUATE, "action": "external_directory"})
+        await harness.call("evaluate", {**EVALUATE, "action": "read"})
+        evaluates = [m for m in seen if m["op"] == "evaluate"]
+        assert [m["action"] for m in evaluates] == ["external_directory", "read"]
+        assert [m["input"] for m in evaluates] == [{"path": "/etc/hosts"}] * 2
+    run(scenario_fn)
+
+
 def test_socket_down_denies_never_allows(tmp_path):
     async def scenario_fn(gate, harness, seen):
         ev = await harness.call("evaluate", dict(EVALUATE))

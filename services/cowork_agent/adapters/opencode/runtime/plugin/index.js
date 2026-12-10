@@ -6,7 +6,7 @@ import net from "node:net";
 export const CODE_MODE_BUILTINS = ["automation_*", "opencode_session_move", "opencode_worktree_*", "generate_image",
   "generate_video", "classify"];
 const EFFECTS = ["allow", "deny", "ask"];
-const MAX_REMEMBERED_CALLS = 64;
+const MAX_REMEMBERED_CALLS = 32;
 const VERSION = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8")).version;
 const UNAVAILABLE = { effect: "deny", message: "XO policy unavailable" };
 
@@ -114,7 +114,6 @@ function reviewCalls(ctx, gate, inputs) {
   ctx.permission.hook("evaluate", async (ev) => {
     const call = ev.source?.id;
     const { tool, input } = inputs.get(call) ?? {};
-    inputs.delete(call);
     const answer = await gate.evaluate({ session: ev.sessionID, call, action: ev.action, resources: ev.resources, tool, input, effect: ev.effect });
     ev.effect = answer.effect;
     if (answer.message) ev.message = answer.message;
