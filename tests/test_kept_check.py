@@ -238,8 +238,7 @@ class AcpRuntimeTest(unittest.IsolatedAsyncioTestCase):
                                                             "models": "Available models:\n* grok-4\n"})
         self.assertEqual((await runtime.describe()).cli_version, "grok 1.0.92")
         await runtime.describe()
-        self.assertEqual([m.id for m in await runtime.models()], ["grok-4"])
-        self.assertEqual(runs, [("--version",), ("models",)])     # its login's run lists its models too
+        self.assertEqual(runs.count(("--version",)), 1)
         binary.write_text("#!/bin/sh\n# updated\n")
         await runtime.describe()
         self.assertEqual(runs.count(("--version",)), 2)

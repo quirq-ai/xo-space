@@ -267,7 +267,7 @@ def _opencode_transcript(home: Path) -> tuple[str, str]:
 BINDINGS: dict[str, Binding] = {
     "grok_build": Binding(fake_cli="grok_build", cli_path_env="GROK_CLI_PATH", scenarios=acp_native.cases(),
                           transcript=acp_native.transcript,
-                          catalog=lambda: scenario([], argv=acp_native.catalog())),
+                          catalog=lambda: scenario(acp_native.models_probe(), argv=acp_native.catalog())),
     "claude_code": Binding(fake_cli="claude", cli_path_env="CLAUDE_CLI_PATH", scenarios=_claude_scenarios(),
                            transcript=_claude_transcript,
                            catalog=lambda: scenario(claude.initialize(models=claude.LIVE_MODELS))),

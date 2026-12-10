@@ -8,6 +8,17 @@ def catalog():
     return [answer(["--version"], "grok 1.0.92"), answer(["models"], "Available models:\n* grok-4.6")]
 
 
+def models_probe():
+    """Grok's model list as its ACP session/new gives it (the models probe)."""
+    efforts = [{"id": e, "value": e, "label": e.title(), "default": e == "high"} for e in ("high", "medium", "low")]
+    listed = {"currentModelId": "grok-4.6", "availableModels": [
+        {"modelId": "grok-4.6", "name": "Grok 4.6",
+         "_meta": {"supportsReasoningEffort": True, "reasoningEfforts": efforts}}]}
+    return [*acp.call("initialize", {"protocolVersion": 1, "agentCapabilities": {}}),
+            *acp.call("session/new", {"sessionId": acp.SID, "models": listed}),
+            *acp.call("session/delete", {})]
+
+
 def cases():
     def build(case):
         steps = acp.call("initialize", {"protocolVersion": 1, "agentCapabilities": {"loadSession": True},

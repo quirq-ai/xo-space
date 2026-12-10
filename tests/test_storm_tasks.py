@@ -299,7 +299,8 @@ class CreateTaskTests(_Project):
     async def test_it_still_chooses_the_threads_model_and_effort(self) -> None:
         listed = (await self.rpc(self.pc_token, "tools/list")).json()["result"]["tools"]
         [create] = [tool for tool in listed if tool["name"] == "create_task"]
-        self.assertIn("model", create["inputSchema"]["required"])
+        self.assertNotIn("model", create["inputSchema"]["required"])     # none: the CLI's own
+        self.assertIn("model", create["inputSchema"]["properties"])
         self.assertIn("goal_id", create["inputSchema"]["properties"])
         self.assertEqual(self.rows("SELECT model, effort FROM intelligence WHERE scope = 'thread'"),
                          [tuple(CHOICE.values())])
