@@ -98,6 +98,15 @@ class CodexTest(Temp):
     def test_a_key_variable_without_a_login_file_says_nothing(self) -> None:
         self.assertIsNone(codex.signed_in_email(self.dir, {"OPENAI_API_KEY": "k"}))
 
+    def test_a_config_that_forces_api_login_says_nothing(self) -> None:
+        self.auth()
+        self.write("config.toml", 'model = "x"\nforced_login_method = "api"\n')
+        self.assertIsNone(codex.signed_in_email(self.dir, {}))   # codex logs a ChatGPT login out at start
+        self.write("config.toml", 'forced_login_method = "chatgpt"\n')
+        self.assertEqual(codex.signed_in_email(self.dir, {}), EMAIL)
+        self.write("config.toml", "not = [toml")
+        self.assertEqual(codex.signed_in_email(self.dir, {}), EMAIL)
+
     def test_the_spec_reads_it(self) -> None:
         self.auth()
         with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.dir)}):
