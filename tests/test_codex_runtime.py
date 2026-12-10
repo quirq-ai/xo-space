@@ -1049,13 +1049,15 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e.code for e in self.cli.of(c.Notice)], ["credentials_changed"])
 
     async def test_update_applies_from_the_next_turn(self) -> None:
-        steps = [*cx.started(T), *cx.text_turn(T, "tu", "x", model="gpt-6-luna", effort="low",
-                                               approvalPolicy="untrusted")]
+        steps = [*cx.started(T, reply={"reasoningEffort": "medium"}),
+                 *cx.text_turn(T, "tu", "x", model="gpt-6-luna", effort="low", approvalPolicy="untrusted")]
         self.cli = FakeCodex(steps)
         await self.cli.open(permissions=c.PermissionPolicy(mode="ask"))
+        self.assertEqual(self.cli.session.running(), (cx.MODEL, "medium"))       # what thread/start reported
         report = await self.cli.session.update(model="gpt-6-luna", effort="low")
         self.assertEqual({i.feature: i.support for i in report.items},
                          {"update.model": "native", "update.effort": "native"})
+        self.assertEqual(self.cli.session.running(), ("gpt-6-luna", "low"))
         await self.turn()
         self.assertEqual(self.cli.mismatches(), [])
 

@@ -244,6 +244,19 @@ class SessionCase(unittest.IsolatedAsyncioTestCase):
 START = [agy.init(), agy.user_message(), agy.step(0, "user_input")]
 
 
+class RunningTests(SessionCase):
+    async def test_running_is_the_model_and_level_agys_init_names(self) -> None:
+        seen = []
+
+        async def drive(session, events) -> None:
+            await session.send(c.UserInput(text="hello"))
+            await wait_for(events, c.SessionIdle)
+            seen.append(session.running())
+        await self.run_session([*START, *agy.text(2, "ok"), *agy.end("ok")],
+                               spec={"model": "gemini-3.8-flash", "effort": "low"}, drive=drive)
+        self.assertEqual(seen, [("gemini-3.8-flash", "low")])              # init's "gemini-3.8-flash-low"
+
+
 class ModeTests(SessionCase):
     async def test_agy_hook_native_in_auto_and_bypass(self) -> None:
         for mode, decision in (("auto", "ask"), ("bypass", "auto_approve")):

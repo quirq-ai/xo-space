@@ -130,6 +130,7 @@ class CodexSession:
         self.state = "starting"
         self.cli_version: str | None = None
         self.model: str | None = spec.model
+        self._effort: str | None = spec.effort      # codex's own reasoningEffort, as thread/start reports it
         self._spec = spec
         self._mode: str = spec.permissions.mode
         self._host = host
@@ -255,6 +256,8 @@ class CodexSession:
         self._wire.root_idle = status.get("type", "idle") == "idle"
         if isinstance(result.get("model"), str):
             self.model = result["model"]
+        if "reasoningEffort" in result:
+            self._effort = result["reasoningEffort"] if isinstance(result["reasoningEffort"], str) else None
         notices: list[Out] = []
         if spec.model and isinstance(result.get("model"), str) and result["model"] != spec.model:
             notices.append(Out(Notice, {"code": "model_unknown",
@@ -866,7 +869,7 @@ class CodexSession:
             await self._await_end(handle)
 
     def running(self) -> tuple[str | None, str | None]:
-        return self._spec.model, self._spec.effort
+        return self.model, self._spec.effort or self._effort     # each turn/start sends the spec's effort
 
     async def update(self, *, model: str | None = None, effort: Effort | None = None) -> SupportReport:
         """Apply model and effort changes from the next ``turn/start``."""

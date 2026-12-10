@@ -645,7 +645,7 @@ class ClaudeSession:
             await self._await_end(handle)
 
     def running(self) -> tuple[str | None, str | None]:
-        return self._spec.model, self._spec.effort
+        return self._wire.model or self._spec.model, self._spec.effort     # claude's init or set_model reply; effort is the launch flag
 
     async def update(self, *, model: str | None = None, effort: Effort | None = None) -> SupportReport:
         self._require_live()
@@ -680,6 +680,7 @@ class ClaudeSession:
                                note=exc.message)
         if subtype == "set_model":
             self._spec = replace(self._spec, model=fields["model"])
+            self._wire.model = fields["model"]           # claude took it; its next init says what it resolved to
         return SupportItem(feature=feature, support="native", mechanism=subtype, enforced_by="cli")
 
     async def _restart(self, effort: Effort) -> None:

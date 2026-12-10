@@ -883,6 +883,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(i.feature, i.support) for i in report.items], [("update.model", "native")])
         sent = [line["request"] for line in self.cli.stdin() if line.get("type") == "control_request"]
         self.assertEqual(sent[1:], [{"subtype": "set_model", "model": "sonnet"}])
+        self.assertEqual(self.cli.session.running()[0], "sonnet")
 
     async def test_effort_restarts_the_process_and_resumes(self) -> None:
         self.cli = FakeClaude([*claude.initialize(), claude.user_message(), claude.init(SID),

@@ -205,6 +205,7 @@ class AgySession:
         self._spec = spec
         self._mode: str = spec.permissions.mode
         self._effort: str | None = spec.effort
+        self._ran: tuple[str, str | None] | None = None    # (model, level) when agy's init named a level alias
         self._host = host
         self._binary = binary
         self._folder = folder
@@ -381,6 +382,7 @@ class AgySession:
         details = init.get("init") if isinstance(init.get("init"), Mapping) else {}
         if isinstance(details.get("model"), str) and details["model"]:
             self.model = details["model"]
+        self._ran = (row.id, row.aliases[self.model]) if row and self.model in row.aliases else None
 
     def _schema_file(self) -> str | None:
         if self._spec.output_schema is None:
@@ -1196,7 +1198,7 @@ class AgySession:
             self._process_done.set()
 
     def running(self) -> tuple[str | None, str | None]:
-        return self.model, self._effort
+        return self._ran or (self.model, self._effort)
 
     async def update(self, *, model: str | None = None, effort: Effort | None = None) -> SupportReport:
         """A new model or effort restarts agy on the same conversation after the turn."""
