@@ -423,8 +423,9 @@ class StateTest(Fake):
     async def test_states_and_actions(self) -> None:
         rt = self.runtime({"update": {"command": ["{binary}", "update"]}})
         self.assertEqual(await state(rt, version="1.2.3"), {
-            "name": "fake", "state": "installed", "installed": True, "signed_in": False,
-            "actions": ["update", "sign_in"], "version": "1.2.3", "needs_update": True, "update": "old"})
+            "name": "fake", "state": "installed", "installed": True, "signed_in": False, "email": None,
+            "workspace": None, "actions": ["update", "sign_in"], "version": "1.2.3", "needs_update": True,
+            "update": "old"})
         self.mark.touch()
         self.assertEqual((await state(rt))["state"], "signed_in")
         self.assertEqual((await state(self.runtime(binary=str(self.dir / "absent"))))["state"], "not_installed")
@@ -435,12 +436,30 @@ class StateTest(Fake):
         rt = dataclasses.replace(rt, spec=dataclasses.replace(rt.spec, login_polled=False,
                                                               logged_in=lambda: reads.append(1) or True))
         self.assertEqual(await state(rt, read_login=False), {
-            "name": "fake", "state": "checking", "installed": True, "signed_in": None, "actions": ["update", "sign_in"]})
+            "name": "fake", "state": "checking", "installed": True, "signed_in": None, "email": None,
+            "workspace": None, "actions": ["update", "sign_in"]})
         self.assertEqual(reads, [])
         self.assertEqual((await state(rt))["state"], "signed_in")
         polled = self.runtime()                                     # a login read from files is read regardless
         self.mark.touch()
         self.assertEqual((await state(polled, read_login=False))["state"], "signed_in")
+
+    async def test_the_email_and_workspace_are_said_only_when_signed_in(self) -> None:
+        async def said(rt) -> tuple:
+            out = await state(rt)
+            return out["email"], out["workspace"]
+
+        rt = self.runtime()
+        spec = dataclasses.replace(rt.spec, email=lambda: "a@b.test", workspace=lambda: "Team")
+        rt = dataclasses.replace(rt, spec=spec)
+        self.assertEqual(await said(rt), (None, None))
+        self.mark.touch()
+        self.assertEqual(await said(rt), ("a@b.test", "Team"))
+
+        def broken() -> str:
+            raise OSError("unreadable")
+        rt = dataclasses.replace(rt, spec=dataclasses.replace(rt.spec, workspace=broken))
+        self.assertEqual(await said(rt), ("a@b.test", None))     # a broken reader blanks only its own field
 
     def test_agy_floor(self) -> None:
         from services.cowork_agent.adapters.antigravity.lifecycle import update_note
