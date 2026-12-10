@@ -204,7 +204,7 @@ class CheckAndFeaturesTests(unittest.TestCase):
         self.assertEqual(listed["send_while_running"].behaviour, "steered")
         self.assertIsNone(listed["interrupt"].behaviour)
         self.assertEqual(listed["project_config_paths"].values, (".codex/**",))
-        self.assertEqual(listed["effort"].values, ("low", "medium", "high", "xhigh", "max"))
+        self.assertEqual(listed["effort"].values, ("low", "medium", "high", "xhigh", "max", "ultra"))
         self.assertEqual(listed["runs.message"].support, "unsupported")
         self.assertEqual(listed["tool_output_delta"].support, "native")
 
@@ -1236,8 +1236,30 @@ class ModelsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m.id for m in models], ["gpt-6.1-sol", "gpt-6-luna"])
         sol = models[0]
         self.assertEqual((sol.is_default, sol.efforts, sol.default_effort, sol.takes_effort, sol.family),
-                         (True, ("low", "medium", "high", "xhigh", "max"), "medium", True, None))
+                         (True, ("low", "medium", "high", "xhigh", "max", "ultra"), "medium", True, None))
         self.assertEqual(sol.description, "Latest workhorse model for coding and everyday work.")
+
+    def test_models_from_keeps_ultra_and_descriptions(self) -> None:
+        words = {"low": "Fast responses with lighter reasoning",
+                 "medium": "Balances speed and reasoning depth for everyday tasks",
+                 "high": "Greater reasoning depth for complex problems",
+                 "xhigh": "Extra high reasoning depth for complex problems",
+                 "max": "Maximum reasoning depth for the hardest problems",
+                 "ultra": "Maximum reasoning with automatic task delegation"}
+        row = {"id": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "isDefault": True, "defaultReasoningEffort": "low",
+               "supportedReasoningEfforts": [{"reasoningEffort": k, "description": v} for k, v in words.items()]}
+        [sol] = models_from([row])
+        self.assertEqual(sol.efforts, ("low", "medium", "high", "xhigh", "max", "ultra"))
+        self.assertEqual(sol.effort_options[3].label, "Extra high")
+        self.assertEqual(sol.effort_options[5].description, "Maximum reasoning with automatic task delegation")
+        self.assertEqual(sol.default_effort, "low")
+
+    def test_ultra_never_default(self) -> None:
+        row = {"id": "m", "defaultReasoningEffort": "ultra",
+               "supportedReasoningEfforts": [{"reasoningEffort": "high"}, {"reasoningEffort": "ultra"}, "turbo"]}
+        [m] = models_from([row])
+        self.assertIsNone(m.default_effort)
+        self.assertEqual([(o.id, o.label) for o in m.effort_options], [("high", "High"), ("ultra", "Ultra"), ("turbo", "Turbo")])
 
     async def test_the_probe_starts_no_thread_and_reads_the_rate_limits(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1305,7 +1327,7 @@ class ModelsRouteTests(unittest.TestCase):
             self.assertEqual((row["provider_id"], row["pricing"]), ("codex", {"prompt": 0, "completion": 0}))
             self.assertIn("max_context", row["capabilities"])
         self.assertEqual(rows[0]["metadata"], {"model": "gpt-6.1-sol", "efforts": ["low", "medium", "high", "xhigh",
-                                                                                   "max"], "default": True})
+                                                                                   "max", "ultra"], "default": True})
 
     def test_api_models_lists_nothing_when_the_cli_is_missing(self) -> None:
         from services.cowork_agent.adapters.codex import models

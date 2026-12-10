@@ -260,9 +260,24 @@ class CodexRuntime:
                                        limit=limit)
 
 
+LABELS = {"low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Max", "ultra": "Ultra"}
+NEVER_DEFAULT = {"ultra"}   # an effort codex may name as its default that XO never picks unasked
+
+
+def _effort_options(offered: Sequence[Any]) -> tuple[EffortOption, ...]:
+    out: list[EffortOption] = []
+    for entry in offered:
+        eid = entry.get("reasoningEffort") if isinstance(entry, dict) else entry
+        if not isinstance(eid, str) or not eid or any(o.id == eid for o in out):
+            continue
+        description = entry.get("description") if isinstance(entry, dict) else None
+        out.append(EffortOption(id=eid, label=LABELS.get(eid, eid.title()),
+                                description=description if isinstance(description, str) and description else None))
+    return tuple(out)
+
+
 def models_from(rows: Sequence[Any]) -> list[ModelInfo]:
-    """``model/list`` rows: hidden ones left out; the efforts the contract
-    names (codex's ``ultra`` has no contract value yet)."""
+    """``model/list`` rows: hidden ones left out; every effort codex lists, in its own words."""
     out = []
     for row in rows:
         if not isinstance(row, dict) or row.get("hidden"):
@@ -272,14 +287,13 @@ def models_from(rows: Sequence[Any]) -> list[ModelInfo]:
             continue
         offered = row.get("supportedReasoningEfforts") if isinstance(row.get("supportedReasoningEfforts"), list) \
             else []
-        names = [e.get("reasoningEffort") if isinstance(e, dict) else e for e in offered]
-        efforts = tuple(e for e in support.EFFORTS if e in names)
+        options = _effort_options(offered)
+        ids = {o.id for o in options}
         default = row.get("defaultReasoningEffort")
         description = row.get("description")
-        out.append(ModelInfo(id=model_id, name=row.get("displayName") or model_id,
-                             effort_options=EffortOption.plain(*efforts),
-                             default_effort=default if default in support.EFFORTS else None,
-                             is_default=bool(row.get("isDefault")), takes_effort=bool(names),
+        out.append(ModelInfo(id=model_id, name=row.get("displayName") or model_id, effort_options=options,
+                             default_effort=default if default in ids and default not in NEVER_DEFAULT else None,
+                             is_default=bool(row.get("isDefault")), takes_effort=bool(offered),
                              description=description if isinstance(description, str) and description else None))
     return out
 
