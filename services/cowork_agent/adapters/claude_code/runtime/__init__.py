@@ -52,7 +52,6 @@ from services.storage.layout import run_dir
 from services.storage.paths import quirq_state_dir
 from utils.commands import spawn_stream
 
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
 #: How long a failed model probe is answered from memory instead of starting
 #: claude again (a missing or hung CLI would otherwise cost a process, and up to
 #: the probe's timeout, on every /api/models call).
@@ -248,11 +247,11 @@ def _models(raw: object) -> list[ModelInfo]:
     out = []
     for entry in rows:
         efforts = entry.get("supportedEffortLevels") if isinstance(entry.get("supportedEffortLevels"), list) else []
-        efforts = tuple(e for e in efforts if e in EFFORTS)
+        efforts = tuple(dict.fromkeys(e for e in efforts if isinstance(e, str) and e))
         description = entry.get("description")
         out.append(ModelInfo(id=entry["value"], name=entry.get("displayName") or entry["value"],
                              effort_options=EffortOption.plain(*efforts),
-                             is_default=entry["value"] == DEFAULT_MODEL,
+                             is_default=entry["value"] == DEFAULT_MODEL, cli_choice=entry["value"] == DEFAULT_MODEL,
                              takes_effort=not says or entry.get("supportsEffort") is True or bool(efforts),
                              family=_family(entry["value"], aliases), family_default=entry["value"] in aliases,
                              description=description if isinstance(description, str) and description else None))

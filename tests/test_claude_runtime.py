@@ -1590,6 +1590,17 @@ class ModelRowsTests(unittest.TestCase):
                 {"value": "c", "supportsEffort": True}]
         self.assertEqual([m.takes_effort for m in _models(said)], [False, True, True])
 
+    def test_claude_effort_options(self) -> None:
+        from services.cowork_agent.adapters.claude_code.runtime import _models
+        models = {m.id: m for m in _models(claude.LIVE_MODELS)}
+        self.assertEqual(models["opus"].efforts, ("low", "medium", "high", "xhigh", "max"))
+        self.assertEqual(models["claude-opus-4-6"].efforts, ("low", "medium", "high", "max"))
+        self.assertEqual(models["claude-opus-4-6"].effort_options[0], c.EffortOption(id="low", label="low"))
+        haiku = models["claude-haiku-4-5-20251001"]
+        self.assertEqual((haiku.takes_effort, haiku.effort_options), (False, ()))
+        self.assertEqual([m.id for m in models.values() if m.cli_choice or m.is_default], ["default"])
+        self.assertTrue(models["default"].cli_choice and models["default"].is_default)
+
     def test_each_alias_is_a_family_named_for_it_and_a_pinned_id_joins_its_own(self) -> None:
         from services.cowork_agent.adapters.claude_code.runtime import _models
         models = {m.id: (m.family, m.family_default) for m in _models(claude.LIVE_MODELS)}
