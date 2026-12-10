@@ -20,6 +20,11 @@ RUNTIME = {
 }
 
 
+def source_identity(path: str) -> str:
+    # one database per person: after a HOME or XDG move the store at its new path is the same one
+    return "opencode"
+
+
 def discover() -> list[str]:
     return [str(db_path())] if db_path().is_file() else []
 

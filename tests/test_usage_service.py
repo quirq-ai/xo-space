@@ -788,5 +788,23 @@ class KeyedTests(_ServiceTest):
         self.assertEqual(self.tokens(), 35)
         self.assertEqual(self.reads, ["b"])
 
+    def test_a_store_moved_with_its_home_is_read_as_the_same_store(self) -> None:
+        self.module.source_identity = lambda path: "one store"
+        self.sources = {"a": (1, 10), "b": (1, 20)}
+        self.assertEqual(self.tokens(), 30)
+        moved = self.root / "moved.db"
+        self.store_file.rename(moved)
+        self.module.discover = lambda: [str(moved)]
+        self.assertEqual(self.tokens(), 30)
+        self.assertEqual(sorted(self.reads), ["a", "b"])
+        with self.service.reader.store.lock:
+            paths = [p for (p,) in self.service.reader.store.db.execute("select path from files")]
+        self.assertTrue(all(p.startswith(str(moved)) for p in paths), paths)
+        self.sources["a"] = (2, 15)
+        self.stamp += 1
+        self.assertEqual(self.tokens(), 35)
+        self.assertEqual(self.reads, ["a"])
+
+
 if __name__ == "__main__":
     unittest.main()
