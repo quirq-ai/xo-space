@@ -86,7 +86,8 @@ class OpencodeSession(AcpSession):
 
     async def _gate_lost(self):
         # the close runs in a task of its own: the gate cancels the task that delivers this message
-        self._closer = asyncio.create_task(self._stop_unloaded())
+        if self._closer is None or self._closer.done():
+            self._closer = asyncio.create_task(self._stop_unloaded())
 
     async def _stop_unloaded(self):
         # a process that exited takes its plugin with it: that is its own close, not an unloading
@@ -95,6 +96,13 @@ class OpencodeSession(AcpSession):
             return
         self._emit(c.Error, code="spec_refused", message=UNLOADED, fatal=True)
         await self.close()
+
+    async def close(self, grace_s=5):
+        closer = self._closer
+        if closer is not None and not closer.done() and closer is not asyncio.current_task():
+            closer.cancel()
+            await asyncio.gather(closer, return_exceptions=True)
+        await super().close(grace_s)
 
     async def _request(self, method, params):
         if method != "session/request_permission":

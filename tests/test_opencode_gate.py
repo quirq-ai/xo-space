@@ -25,12 +25,18 @@ def state_root(monkeypatch):
         yield Path(root)
 
 
+CLIENTS = []
+
+
 def run(scenario_fn):
     async def main():
         gate = OpencodeGate()
         try:
             await scenario_fn(gate)
         finally:
+            for client in CLIENTS:
+                client.writer.close()
+            CLIENTS.clear()
             await gate.close()
     asyncio.run(asyncio.wait_for(main(), timeout=20))
 
@@ -42,7 +48,8 @@ class Plugin:
     @classmethod
     async def connect(cls, gate):
         reader, writer = await asyncio.open_unix_connection(str(gate.socket), limit=LIMIT)
-        return cls(reader, writer)
+        CLIENTS.append(cls(reader, writer))
+        return CLIENTS[-1]
 
     def send(self, **message):
         self.writer.write(json.dumps(message).encode() + b"\n")

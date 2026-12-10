@@ -160,6 +160,16 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("unloaded XO's plugin", errors[0].message)
         self.assertEqual(session.state, "closed")
 
+    async def test_close_cancels_a_pending_unload_closer_and_a_second_lost_adds_none(self):
+        _cli, _host, session = await self.make("ask")
+        await session.tool_hook({"op": "gate_lost"})
+        closer = session._closer
+        await session.tool_hook({"op": "gate_lost"})
+        self.assertIs(session._closer, closer)
+        await session.close()
+        self.assertTrue(closer.done())
+        self.assertEqual(session.state, "closed")
+
     async def test_process_exit_is_not_reported_as_unloaded(self):
         cli, _host, session = await self.make("ask")
         await cli.terminate(0)
