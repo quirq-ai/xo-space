@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from services.cowork_agent.adapters.contract import RuntimeFailure
+from services.cowork_agent.adapters.opencode.runtime import permissions, session
 from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
 from tests.fakes import expect, install, scenario
 
@@ -57,8 +58,8 @@ class Plugin:
     async def read(self):
         return json.loads(await self.reader.readline())
 
-    async def hello(self, version="1.0.0", mcp=None):
-        self.send(op="hello", version=version, mcp=mcp or [])
+    async def hello(self, version="1.0.0"):
+        self.send(op="hello", version=version)
         return await self.read()
 
 
@@ -71,15 +72,16 @@ async def allow_all(message):
     return {"effect": "allow", "message": ""}
 
 
-def test_hello_activates():
+def test_hello_activates_and_the_welcome_carries_xos_lists():
     async def scenario_fn(gate):
         await gate.listen(allow_all)
         assert stat.S_IMODE(gate.folder.stat().st_mode) == 0o700
         assert not gate.alive and gate.hello is None
         plugin = await Plugin.connect(gate)
-        assert await plugin.hello("1.0.0", OPENCODE_MCP) == {"op": "welcome"}
+        assert await plugin.hello("1.0.0") == {"op": "welcome", "events": list(session.EVENTS),
+                                               "blocked": list(permissions.CODE_MODE_BUILTINS)}
         assert await gate.activated() is True
-        assert gate.alive and gate.hello == "1.0.0" and gate.mcp == NORMALIZED_MCP
+        assert gate.alive and gate.hello == "1.0.0" and gate.mcp == {}
     run(scenario_fn)
 
 
@@ -184,7 +186,7 @@ def test_handler_error_denies():
         await plugin.hello()
         plugin.send(**evaluate(3))
         assert await plugin.read() == {"op": "answer", "id": 3, **DENIED}
-        plugin.send(op="asked", call="c3", required=False)
+        plugin.send(op="event", type="permission.asked", properties={})
         plugin.send(**evaluate(4))
         assert (await plugin.read())["id"] == 4
     run(scenario_fn)
@@ -204,16 +206,17 @@ def test_an_invalid_reply_denies(reply):
     run(scenario_fn)
 
 
-def test_mcp_answer_updates_the_status():
+def test_an_mcp_push_wakes_whoever_waits_on_it():
     async def scenario_fn(gate):
         await gate.listen(allow_all)
         plugin = await Plugin.connect(gate)
         await plugin.hello()
-        await gate.send({"op": "mcp_status"})
-        assert await plugin.read() == {"op": "mcp_status"}
+        waiting = asyncio.ensure_future(gate.mcp_until(lambda listed: "xoprobe" in listed))
+        plugin.send(op="mcp", servers=[])
+        await asyncio.sleep(0.05)
+        assert not waiting.done()
         plugin.send(op="mcp", servers=OPENCODE_MCP)
-        while gate.mcp == {}:
-            await asyncio.sleep(0.01)
+        await asyncio.wait_for(waiting, 5)
         assert gate.mcp == NORMALIZED_MCP
     run(scenario_fn)
 
@@ -247,10 +250,10 @@ def test_fake_cli_gate_steps(tmp_path):
         answers.append(message)
         return {"effect": "deny", "message": "no"}
 
-    steps = [{"gate_hello": {"version": "2.5.0", "mcp": OPENCODE_MCP}},
+    steps = [{"gate_hello": {"version": "2.5.0"}},
              {"gate": {"send": evaluate(1)}},
              {"gate": {"expect": {"op": "answer", "id": 1}, "bind": {"effect": "effect"}}},
-             {"gate": {"send": {"op": "asked", "call": "c1", "required": "$effect"}}},
+             {"gate": {"send": {"op": "event", "type": "permission.asked", "properties": {"id": "$effect"}}}},
              {"gate_close": True}]
     fake = install("opencode", tmp_path / "bin", scenario(steps))
 
@@ -261,7 +264,7 @@ def test_fake_cli_gate_steps(tmp_path):
         assert await child.wait() == 0
         while len(answers) < 3:
             await asyncio.sleep(0.01)
-        assert [m["op"] for m in answers] == ["evaluate", "asked", "gate_lost"]
-        assert answers[1]["required"] == "deny"
+        assert [m["op"] for m in answers] == ["evaluate", "event", "gate_lost"]
+        assert answers[1]["properties"] == {"id": "deny"}
     run(scenario_fn)
     assert fake.invocations()[0]["exit"] == 0 and "mismatch" not in fake.invocations()[0]

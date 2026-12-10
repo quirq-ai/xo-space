@@ -66,7 +66,7 @@ A scenario is a JSON object:
                                  ``decision`` isn't D fails; bind values of
                                  the answer (missing ones bind ""). The
                                  answer is recorded as ``hook``
-    ``{"gate_hello": {"version": V, "mcp": {...}}}``
+    ``{"gate_hello": {"version": V}}``
                                  opencode only: connect to XO's gate
                                  (``$XO_OPENCODE_SOCKET``) the way its plugin
                                  does and say hello; XO must answer welcome

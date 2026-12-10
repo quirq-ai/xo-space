@@ -93,8 +93,13 @@ def evaluate(tool, input, *, call="c1"):
             "tool": tool, "input": input, "effect": "ask"}
 
 
-def asked(call, required):
-    return {"op": "asked", "call": call, "required": required}
+def asked(call, required, *, session="native-1", id="per_1"):
+    properties = {"sessionID": session, "id": id, "metadata": {"required": required}}
+    return {"op": "event", "type": "permission.asked", "properties": {**properties, **({"source": {"id": call}} if call else {})}}
+
+
+def text_ended(text, kind="text"):
+    return {"op": "event", "type": f"session.{kind}.ended", "properties": {"sessionID": "native-1", "text": text}}
 
 
 def selected(reply):
@@ -139,11 +144,48 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(selected(await waiting), "once")
         self.assertEqual(len(host.permission_requests), 1)
 
-    async def test_auto_no_asked_event_goes_to_the_person(self):
-        with mock.patch.object(session_module, "ASKED_WAIT_S", 0.05):
-            cli, host, _session = await self.make("auto")
-            self.assertEqual(selected(await self.permission(cli)), "once")
+    async def test_an_ask_waits_for_its_bus_event_in_either_order(self):
+        for first in ("request", "event"):
+            with self.subTest(first=first):
+                cli, host, session = await self.make("auto")
+                if first == "event":
+                    await session.tool_hook(asked("c1", False))
+                waiting = asyncio.ensure_future(self.permission(cli))
+                for _ in range(30):
+                    await asyncio.sleep(0)
+                self.assertEqual(waiting.done(), first == "event")
+                if first == "request":
+                    await session.tool_hook(asked("c1", False))
+                self.assertEqual(selected(await waiting), "once")
+                self.assertEqual((host.permission_requests, session._asked), ([], {}))
+
+    async def test_a_sub_agents_ask_and_an_ask_with_no_call_are_matched_by_their_acp_ids(self):
+        cli, host, session = await self.make("auto")
+        await session.tool_hook(asked("c1", False, session="ses_child", id="per_1"))
+        await session.tool_hook(asked(None, False, id="per_2"))
+        self.assertEqual(selected(await self.permission(cli, "ses_child:c1")), "once")
+        self.assertEqual(selected(await self.permission(cli, "per_2")), "once")
+        self.assertEqual((host.permission_requests, session._asked), ([], {}))
+
+    async def test_a_lost_plugin_sends_a_waiting_ask_to_the_person(self):
+        cli, host, session = await self.make("auto")
+        waiting = asyncio.ensure_future(self.permission(cli))
+        while not session._asked:
+            await asyncio.sleep(0)
+        await session.tool_hook({"op": "gate_lost"})
+        self.assertEqual(selected(await waiting), "once")
         self.assertEqual(len(host.permission_requests), 1)
+
+    async def test_a_calls_state_ends_with_it(self):
+        cli, _host, session = await self.make("auto")
+        await session.tool_hook(asked("c1", False))
+        await session.tool_hook(evaluate("shell", {"command": "ls"}, call="c2"))
+        self.assertEqual((set(session._asked), session._gate_allowed), ({"c1", "per_1"}, {"c2"}))
+        for call in ("c1", "c2"):
+            cli.update({"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed"})
+        for _ in range(30):
+            await asyncio.sleep(0)
+        self.assertEqual((session._asked, session._gate_allowed), ({}, set()))
 
     async def test_auto_never_reviews_evaluate(self):
         _cli, host, session = await self.make("auto")
@@ -208,7 +250,13 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         cli.finish()
         self.assertEqual(await asyncio.wait_for(verdict, 5), {"effect": "deny", "message": "The turn was stopped"})
 
+    def short_close_deadline(self):
+        patch = mock.patch.object(session_module, "CLOSE_GRACE_S", 0.05)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     async def test_gate_lost_stops_the_session(self):
+        self.short_close_deadline()
         _cli, _host, session = await self.make("ask")
         await session.tool_hook({"op": "gate_lost"})
         errors = [e for e in await self.closed_events(session) if isinstance(e, c.Error)]
@@ -229,6 +277,7 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e for e in await events if isinstance(e, c.Error)], [])
 
     async def test_close_during_the_closers_own_close_lets_it_finish(self):
+        self.short_close_deadline()
         _cli, _host, session = await self.make("ask")
         events = asyncio.ensure_future(self.closed_events(session))
         await session.tool_hook({"op": "gate_lost"})
@@ -247,6 +296,15 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         await session.tool_hook({"op": "gate_lost"})
         self.assertEqual([e for e in await self.closed_events(session) if isinstance(e, c.Error)], [])
 
+    async def test_an_exit_just_after_the_socket_closed_is_reported_as_that_exit(self):
+        cli, _host, session = await self.make("ask")
+        await session.tool_hook({"op": "gate_lost"})
+        await asyncio.sleep(0.6)
+        await cli.terminate(0)
+        events = await self.closed_events(session)
+        self.assertEqual([e for e in events if isinstance(e, c.Error)], [])
+        self.assertEqual([e.reason for e in events if isinstance(e, c.SessionClosed)], ["ACP process exited"])
+
     async def test_a_call_without_an_id_is_never_remembered_as_allowed(self):
         cli, host, session = await self.make("ask")
         await session.tool_hook({**evaluate("shell", {"command": "ls"}), "call": None})
@@ -257,6 +315,7 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(selected(reply), "once")
 
     async def test_gate_lost_with_the_real_gate_closes_the_session(self):
+        self.short_close_deadline()
         gate = OpencodeGate()
         cli, _host, session = await self.make("ask", guard=gate)
         await gate.listen(session.tool_hook)
@@ -355,13 +414,8 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
         for _ in range(30):
             await asyncio.sleep(0)
 
-    async def after_settle_window(self):
-        await asyncio.sleep(session_module.INJECTED_SETTLE_S * 3)
-
-    def setUp(self):
-        patch = mock.patch.object(session_module, "INJECTED_SETTLE_S", 0.02)
-        patch.start()
-        self.addCleanup(patch.stop)
+    async def turn_done(self, session):
+        await asyncio.wait_for(asyncio.shield(session._task), 5)
 
     def seen(self, session, *kinds):
         out = []
@@ -433,8 +487,9 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
         cli.update({"sessionUpdate": "agent_message_chunk", "content": {"text": "child-done"}})
         await self.settle()
         self.assertEqual(session.state, "running")
+        await session.tool_hook(text_ended("child-done"))
         await session.tool_hook(execution("succeeded"))
-        await self.after_settle_window()
+        await self.turn_done(session)
         events = self.seen(session)
         self.assertEqual([type(e).__name__ for e in events], ["TurnStarted", "TextDelta", "TextDone", "TurnFinished", "SessionIdle"])
         self.assertEqual(events[0].origin, "injected")
@@ -448,7 +503,7 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
                 await session.tool_hook(execution("started"))
                 await session.tool_hook(execution("started"))
                 await session.tool_hook(execution(ending, **extra))
-                await self.after_settle_window()
+                await self.turn_done(session)
                 finished = self.seen(session, c.TurnFinished)
                 self.assertEqual([e.status for e in finished], [status])
                 self.assertEqual(finished[0].error, "boom" if ending == "failed" else None)
@@ -471,13 +526,28 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r.run for r in host.permission_requests], ["ses_child"])
         self.assertEqual(session.state, "idle")
 
-    async def test_a_chunk_just_after_the_end_event_is_in_the_turn(self):
+    async def test_the_turn_ends_once_acp_has_streamed_the_text_the_bus_reported(self):
         cli, _host, session = await self.idle_session()
         await session.tool_hook(execution("started"))
+        await session.tool_hook(text_ended("ponder", kind="reasoning"))
+        await session.tool_hook(text_ended("late"))
         await session.tool_hook(execution("succeeded"))
-        cli.update({"sessionUpdate": "agent_message_chunk", "content": {"text": "late"}})
-        await self.after_settle_window()
+        cli.update({"sessionUpdate": "agent_thought_chunk", "content": {"text": "ponder"}})
+        await self.settle()
+        self.assertFalse(session._task.done())
+        with mock.patch.object(session_module, "TURN_FLUSH_S", 30):
+            cli.update({"sessionUpdate": "agent_message_chunk", "content": {"text": "late"}})
+            await self.turn_done(session)
         self.assertEqual([e.text for e in self.seen(session, c.TextDone)], ["late"])
+
+    async def test_text_that_never_streams_ends_the_turn_at_the_bound(self):
+        _cli, _host, session = await self.idle_session()
+        with mock.patch.object(session_module, "TURN_FLUSH_S", 0.05):
+            await session.tool_hook(execution("started"))
+            await session.tool_hook(text_ended("lost"))
+            await session.tool_hook(execution("succeeded"))
+            await self.turn_done(session)
+        self.assertEqual([(e.status, e.text) for e in self.seen(session, c.TurnFinished)], [("completed", "")])
 
     async def test_a_child_review_before_its_first_update_leaves_the_session_idle(self):
         _cli, host, session = await self.idle_session()

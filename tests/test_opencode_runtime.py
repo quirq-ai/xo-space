@@ -128,7 +128,7 @@ def test_open_writes_config_and_env(monkeypatch, home):
 
 
 def test_no_hello_refuses_with_the_version(monkeypatch, home):
-    fake = installed(monkeypatch, home, cases.handshake(hello=False))
+    fake = installed(monkeypatch, home, [*cases.handshake(hello=False), *DELETED])
     quick = OpencodeGate.activated
     monkeypatch.setattr(OpencodeGate, "activated", lambda self, timeout=0.2: quick(self, 0.2))
     host = ScriptedHost()
@@ -152,6 +152,13 @@ def listed(status, name="xo_comms"):
     return [{"name": name, "status": {"status": status}}]
 
 
+DELETED = base.call("session/delete", {}, sessionId=base.SID)
+
+
+def methods(fake):
+    return [line["method"] for run in fake.invocations() for line in run.get("stdin", ()) if "method" in line]
+
+
 def refused(monkeypatch, home, steps, **fields):
     installed(monkeypatch, home, steps)
     host = ScriptedHost()
@@ -168,10 +175,26 @@ def refused(monkeypatch, home, steps, **fields):
 
 
 def test_comms_failed_is_retryable(monkeypatch, home):
-    failure = refused(monkeypatch, home, cases.handshake(servers=listed("failed")), mcp_servers=(COMMS,))
+    failure = refused(monkeypatch, home, [*cases.handshake(servers=listed("failed")), *DELETED], mcp_servers=(COMMS,))
     assert (failure.code, failure.retryable) == ("protocol", True)
     assert failure.message == ("OpenCode can't use the conversation tools on xo_comms (failed); "
                                "XO will retry with backoff")
+
+
+def test_a_failed_open_deletes_only_a_session_it_created(monkeypatch, home):
+    created = [*cases.handshake(servers=listed("failed")), *DELETED]
+    resumed = [*base.call("initialize", {"protocolVersion": 1, "agentCapabilities": {"loadSession": True},
+                                         "authMethods": [{"id": "opencode-login"}]}),
+               {"gate_hello": {"version": cases.acp.VERSION}}, {"gate": {"send": {"op": "mcp", "servers": listed("failed")}}},
+               *base.call("session/load", {"configOptions": cases.options()}, sessionId=base.SID)]
+    for steps, resume, deletes in ((created, None, 1), (resumed, base.SID, 0)):
+        fake = installed(monkeypatch, home, steps)
+
+        async def main():
+            with pytest.raises(c.RuntimeFailure):
+                await OpencodeRuntime().open(spec(home, mcp_servers=(COMMS,), resume=resume), ScriptedHost(), session_id="cse_oc")
+        asyncio.run(main())
+        assert methods(fake).count("session/delete") == deletes
 
 
 def test_optional_server_doesnt_gate(monkeypatch, home):
@@ -183,21 +206,21 @@ def test_optional_server_doesnt_gate(monkeypatch, home):
 
 def test_pending_comms_waits(monkeypatch, home):
     installed(monkeypatch, home, [*cases.handshake(servers=listed("pending")),
-                                  {"gate": {"expect": {"op": "mcp_status"}, "send": {"op": "mcp", "servers": listed("connected")}}}])
+                                  {"gate": {"send": {"op": "mcp", "servers": listed("connected")}}}])
     _, session = opened(home, mcp_servers=(COMMS,))
     assert session.state == "closed"
 
 
 def test_pending_comms_gives_up(monkeypatch, home):
     monkeypatch.setattr(runtime_module, "COMMS_WAIT_S", 0.3)
-    failure = refused(monkeypatch, home, cases.handshake(servers=listed("pending")), mcp_servers=(COMMS,))
+    failure = refused(monkeypatch, home, [*cases.handshake(servers=listed("pending")), *DELETED], mcp_servers=(COMMS,))
     assert (failure.code, failure.retryable, "(pending)" in failure.message) == ("protocol", True, True)
 
 
 def test_refused_when_model_swapped(monkeypatch, home):
     installed(monkeypatch, home, [*cases.handshake(),
                                   *base.call("session/set_config_option", {"configOptions": cases.options()},
-                                             configId="model", value="fake/m2")])
+                                             configId="model", value="fake/m2"), *DELETED])
     host = ScriptedHost()
 
     async def main():
@@ -253,7 +276,7 @@ def test_open_refuses_unlisted_effort(monkeypatch, home):
     chosen = cases.options(current="fake/m2", efforts=("low", "high"))
     installed(monkeypatch, home, [
         *cases.handshake(configured=cases.options(efforts=("low", "high"))),
-        *base.call("session/set_config_option", {"configOptions": chosen}, configId="model", value="fake/m2")])
+        *base.call("session/set_config_option", {"configOptions": chosen}, configId="model", value="fake/m2"), *DELETED])
     with pytest.raises(c.RuntimeFailure) as refused:
         opened(home, model="fake/m2", effort="medium")
     assert (refused.value.code, refused.value.message) == ("spec_refused", "fake/m2 offers low, high")

@@ -28,7 +28,7 @@ const ctx = {
   session: { interrupt: async (args) => { out({ interrupted: args }); if (args.sessionID === "bad") throw new Error("no such session"); } },
 };
 await plugin.setup(ctx);
-out({ ready: true, id: plugin.id, builtins: module.CODE_MODE_BUILTINS, hooked: Object.keys(hooks) });
+out({ ready: true, id: plugin.id, hooked: Object.keys(hooks) });
 
 const commands = {
   evaluate: async (ev) => { await hooks.evaluate(ev); return ev; },

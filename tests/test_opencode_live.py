@@ -13,7 +13,7 @@ from unittest import mock
 import pytest
 
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters.opencode import history, local_models, model_servers, models
+from services.cowork_agent.adapters.opencode import history, local_models, model_servers
 from services.cowork_agent.adapters.opencode import runtime as runtime_module
 from services.cowork_agent.adapters.opencode.runtime import runtime
 from tests.fakes.host import ScriptedHost
@@ -138,9 +138,8 @@ def call(tool, args):
 
 @live
 async def test_saved_server_is_accepted_as_a_v2_provider(lab):
-    rows = models.model_rows(await runtime().models())
-    mine = next(row for row in rows if row["id"] == "opencode/xo-fake/m1")
-    assert mine["metadata"]["local"] is True and mine["metadata"]["via"] == "OpenAI-compatible server"
+    mine = next(m for m in await runtime().models() if m.id == "xo-fake/m1")
+    assert mine.source == "OpenAI-compatible server"
     await lab.open("auto")
     done = await lab.say("TEXT hello from the fake")
     assert done.status == "completed" and "hello from the fake" in (done.text or "")
