@@ -351,7 +351,7 @@ class SchemaThreeTests(_Temp):
                     migrated.execute("UPDATE sessions SET retired_reason = 'tired' WHERE id = 'cse_thread000000'")
 
     async def test_a_store_at_3_passes_the_structure_check_and_reopens(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 11)
+        self.assertEqual(SCHEMA_VERSION, 12)
         migrated = self.older_store(2)
         for path in (self.db, migrated):
             with self.subTest(path.name):
@@ -529,7 +529,7 @@ class SchemaElevenTests(_Temp):
                 self.assertEqual({t: after[t] for t in self.NEW}, dict.fromkeys(self.NEW, 0))
                 conn = sqlite3.connect(path)
                 self.addCleanup(conn.close)
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
                 self.assertIsNone(db._structure_difference(conn))
                 self.assertEqual(conn.execute("SELECT model, permissions FROM intelligence "
                                               "WHERE scope_id = 'chat_1'").fetchall(), [("haiku", None)])
@@ -547,6 +547,40 @@ class SchemaElevenTests(_Temp):
             conn.execute(row, ("hop_2", "lost"))
         conn.execute("DELETE FROM workspace_requests WHERE id = 'hop_1'")
         self.assertEqual(conn.execute("SELECT count(*) FROM workspace_request_threads").fetchone(), (0,))
+
+
+class SchemaTwelveTests(_Temp):
+    """Schema 12: ``intelligence.effort`` checked by its shape, not the old five ids."""
+
+    async def test_a_store_at_11_keeps_its_pins_and_then_saves_any_cli_effort_id(self) -> None:
+        path = SchemaThreeTests.older_store(self, 11)
+        conn = sqlite3.connect(path)
+        conn.executemany("INSERT INTO intelligence (scope, scope_id, agent, model, effort, routing, set_by, set_at, "
+                         "permissions) VALUES (?, ?, ?, ?, ?, ?, 'person', 't', ?)",
+                         [("chat", "chat_1", "a", "haiku", "high", '{"x": 1}', "auto_xo"),
+                          ("thread", "chat_1:1", None, None, None, None, None),
+                          ("session", "cse_1", "b", "m", "xhigh", None, "skip")])
+        conn.commit()
+        with self.assertRaises(sqlite3.IntegrityError):         # the old check: five ids only
+            conn.execute("UPDATE intelligence SET effort = 'ultra' WHERE scope_id = 'chat_1'")
+        before = conn.execute("SELECT * FROM intelligence ORDER BY scope, scope_id").fetchall()
+        conn.close()
+        counts = row_counts(path)
+        for _ in range(2):                                          # migrated once; the second open changes nothing
+            await (await Store.open(path)).close()
+        self.assertEqual({t: n for t, n in row_counts(path).items() if t in counts}, counts)
+        conn = sqlite3.connect(path)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
+        self.assertIsNone(db._structure_difference(conn))
+        self.assertEqual(conn.execute("SELECT * FROM intelligence ORDER BY scope, scope_id").fetchall(), before)
+        self.assertEqual(conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE "
+                                      "'intelligence%'").fetchall(), [("intelligence",)])
+        for effort in ("ultra", "minimal", "none", "x_high-2", "a" * 32):
+            conn.execute("UPDATE intelligence SET effort = ? WHERE scope_id = 'chat_1'", (effort,))
+        for effort in ("Ultra", "-x", "_x", "", "a b", "a" * 33, "ok!"):
+            with self.subTest(effort=effort), self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("UPDATE intelligence SET effort = ? WHERE scope_id = 'chat_1'", (effort,))
 
 
 if __name__ == "__main__":

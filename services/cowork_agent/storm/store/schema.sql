@@ -189,7 +189,8 @@ CREATE TABLE intelligence (
     scope_id TEXT NOT NULL,
     agent    TEXT,
     model    TEXT,
-    effort   TEXT CHECK (effort IN ('low', 'medium', 'high', 'xhigh', 'max')),
+    effort   TEXT CHECK (effort IS NULL OR (length(effort) BETWEEN 1 AND 32 AND effort GLOB '[a-z0-9]*'
+                                         AND effort NOT GLOB '*[^a-z0-9_-]*')),   -- the CLI's own id (v12)
     routing  TEXT CHECK (routing IS NULL OR json_valid(routing)),   -- a chat's router override
     set_by   TEXT NOT NULL,
     set_at   TEXT NOT NULL,

@@ -12,7 +12,9 @@ from unittest import mock
 
 import services.decision_models as dm
 from services import project_management
+from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.storm.chats import ChatRefused, memory, router
+from services.cowork_agent.storm.engine.catalog import Catalog
 from services.decision_models import keys
 from tests.fakes import claude
 from tests.storm_comms_kit import CHOICE, CommsTestCase
@@ -207,6 +209,15 @@ class ChatRouteTests(CommsTestCase):
         self.assertEqual(routed.json()["routing"], {"mode": "off", "decision_model": None})
         cleared = await self.http.patch(f"/api/chat/chats/{chat['id']}", json={"routing": None})
         self.assertIsNone(cleared.json()["routing"])
+
+    async def test_a_cli_effort_outside_the_old_five_is_pinned_and_stored(self) -> None:
+        chat = await self.project()
+        catalog = Catalog.of("x", [c.ModelInfo(id="haiku", name="Haiku",
+                                               effort_options=c.EffortOption.plain("minimal", "ultra"))])
+        with mock.patch("services.cowork_agent.storm.chats.read_catalog", return_value=catalog):
+            for effort in ("ultra", "minimal"):
+                pinned = await self.http.patch(f"/api/chat/chats/{chat['id']}", json={"model": "haiku", "effort": effort})
+                self.assertEqual((pinned.status_code, pinned.json()["pin"]["effort"]), (200, effort), pinned.text)
 
     async def test_continue_thread_takes_ultra(self) -> None:
         url = "/api/chat/chats/cht_none/threads/1.0/continue"

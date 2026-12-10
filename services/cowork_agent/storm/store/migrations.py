@@ -333,6 +333,26 @@ CREATE TABLE workspace_request_threads (
 );
 CREATE INDEX workspace_request_threads_by_thread ON workspace_request_threads (chat_id, thread_ts);
 """,
+    # An effort is the CLI's own id (EFFORT_ID_PATTERN, EFFORT_ID_MAX), not one of five.
+    12: """
+ALTER TABLE intelligence RENAME TO intelligence_v11;
+CREATE TABLE intelligence (
+    scope    TEXT NOT NULL CHECK (scope IN ('chat', 'thread', 'session')),
+    scope_id TEXT NOT NULL,
+    agent    TEXT,
+    model    TEXT,
+    effort   TEXT CHECK (effort IS NULL OR (length(effort) BETWEEN 1 AND 32 AND effort GLOB '[a-z0-9]*'
+                                         AND effort NOT GLOB '*[^a-z0-9_-]*')),
+    routing  TEXT CHECK (routing IS NULL OR json_valid(routing)),
+    set_by   TEXT NOT NULL,
+    set_at   TEXT NOT NULL,
+    permissions TEXT CHECK (permissions IS NULL OR permissions IN ('auto', 'auto_xo', 'skip')),
+    PRIMARY KEY (scope, scope_id)
+);
+INSERT INTO intelligence (scope, scope_id, agent, model, effort, routing, set_by, set_at, permissions)
+    SELECT scope, scope_id, agent, model, effort, routing, set_by, set_at, permissions FROM intelligence_v11;
+DROP TABLE intelligence_v11;
+""",
 }
 
 
