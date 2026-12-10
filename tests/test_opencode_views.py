@@ -1,0 +1,82 @@
+from pathlib import Path
+
+import pytest
+
+from services.cowork_agent.adapters.opencode import session_prompts, sessions, skill_roots, visualizer_source
+from services.cowork_agent.visualizer.ingest import events
+from tests.fakes.opencode import db as fake
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(visualizer_source, "_offsets_file", lambda: tmp_path / "offsets.json")
+    return tmp_path / "data"
+
+
+def test_sessions_resolve_and_read_the_db(home):
+    fake.write_session(home, with_child=False)
+    assert sessions.USES_PROJECT_SESSIONS is True
+    assert sessions.owns_session(fake.ROOT) and not sessions.owns_session("ses_other")
+    assert sessions.resolve_native_file({"nativeSessionId": fake.ROOT}, "xo-id") == fake.path_in(home)
+    assert sessions.resolve_native_file({}, "ses_other") is None
+    messages = sessions.get_messages(fake.ROOT)
+    assert [m["data"]["role"] for m in messages] == ["user", "assistant"]
+    assert [p["data"].get("text") for p in messages[0]["parts"]] == ["run it"]
+    tool = next(p["data"] for p in messages[1]["parts"] if p["data"]["type"] == "tool")
+    assert (tool["tool"], tool["state"]["status"], tool["state"]["output"]) == ("shell", "completed", "hi\n")
+
+
+def test_session_prompts_read_the_db(home):
+    fake.write_session(home, with_child=False)
+    found = session_prompts.collect_session_prompts(fake.ROOT)
+    assert found["source"] == {"id": "opencode", "label": "OpenCode"}
+    assert [(p["text"], p["responses"], p["tool_uses"]) for p in found["prompts"]] == [("run it", 1, 2)]
+    with pytest.raises(FileNotFoundError):
+        session_prompts.collect_session_prompts("ses_other")
+
+
+def test_skill_roots_follow_the_folders_opencode_loads(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    project = tmp_path / "proj"
+    assert skill_roots.LABEL == "OpenCode"
+    assert skill_roots.roots(project) == [
+        (project / ".opencode" / "skills", "project"), (project / ".claude" / "skills", "project"),
+        (project / ".agents" / "skills", "project"),
+        (tmp_path / ".config" / "opencode" / "skills", "user"), (tmp_path / ".claude" / "skills", "user")]
+    assert skill_roots.roots(None) == skill_roots.roots(project)[3:]
+
+
+@pytest.fixture
+def indexed(monkeypatch):
+    rows = [("work", "k", {"nativeSessionId": fake.ROOT})]
+    monkeypatch.setattr(visualizer_source, "iter_sessionslist_rows", lambda backend: iter(rows))
+    monkeypatch.setattr(visualizer_source, "xo_projects_root", lambda: Path("/"))
+
+
+def test_visualizer_sees_a_new_part(home, indexed):
+    db = fake.create(home)
+    fake.add_session(db, fake.ROOT, title="t")
+    fake.add_session(db, "ses_stranger", title="not in XO")
+    fake.add_message(db, fake.ROOT, "msg_1", "user", 1, {"text": "go"})
+    fake.add_message(db, "ses_stranger", "msg_s", "user", 1, {"text": "hidden"})
+    fake.add_message(db, fake.ROOT, "msg_2", "assistant", 2, {"content": []}, [
+        {"type": "text", "text": "ok"},
+        fake.tool_part("call_1", "write", "completed", {"filePath": "/work/new.txt"}, "done"),
+        fake.tool_part("call_2", "write", "completed", {"filePath": "/elsewhere/x"}, "done")])
+    db.commit()
+    source = visualizer_source.Source()
+    assert source.name == "opencode" and source.poll_presence() == []
+    seen = list(source.poll_events())
+    assert [type(e) for e in seen] == [events.SessionFirstSeen, events.MessageObserved, events.MessageObserved,
+                                       events.ToolUseObserved, events.FileTouched, events.ToolUseObserved]
+    assert seen[0].cwd == "/work" and seen[0].project_id == "work"
+    assert [e.role for e in seen if isinstance(e, events.MessageObserved)] == ["user", "assistant"]
+    assert seen[4].relative_path == "new.txt" and seen[4].created is True
+    assert list(source.poll_events()) == []
+    fake.add_message(db, fake.ROOT, "msg_3", "assistant", 3, {"content": []}, [{"type": "text", "text": "more"}])
+    db.commit()
+    assert [type(e) for e in source.poll_events()] == [events.MessageObserved]
+    assert list(visualizer_source.Source().poll_events()) == []
+    db.close()

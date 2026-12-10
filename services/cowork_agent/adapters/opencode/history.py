@@ -6,6 +6,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Iterator
 
 from services.cowork_agent.adapters import contract as c
@@ -18,8 +19,8 @@ RESULT_STATUS = {"completed": "ok", "error": "error"}
 
 
 @contextmanager
-def _connect() -> Iterator[sqlite3.Connection | None]:
-    path = db_path()
+def connect(path: Path | None = None) -> Iterator[sqlite3.Connection | None]:
+    path = path or db_path()
     if not path.exists():
         yield None
         return
@@ -35,22 +36,22 @@ def _connect() -> Iterator[sqlite3.Connection | None]:
             db.close()
 
 
-def _stamp(millis: int | None) -> str | None:
+def stamp(millis: int | None) -> str | None:
     return iso(datetime.fromtimestamp(millis / 1000, timezone.utc)) if millis else None
 
 
 def sessions(*, cwd: str | None, limit: int) -> list[c.SessionInfo]:
-    with _connect() as db:
+    with connect() as db:
         if db is None:
             return []
         rows = db.execute("SELECT id, directory, title, time_updated FROM session_v2 WHERE parent_id IS NULL"
                           " AND (?1 IS NULL OR directory = ?1) ORDER BY time_updated DESC, id LIMIT ?2", (cwd, limit))
-        return [c.SessionInfo(native_id=id, cwd=folder, title=title, updated_at=_stamp(updated))
+        return [c.SessionInfo(native_id=id, cwd=folder, title=title, updated_at=stamp(updated))
                 for id, folder, title, updated in rows]
 
 
 def runs(native_id: str) -> list[c.RunInfo]:
-    with _connect() as db:
+    with connect() as db:
         if db is None:
             return []
         rows = db.execute(
@@ -93,7 +94,7 @@ def _tool_items(part: dict[str, Any], key: str, cwd: str, ts: str | None) -> lis
                                    status=status, text=output)]
 
 
-def _decoded(blob: str) -> dict[str, Any] | None:
+def decoded(blob: str) -> dict[str, Any] | None:
     try:
         body = json.loads(blob)
     except ValueError:
@@ -116,12 +117,18 @@ def _part_items(part: dict[str, Any], key: str, cwd: str, ts: str | None) -> lis
     return _other(key, ts, str(part.get("type")))
 
 
-def _message_items(db: sqlite3.Connection, message: tuple, cwd: str) -> list[c.TranscriptItem]:
+def row_items(message_id: str, ordinal: int, type: str, blob: str, cwd: str, ts: str | None) -> list[c.TranscriptItem]:
+    key = f"{message_id}:{ordinal}"
+    part = decoded(blob)
+    return _part_items(part, key, cwd, ts) if part is not None else _other(key, ts, type)
+
+
+def message_items(db: sqlite3.Connection, message: tuple, cwd: str) -> list[c.TranscriptItem]:
     id, kind, created, data = message
-    ts = _stamp(created)
+    ts = stamp(created)
     if kind == "idle":
         return []
-    body = _decoded(data)
+    body = decoded(data)
     if kind == "user" and body is not None:
         return [c.TranscriptItem(id=id, type="input", ts=ts, text=body.get("text", ""))]
     if kind != "assistant" or body is None:
@@ -129,15 +136,13 @@ def _message_items(db: sqlite3.Connection, message: tuple, cwd: str) -> list[c.T
     items: list[c.TranscriptItem] = []
     for ordinal, type, blob in db.execute("SELECT ordinal, type, data FROM session_part WHERE message_id = ?"
                                           " ORDER BY ordinal", (id,)).fetchall():
-        key = f"{id}:{ordinal}"
-        part = _decoded(blob)
-        items += _part_items(part, key, cwd, ts) if part is not None else _other(key, ts, type)
+        items += row_items(id, ordinal, type, blob, cwd, ts)
     return items
 
 
 def page(native_id: str, *, after: str | None, limit: int) -> c.TranscriptPage:
     start = _seq_after(native_id, after)
-    with _connect() as db:
+    with connect() as db:
         session = db and db.execute("SELECT directory FROM session_v2 WHERE id = ?", (native_id,)).fetchone()
         if not session:
             raise c.RuntimeFailure("session_not_found", "Native session unavailable")
@@ -145,7 +150,7 @@ def page(native_id: str, *, after: str | None, limit: int) -> c.TranscriptPage:
                               " WHERE session_id = ? AND seq > ? ORDER BY seq", (native_id, start))
         items: list[c.TranscriptItem] = []
         for seq, *message in messages:
-            items += _message_items(db, tuple(message), session[0])
+            items += message_items(db, tuple(message), session[0])
             if len(items) >= limit:
                 return c.TranscriptPage(items=tuple(items), next=f"{native_id}:{seq}" if messages.fetchone() else None)
         return c.TranscriptPage(items=tuple(items))
