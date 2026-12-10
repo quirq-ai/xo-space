@@ -1,6 +1,9 @@
 {
   "models": {
-    "enabled": true
+    "enabled": true,
+    "oauth": {
+      "opencode": { "enabled": true }
+    }
   },
   "channels": {
     "enabled": false

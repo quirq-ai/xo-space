@@ -21,7 +21,7 @@ def model_id(model: ModelInfo) -> str:
 def model_rows(models: list[ModelInfo]) -> list[dict]:
     manifest = get_agent(AGENT)
     return [{
-        "id": model_id(m),
+        "id": f"{manifest.model_prefix}/{m.id}",
         "name": m.name or m.id,
         "provider_id": AGENT,
         "capabilities": dict(manifest.model_capabilities),

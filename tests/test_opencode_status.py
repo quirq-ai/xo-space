@@ -1,6 +1,7 @@
 """OpenCode's models, models-status, providers-status and channels-status capabilities."""
 
 import asyncio
+import json
 import tempfile
 from pathlib import Path
 
@@ -19,6 +20,7 @@ def home(monkeypatch):
         monkeypatch.setenv("QUIRQ_STATE_ROOT", f"{root}/state")
         monkeypatch.setenv("HOME", f"{root}/home")
         monkeypatch.setenv("XDG_DATA_HOME", f"{root}/data")
+        monkeypatch.setenv("XO_PROJECTS_ROOT", f"{root}/projects")
         yield Path(root)
 
 
@@ -59,6 +61,15 @@ def test_account_tile_names_the_workspace(home):
     status = asyncio.run(providers_status.get_providers_status())
     assert status["oauth"] == {"opencode": {"connected": True, "label": "Team"}}
     assert "SECRET" not in str(status)
+
+
+def test_account_tile_follows_the_enabled_flag(home):
+    xo_json = home / "projects" / ".xo" / "xo.json"
+    xo_json.parent.mkdir(parents=True)
+    for enabled in (True, False):
+        xo_json.write_text(json.dumps({"models": {"oauth": {"opencode": {"enabled": enabled}}}}))
+        status = asyncio.run(providers_status.get_providers_status())
+        assert ("opencode" in status["oauth"]) is enabled
 
 
 def test_channels_empty():

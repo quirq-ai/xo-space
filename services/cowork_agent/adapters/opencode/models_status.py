@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from services.cowork_agent.adapters.cli_status import CliStatusError
 from services.cowork_agent.adapters.contract import ModelInfo
 from services.cowork_agent.adapters.opencode.models import available_models, model_id
 
@@ -19,4 +18,4 @@ async def get_models_status(timeout: float | None = None) -> dict[str, Any]:
     return build_status_view(await available_models())
 
 
-__all__ = ["CliStatusError", "build_status_view", "get_models_status"]
+__all__ = ["build_status_view", "get_models_status"]
