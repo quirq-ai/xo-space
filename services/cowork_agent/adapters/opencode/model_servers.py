@@ -23,6 +23,7 @@ MIN_TRY_S = 1         # less time than this left is too little to test a model
 READ_TIMEOUT_S = 5
 MAX_MODELS = 50
 MAX_ID = 256
+MAX_LISTED = 200      # a server's own listing past this is left out
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 TITLES = {"ollama": "Ollama", "lmstudio": "LM Studio", "vllm": "vLLM", "llamacpp": "llama.cpp",
           "other": "OpenAI-compatible server"}
@@ -38,6 +39,8 @@ SMALL = "{title} runs {model} with a {n:,}-token window; agents need at least 65
 NO_TOOLS_VLLM = ("vLLM was started without tool calling. "
                  "Restart it with --enable-auto-tool-choice --tool-call-parser <parser for this model>.")
 NO_TOOLS = "{model} didn't call a tool when asked. Agents need tool calls; pick another model."
+NO_TOOLS_PARSER = ("{model} didn't call a tool when asked. Restart vLLM with the --tool-call-parser for this model, "
+                   "or pick another model.")
 REFUSED = "{title} refused the key."
 TIMED_OUT = "{title} didn't answer {model} within {seconds} seconds. Try again once the model has loaded."
 HTTP_ERROR = "{title} answered HTTP {status} for {model}. Check that it can run this model."
@@ -50,6 +53,10 @@ _lock = threading.Lock()
 
 
 class ModelServerError(ServiceError):
+    pass
+
+
+class _OutOfTime(Exception):
     pass
 
 
@@ -132,9 +139,15 @@ def _auth(key: str | None) -> dict:
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
+def _items(body, field: str) -> list[dict]:
+    # a listing's entries; anything but a list of objects (a null, a string) is an empty listing
+    found = body.get(field) if isinstance(body, dict) else None
+    return [item for item in found if isinstance(item, dict)] if isinstance(found, list) else []
+
+
 async def _running_windows(client, root: str, key: str | None) -> dict:
     _, ps = await _get(client, root + "/api/ps", _auth(key))
-    return {m.get("model"): m.get("context_length") for m in (ps or {}).get("models", [])}
+    return {m.get("model"): m.get("context_length") for m in _items(ps, "models")}
 
 
 async def _ollama_configured(client, root: str, key: str | None, model: str) -> int | None:
@@ -142,7 +155,7 @@ async def _ollama_configured(client, root: str, key: str | None, model: str) -> 
     try:
         shown = (await client.post(root + "/api/show", json={"model": model}, headers=_auth(key))).json()
         found = re.search(r"^num_ctx\s+(\d+)", shown.get("parameters") or "", re.M)
-    except (httpx.HTTPError, ValueError, AttributeError):
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
         found = None
     return int(found.group(1)) if found else None
 
@@ -162,15 +175,16 @@ async def _windows(client, base_url, kind, ids, key=None, listed=None) -> dict[s
         windows = {m: running.get(m) or window for m, window in zip(ids, configured)}
     elif kind == "lmstudio":
         _, body = await _get(client, root + "/api/v0/models", auth)
-        windows = {m.get("id"): m.get("loaded_context_length") for m in (body or {}).get("data", [])}
+        windows = {m.get("id"): m.get("loaded_context_length") for m in _items(body, "data")}
     elif kind == "vllm":
         if listed is None:
             _, body = await _get(client, base_url + "/models", auth)
-            listed = _listed(body) if isinstance(body, dict) else {}
+            listed = _listed(body)
         windows = {m: info.get("max_model_len") for m, info in listed.items()}
     elif kind == "llamacpp":
         _, props = await _get(client, root + "/props", auth)
-        window = ((props or {}).get("default_generation_settings") or {}).get("n_ctx")
+        settings = props.get("default_generation_settings") if isinstance(props, dict) else None
+        window = settings.get("n_ctx") if isinstance(settings, dict) else None
         windows = {m: window for m in ids}
     return {m: _window(windows.get(m)) for m in ids}
 
@@ -204,9 +218,9 @@ def _listing_fix(status, body, title: str, base_url: str) -> str | None:
 
 
 def _listed(body) -> dict[str, dict]:
-    # Ollama answers "data": null when nothing is pulled: anything but a list is an empty listing
-    data = body.get("data")
-    return {m["id"]: m for m in (data if isinstance(data, list) else []) if isinstance(m, dict) and isinstance(m.get("id"), str)}
+    # Ollama answers "data": null when nothing is pulled; an id that couldn't be tried is left out
+    ids = [m for m in _items(body, "data") if isinstance(m.get("id"), str) and 0 < len(m["id"]) <= MAX_ID]
+    return {m["id"]: m for m in ids[:MAX_LISTED]}
 
 
 async def listing(base_url: str, key: str | None, title: str, timeout: float) -> tuple[str | None, set[str]]:
@@ -262,6 +276,8 @@ async def try_model(base_url: str, key: str | None, model: str, *, deadline: flo
         async with _client(wait) as client:
             response = await client.post(base_url + "/chat/completions", json=request, headers=_auth(key))
     except httpx.TimeoutException:
+        if wait < TRY_TIMEOUT_S:
+            raise _OutOfTime from None      # the save's deadline cut it short: not reached, not slow
         return {**answer, "fix": TIMED_OUT.format(title=title, model=model, seconds=round(wait))}
     except httpx.HTTPError:
         return {**answer, "fix": UNREACHABLE.format(title=title, base_url=base_url)}
@@ -277,7 +293,7 @@ async def try_model(base_url: str, key: str | None, model: str, *, deadline: flo
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         calls = None
     if not calls:
-        return {**answer, "fix": NO_TOOLS.format(model=model)}
+        return {**answer, "fix": (NO_TOOLS_PARSER if kind == "vllm" else NO_TOOLS).format(model=model)}
     answer["tools"] = True
     # The try loaded the model, so the server now says what window it runs with.
     async with _client(within(READ_TIMEOUT_S)) as short:
@@ -323,7 +339,10 @@ async def _tried(base_url: str, key: str | None, kind: str, ids: list[str], dead
     for model in ids:
         if deadline - loop.time() < MIN_TRY_S:
             break      # the rest are not reached: they have no result
-        tried[model] = await try_model(base_url, key, model, deadline=deadline, kind=kind)
+        try:
+            tried[model] = await try_model(base_url, key, model, deadline=deadline, kind=kind)
+        except _OutOfTime:
+            break
     return tried
 
 

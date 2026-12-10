@@ -268,6 +268,7 @@ def test_discovered_twin_needs_a_loopback_host():
     assert local_models.discovered_twin("ollama/qwen", [here])
     assert not local_models.discovered_twin("ollama/qwen", [elsewhere])
     assert not local_models.discovered_twin("fake/m1", [here])
+    assert not local_models.discovered_twin("llamacpp/m1", [{"base_url": "http://127.0.0.1:8080/v1"}])     # a user's own
 
 
 MISSING = ("Ollama no longer lists qwen. Load it in Ollama again, or connect the server again to update its models.")

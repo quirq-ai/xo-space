@@ -268,7 +268,7 @@ def test_ollama_window_matches(isolated):
     async def main():
         saved = await local(OLLAMA_URL)
         async with model_servers._client(5) as client:
-            running = await model_servers._running_windows(client, saved["base_url"])
+            running = await model_servers._running_windows(client, model_servers._root(saved["base_url"]), None)
         for model in saved["models"]:
             assert model["window"] == running[model["id"]] >= model_servers.MIN_WINDOW
     asyncio.run(main())

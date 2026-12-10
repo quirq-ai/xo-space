@@ -10,6 +10,7 @@ from services.cowork_agent.adapters.opencode import model_servers
 PACKAGE = "@opencode/ai/providers/openai-compatible"
 UP_TIMEOUT_S = 1.5      # a loopback answer is quick; a slow one is as good as down
 OUTPUT_CAP = 8192
+DISCOVERED = {"ollama": 11434, "lmstudio": 1234, "vllm": 8000}      # the ports OpenCode's own discovery looks at
 MISSING = "{title} no longer lists {model}. Load it in {title} again, or connect the server again to update its models."
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
@@ -73,6 +74,6 @@ async def fix_for(model: str | None) -> str | None:
 
 def discovered_twin(model: str, servers: list[dict]) -> bool:
     # A model OpenCode found on its own at a known kind's port, when XO has that server saved too.
-    port = model_servers.PORTS.get(provider_id(model))
+    port = DISCOVERED.get(provider_id(model))
     return port is not None and any(urlsplit(s["base_url"]).port == port and urlsplit(s["base_url"]).hostname in LOOPBACK
                                     for s in servers)

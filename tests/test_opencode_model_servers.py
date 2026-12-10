@@ -113,7 +113,7 @@ def test_vllm_says_tool_calling_is_off_only_when_its_400_says_so(state):
         assert asyncio.run(ms.try_model(OTHER, None, "m"))["fix"] == "vLLM answered HTTP 400 for m. Check that it can run this model."
     plain = {"GET /version": {"version": "0.6"}, "POST /v1/chat/completions": {"choices": [{"message": {"content": "hi"}}]}}
     with serve(Servers(p9999=plain)):
-        assert asyncio.run(ms.try_model(OTHER, None, "m"))["fix"] == "m didn't call a tool when asked. Agents need tool calls; pick another model."
+        assert asyncio.run(ms.try_model(OTHER, None, "m"))["fix"] == ms.NO_TOOLS_PARSER.format(model="m")
 
 
 def test_unreachable_has_the_fix(state):
@@ -436,3 +436,32 @@ def test_model_lists_and_ids_are_capped(client, state):
     empty = client.post(f"{BASE}/try", json={"base_url": OTHER, "model": ""})
     assert [a.json()["detail"]["code"] for a in (many, long, empty)] == ["too_many_models", "bad_model", "bad_model"]
     assert all(a.status_code == 400 for a in (many, long, empty))
+
+
+def test_window_answers_of_the_wrong_type_are_unknown_windows(state):
+    listing = {"GET /v1/models": {"data": [{"id": "m"}]}}
+    for port, url, table in ((11434, OLLAMA, ollama(**listing, **{"GET /api/ps": {"models": None}})),
+                             (1234, LMSTUDIO, {**listing, "GET /api/v0/models": {"data": None}}),
+                             (8080, LLAMA, {**listing, "GET /props": ["not", "an", "object"]})):
+        with serve(Servers(**{f"p{port}": table})):
+            result = asyncio.run(ms.check(url, None))
+        assert result["fix"] is None and result["models"][0]["window"] is None
+
+
+def test_a_servers_own_listing_leaves_out_ids_it_cant_try_and_is_capped(state):
+    ids = ["", "m" * (ms.MAX_ID + 1), *(f"m{n}" for n in range(ms.MAX_LISTED + 5))]
+    with serve(other_server(**{"GET /v1/models": {"data": [{"id": m} for m in ids]}})):
+        result = asyncio.run(ms.check(OTHER, None))
+    assert [m["id"] for m in result["models"]] == [f"m{n}" for n in range(ms.MAX_LISTED)]
+
+
+def test_a_try_cut_short_by_the_deadline_is_not_reached_not_slow(client, state, monkeypatch):
+    monkeypatch.setattr(ms, "SAVE_DEADLINE_S", 5)
+
+    def cut(request):
+        raise httpx.ReadTimeout("cut")
+    with serve(other_server(**{"POST /v1/chat/completions": cut})):
+        answer = client.put(f"{BASE}/lab", json={"base_url": OTHER, "models": ["m"]})
+    assert answer.status_code == 400
+    assert answer.json()["detail"]["message"] == ms.OUT_OF_TIME.format(models="m")
+
