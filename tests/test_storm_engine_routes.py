@@ -206,14 +206,11 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_models_route_alias_rows(self) -> None:
         body = await self._models_body([c.ModelInfo(
             id="m", name="M", effort_options=c.EffortOption.plain("low", "high"), aliases={"m-high": "high", "m-plain": None})])
-        rows = {m["id"]: m for m in body["models"]}
-        self.assertEqual(rows["m-high"], {**rows["m"], "id": "m-high", "efforts": ["high"], "offered": False, "alias_of": "m",
-                                          "is_default": False, "family_default": False, "default_effort": "high", "aliases": {},
-                                          "effort_options": [{"id": "high", "label": "high", "description": None}]})
-        self.assertEqual(set(rows["m-plain"]) - {"alias_of"}, set(rows["m"]))     # every row has one shape
-        self.assertEqual(rows["m-plain"]["efforts"], ["low", "high"])                # implies no effort: the model's own
-        self.assertTrue(rows["m"]["offered"])
-        self.assertNotIn("alias_of", rows["m"])
+        self.assertEqual([m["id"] for m in body["models"]], ["m"])                 # models holds only real models
+        [row] = body["models"]
+        self.assertEqual(row["aliases"], {"m-high": "high", "m-plain": None})      # an old id -> the effort it implies
+        self.assertTrue(row["offered"])
+        self.assertNotIn("alias_of", row)
 
     async def test_models_route_last_used_flag(self) -> None:
         models = [c.ModelInfo(id="m", name="M")]

@@ -8,10 +8,18 @@ from pathlib import Path
 import pytest
 
 from services.cowork_agent.adapters.opencode import channels_status, models, models_status, providers_status
+from services.cowork_agent.adapters.opencode.runtime import runtime
+from services.cowork_agent.storm.engine.catalog import Catalogs
+from services.cowork_agent.storm.engine.catalog_rows import http_models
 from tests.fakes import install
 from services.cowork_agent.adapters.opencode import model_servers as ms
 from tests.fakes.opencode import cases, db
 from tests.fakes.opencode.servers import OLLAMA, Servers, ollama, serve, tool_call
+
+
+def api_models() -> list[dict]:
+    """/api/models as the route serves OpenCode's: the core row builder over its runtime."""
+    return http_models("opencode", runtime(), Catalogs())
 
 
 @pytest.fixture(autouse=True)
@@ -33,7 +41,7 @@ def with_catalog(monkeypatch, home):
 
 def test_free_models_listed_without_login(monkeypatch, home):
     with_catalog(monkeypatch, home)
-    rows = models.list_models()
+    rows = api_models()
     assert [(row["id"], row["name"], row["provider_id"]) for row in rows] == [
         ("opencode/fake/m1", "Fake One", "opencode"), ("opencode/fake/m2", "Fake Two", "opencode")]
     assert set(rows[0]) == {"id", "name", "provider_id", "capabilities", "pricing", "metadata"}
