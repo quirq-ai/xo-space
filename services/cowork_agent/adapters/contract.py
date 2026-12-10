@@ -40,7 +40,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field, fields
 from datetime import datetime
-from typing import Any, AsyncIterator, ClassVar, Literal, Mapping, Protocol, Sequence
+from typing import Any, AsyncIterator, ClassVar, Iterable, Literal, Mapping, Protocol, Sequence
 
 CONTRACT_VERSION = "1.4"
 
@@ -53,6 +53,21 @@ EFFORT_ID_MAX = 32
 
 def effort_id_ok(eid: object) -> bool:
     return isinstance(eid, str) and len(eid) <= EFFORT_ID_MAX and re.fullmatch(EFFORT_ID_PATTERN, eid) is not None
+
+
+def merged_efforts(lists: Iterable[Iterable[str]]) -> tuple[str, ...]:
+    """Lowest-to-highest effort lists as one, each list's order kept: a new id goes after its predecessor in its
+    own list, and one with no predecessor (its list's lowest) goes first."""
+    out: list[str] = []
+    for ids in lists:
+        at = 0
+        for eid in ids:
+            if eid in out:
+                at = out.index(eid) + 1
+            else:
+                out.insert(at, eid)
+                at += 1
+    return tuple(out)
 
 
 #: A neutral tool name, never a CLI's own: "read" "search" "list" "edit"

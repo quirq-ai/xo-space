@@ -408,6 +408,10 @@ class Wire:
         parent = msg.get("parent_tool_use_id")
         return self._runs_by_call.get(parent) if isinstance(parent, str) else None
 
+    @property
+    def inits(self) -> int:
+        return self._inits
+
     def _shown(self, run: str | None, kind: str) -> bool:
         """Whether a run's ``kind`` (``tool`` or ``text``) events stream, per
         ``runs_detail``. The root's always do."""

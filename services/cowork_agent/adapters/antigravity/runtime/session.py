@@ -80,6 +80,7 @@ from services.cowork_agent.adapters.antigravity.runtime.tools import (
     protected_any,
 )
 from services.cowork_agent.adapters.antigravity.runtime.wire import DENIED, Out, Wire
+from services.cowork_agent.adapters.kept_check import saved_only
 from services.cowork_agent.adapters.questions import options as question_options
 from services.cowork_agent.adapters.contract import (
     Effort,
@@ -382,6 +383,9 @@ class AgySession:
         details = init.get("init") if isinstance(init.get("init"), Mapping) else {}
         if isinstance(details.get("model"), str) and details["model"]:
             self.model = details["model"]
+        if row is None and self.model:
+            with saved_only():                  # an unpinned session: agy's list as already read, never a probe
+                row = await self._row(self.model)
         self._ran = (row.id, row.aliases[self.model]) if row and self.model in row.aliases else None
 
     def _schema_file(self) -> str | None:

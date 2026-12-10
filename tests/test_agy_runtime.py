@@ -88,6 +88,13 @@ LIVE_MODELS = [("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"), ("gemini-
 
 
 class EffortOrderTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        patch = mock.patch.dict(os.environ, {"QUIRQ_STATE_ROOT": state.name})
+        patch.start()
+        self.addCleanup(patch.stop)
+
     async def _models(self, runtime: AgyRuntime, run) -> list[c.ModelInfo]:
         with mock.patch.object(runtime, "_run", side_effect=run), mock.patch.object(runtime, "binary", return_value="agy"), \
                 mock.patch.object(agy_core, "_mtime_ns", return_value=1), \
@@ -106,10 +113,14 @@ class EffortOrderTests(unittest.IsolatedAsyncioTestCase):
             (found,) = await self._models(runtime, run)
         self.assertEqual(found.efforts, ("high", "xhigh", "medium", "low"))      # neither said: agy's listed order
         self.assertEqual(calls, [list(agy_core.MODELS_ARGV), ["--help"]])
-        runtime._learn_order(("low", "medium", "high", "xhigh"))                 # an ACP session's thought_level options
+        runtime._learn_order(("low", "high", "xhigh"))                           # an ACP session's thought_level options
+        runtime._learn_order(("low", "medium", "high"))                          # another model's: merged in
         (found,) = await self._models(runtime, run)
         self.assertEqual((found.efforts, found.default_effort), (("low", "medium", "high", "xhigh"), "high"))
         self.assertEqual(len(calls), 2)                                          # the kept list, ranked again
+        (found,) = await self._models(AgyRuntime(), run)                         # after a restart: the saved order
+        self.assertEqual(found.efforts, ("low", "medium", "high", "xhigh"))
+        self.assertEqual(calls[2:], [list(agy_core.MODELS_ARGV)])                # and no --help
 
     async def test_a_failed_model_list_reads_no_help(self) -> None:
         calls: list[list[str]] = []
@@ -213,15 +224,18 @@ class SessionCase(unittest.IsolatedAsyncioTestCase):
         self._tmp.cleanup()
 
     async def run_session(self, steps: list | None = None, *, runs: list | None = None, spec: dict | None = None,
-                          host: ScriptedHost | None = None, drive=None):
+                          host: ScriptedHost | None = None, drive=None, listed: bool = False):
         body = {"runs": runs, "argv": agy.probes()} if runs is not None else scenario(steps or [], argv=agy.probes())
         fake = install_fake("agy", self.root / "bin", body)
         host = host or ScriptedHost(decide=lambda req: c.PermissionDecision(allow=True))
         env = {"AGY_CLI_PATH": str(fake.path), "HOME": str(self.home), "QUIRQ_STATE_ROOT": str(self.root / "state")}
         events: list[c.Event] = []
         with mock.patch.dict(os.environ, env):
-            session = await AgyRuntime().open(c.SessionSpec(cwd=str(self.work), **(spec or {})), host,
-                                              session_id="cse_agy_test")
+            runtime = AgyRuntime()
+            if listed:
+                await runtime.models()              # agy's list already read, as the catalog warm-up does
+            session = await runtime.open(c.SessionSpec(cwd=str(self.work), **(spec or {})), host,
+                                         session_id="cse_agy_test")
 
             async def consume() -> None:
                 async for ev in session.events():
@@ -255,6 +269,9 @@ class RunningTests(SessionCase):
         await self.run_session([*START, *agy.text(2, "ok"), *agy.end("ok")],
                                spec={"model": "gemini-3.8-flash", "effort": "low"}, drive=drive)
         self.assertEqual(seen, [("gemini-3.8-flash", "low")])              # init's "gemini-3.8-flash-low"
+        seen.clear()
+        await self.run_session([*START, *agy.text(2, "ok"), *agy.end("ok")], drive=drive, listed=True)
+        self.assertEqual(seen, [("gemini-3.8-flash", "low")])              # unpinned: agy's own choice, decoded
 
 
 class ModeTests(SessionCase):

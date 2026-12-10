@@ -14,11 +14,11 @@ import contextlib
 import dataclasses
 import threading
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any
 
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.kept_check import saved_only
-from services.cowork_agent.adapters.contract import Effort, EffortOption, ModelInfo, effort_id_ok
+from services.cowork_agent.adapters.contract import Effort, EffortOption, ModelInfo, effort_id_ok, merged_efforts
 
 
 def _storable(m: ModelInfo) -> ModelInfo:
@@ -29,21 +29,6 @@ def _storable(m: ModelInfo) -> ModelInfo:
     return dataclasses.replace(m, effort_options=kept, takes_effort=m.takes_effort and bool(kept),
                                default_effort=m.default_effort if effort_id_ok(m.default_effort) else None,
                                aliases={a: e if effort_id_ok(e) else None for a, e in m.aliases.items()})
-
-
-def _merged(lists: Iterable[Iterable[str]]) -> tuple[str, ...]:
-    """Lowest-to-highest lists as one, keeping each list's order: an id new to the result goes after the one
-    before it in its own list."""
-    out: list[str] = []
-    for ids in lists:
-        at = 0
-        for eid in ids:
-            if eid in out:
-                at = out.index(eid) + 1
-            else:
-                out.insert(at, eid)
-                at += 1
-    return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -75,7 +60,7 @@ class Catalog:
                 return self.options(default.id)
             every = [self.options(m.id) for m in self.models if not m.cli_choice]
             first = {o.id: o for options in reversed(every) for o in options}
-            return tuple(first[eid] for eid in _merged([o.id for o in options] for options in every))
+            return tuple(first[eid] for eid in merged_efforts([o.id for o in options] for options in every))
         found = self.model(model_id)
         return found.effort_options if found is not None and found.takes_effort else ()
 
@@ -101,7 +86,7 @@ class Catalog:
 
     def all_efforts(self) -> tuple[Effort, ...]:
         """Every effort an offered model takes, lowest to highest as the models list them."""
-        return _merged(self.efforts(m.id) for m in self.offered())
+        return merged_efforts(self.efforts(m.id) for m in self.offered())
 
     def effort_option(self, eid: str) -> EffortOption | None:
         """The first model's option with the id ``eid`` (its label and description)."""

@@ -133,6 +133,7 @@ class ClaudeSession:
         self._session_allowed: set[str] = set()
         self._fingerprint: str | None = None
         self._pending_effort: Effort | None = None
+        self._asked: tuple[str, Any, int] | None = None     # a set_model claude took: (model, wire, its inits then)
         self._end_reason: str | None = None       # set when this side ends the process
         self._failure: Out | None = None          # what ended it, when known
         self._ending = False
@@ -645,7 +646,11 @@ class ClaudeSession:
             await self._await_end(handle)
 
     def running(self) -> tuple[str | None, str | None]:
-        return self._wire.model or self._spec.model, self._spec.effort     # claude's init or set_model reply; effort is the launch flag
+        # the model claude took by set_model until its next init names it; effort is the launch flag
+        asked = self._asked
+        if asked is not None and asked[1] is self._wire and asked[2] == self._wire.inits:
+            return asked[0], self._spec.effort
+        return self._wire.model or self._spec.model, self._spec.effort
 
     async def update(self, *, model: str | None = None, effort: Effort | None = None) -> SupportReport:
         self._require_live()
@@ -680,7 +685,7 @@ class ClaudeSession:
                                note=exc.message)
         if subtype == "set_model":
             self._spec = replace(self._spec, model=fields["model"])
-            self._wire.model = fields["model"]           # claude took it; its next init says what it resolved to
+            self._asked = (fields["model"], self._wire, self._wire.inits)
         return SupportItem(feature=feature, support="native", mechanism=subtype, enforced_by="cli")
 
     async def _restart(self, effort: Effort) -> None:

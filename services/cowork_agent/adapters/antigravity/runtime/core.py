@@ -41,6 +41,7 @@ from services.cowork_agent.adapters.antigravity.runtime.session import AgySessio
 from services.cowork_agent.adapters.kept_check import KeptProbe, saved_models
 from services.cowork_agent.adapters.contract import (
     CONTRACT_VERSION,
+    merged_efforts,
     EffortOption,
     FeatureList,
     Host,
@@ -55,7 +56,8 @@ from services.cowork_agent.adapters.contract import (
     TranscriptPage,
     UsageSnapshot,
 )
-from services.storage.layout import run_dir
+from services.storage.atomic_write import write_json_atomic
+from services.storage.layout import cache_dir, run_dir
 from utils.commands import spawn_stream
 
 #: How sessions talk to agy: ``acp`` (``agy acp``) or ``print`` (headless
@@ -72,6 +74,8 @@ USAGE_TTL_S = 300.0
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _VERSION = re.compile(r"(\d+\.\d+\.\d+\S*)")
 _MODEL_ROW = re.compile(r"^([A-Za-z0-9][\w.:-]*)\t(.+?)\s*$")
+#: agy's thought levels as its ACP sessions listed them, kept across restarts (a cache: safe to delete).
+ORDER_FILE = "agy-effort-order.json"
 logger = logging.getLogger(__name__)
 
 
@@ -146,6 +150,14 @@ def models_from(text: str, scale: tuple[str, ...] = ()) -> list[ModelInfo]:
     return out
 
 
+def _read_order() -> tuple[str, ...]:
+    try:
+        saved = json.loads((cache_dir() / ORDER_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    return tuple(e for e in saved if isinstance(e, str)) if isinstance(saved, list) else ()
+
+
 def ranked(models: list[ModelInfo], order: tuple[str, ...]) -> list[ModelInfo]:
     """Each model's levels in ``order`` (agy's own, lowest first); levels it doesn't name keep their place after."""
     def rank(option: EffortOption) -> int:
@@ -171,7 +183,7 @@ class AgyRuntime:
                                       answer_for_s=lambda: USAGE_TTL_S)
         self._plugin_ok: set[tuple] = set()
         self._cli_version: str | None = None
-        self._order: tuple[str, ...] = ()        # agy's thought levels, lowest first, as its ACP sessions list them
+        self._order: tuple[str, ...] | None = None    # agy's thought levels, lowest first, as its ACP sessions list them
 
     def binary(self) -> str:
         return find_binary()
@@ -247,16 +259,27 @@ class AgyRuntime:
             code, out = await self._run([binary, *MODELS_ARGV], label="agy models probe")
             if code != 0:
                 raise RuntimeFailure("auth_required", f"agy models listed nothing (exit {code}); is agy signed in?")
-            found = models_from(out, self._order or await self._help_order(binary))
+            found = models_from(out, await self._known_order() or await self._help_order(binary))
             if not found:
                 raise RuntimeFailure("protocol", "agy models listed nothing; is agy signed in?")
             return found
         found = await self._models.get(key, probe)
-        return ranked(found, self._order) if self._order else list(found)
+        order = await self._known_order()
+        return ranked(found, order) if order else list(found)
+
+    async def _known_order(self) -> tuple[str, ...]:
+        if self._order is None:
+            self._order = await asyncio.to_thread(_read_order)
+        return self._order
 
     def _learn_order(self, levels: tuple[str, ...]) -> None:
-        if len(levels) >= len(self._order):
-            self._order = tuple(levels)
+        order = merged_efforts((self._order or (), levels))
+        if order != self._order:
+            self._order = order
+            try:
+                write_json_atomic(cache_dir() / ORDER_FILE, list(order))
+            except OSError as exc:
+                logger.info("agy's effort order wasn't saved: %s", exc)
 
     async def _help_order(self, binary: str) -> tuple[str, ...]:
         """The fallback before any ACP session listed agy's levels: ``--effort``'s order in ``agy --help``."""

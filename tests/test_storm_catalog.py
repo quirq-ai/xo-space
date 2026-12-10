@@ -130,3 +130,10 @@ def test_efforts_across_models_keep_lowest_to_highest():
     cat = Catalog.of("rt", [M("a", effs=("low", "high")), M("b", effs=("low", "medium", "high", "max"))])
     assert cat.all_efforts() == ("low", "medium", "high", "max")      # not low, high, medium, max (first seen)
     assert cat.efforts(None) == ("low", "medium", "high", "max")      # no default model: every chooser's, merged
+
+
+def test_merged_efforts_put_an_id_after_its_predecessor_and_a_lowest_one_first():
+    from services.cowork_agent.adapters.contract import merged_efforts
+    assert merged_efforts([("medium", "high"), ("low", "high")]) == ("low", "medium", "high")
+    assert merged_efforts([("low", "high"), ("high", "max"), ("low", "medium")]) == ("low", "medium", "high", "max")
+    assert merged_efforts([]) == ()
