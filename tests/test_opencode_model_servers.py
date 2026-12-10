@@ -120,13 +120,13 @@ def test_try_model_sees_tool_calls(state):
     table = ollama(**{"POST /v1/chat/completions": tool_call})
     servers = Servers(p11434=table)
     with serve(servers):
-        assert asyncio.run(ms.try_model(OLLAMA, None, "qwen")) == {"model": "qwen", "tools": True, "fix": None}
-    body = json.loads(servers.seen[-1].content)
+        assert asyncio.run(ms.try_model(OLLAMA, None, "qwen")) == {"model": "qwen", "tools": True, "fix": None, "window": None}
+    body = json.loads(next(r for r in servers.seen if r.method == "POST").content)
     assert body["model"] == "qwen" and len(body["tools"]) == 1
     plain = ollama(**{"POST /v1/chat/completions": {"choices": [{"message": {"content": "hi"}}]}})
     with serve(Servers(p11434=plain)):
         result = asyncio.run(ms.try_model(OLLAMA, None, "qwen"))
-    assert result == {"model": "qwen", "tools": False,
+    assert result == {"model": "qwen", "tools": False, "window": None,
                       "fix": "qwen didn't call a tool when asked. Agents need tool calls; pick another model."}
     refused = {"GET /version": {}, "POST /v1/chat/completions": (400, {"error": "auto tool choice requires"})}
     with serve(Servers(p9999=refused)):
@@ -160,12 +160,13 @@ def test_put_without_models_saves_the_ready_ones(client, state):
     assert answer.status_code == 200
     assert [m["id"] for m in answer.json()["models"]] == ["qwen"]
     assert ms.saved()[0]["models"] == [{"id": "qwen", "window": 70000}]
-    with serve(Servers(p11434=ollama())):
+    with serve(Servers(p11434=ollama(**{"POST /v1/chat/completions": tool_call}))):
         none = client.put("/api/agents/opencode/local-models/other", json={"base_url": OLLAMA})
     assert none.status_code == 400 and "OLLAMA_CONTEXT_LENGTH=65536" in none.json()["detail"]["message"]
 
 
 def test_key_never_in_json_or_answers(client, state, caplog):
+    caplog.set_level("DEBUG")
     table = ollama(loaded=70000, **{"POST /v1/chat/completions": tool_call})
     with serve(Servers(p11434=table)):
         answers = [client.put("/api/agents/opencode/local-models/home", json={"base_url": OLLAMA, "key": "s3cret-key"}),
@@ -195,8 +196,53 @@ def test_save_and_remove_drop_the_models_cache(state):
 
 
 def test_bad_name_refused(client, state):
-    for name in ("Bad", "-x", "a" * 32, "a_b"):
+    for name in ("Bad", "-x", "a" * 32, "a_b", "a%0A"):
         answer = client.put(f"/api/agents/opencode/local-models/{name}", json={"base_url": OLLAMA})
         assert answer.status_code == 400, name
     assert client.delete("/api/agents/opencode/local-models/Bad").status_code == 400
     assert client.post("/api/agents/opencode/local-models/check", json={"base_url": "http://example.com/v1"}).status_code == 400
+
+
+def loads_on_try(window):
+    loaded = []
+
+    def chat(request):
+        loaded.append(1)
+        return tool_call(request)
+    ps = lambda request: {"models": [{"model": "qwen", "context_length": window}] if loaded else []}
+    return ollama(**{"GET /api/ps": ps, "POST /v1/chat/completions": chat})
+
+
+def test_try_loads_an_unloaded_ollama_model_and_save_keeps_the_loaded_window(client, state):
+    with serve(Servers(p11434=loads_on_try(65536))):
+        assert client.post("/api/agents/opencode/local-models/try", json={"base_url": OLLAMA, "model": "qwen"}).json()["window"] == 65536
+    with serve(Servers(p11434=loads_on_try(65536))):
+        assert client.put("/api/agents/opencode/local-models/home", json={"base_url": OLLAMA}).status_code == 200
+    assert ms.saved()[0]["models"] == [{"id": "qwen", "window": 65536}]
+    with serve(Servers(p11434=loads_on_try(65536))):
+        assert client.put("/api/agents/opencode/local-models/two", json={"base_url": OLLAMA, "models": ["qwen"]}).status_code == 200
+    assert ms.saved()[1]["models"] == [{"id": "qwen", "window": 65536}]
+
+
+def test_an_ollama_model_that_loads_small_is_refused_with_the_fix(client, state):
+    for body in ({"base_url": OLLAMA}, {"base_url": OLLAMA, "models": ["qwen"]}):
+        with serve(Servers(p11434=loads_on_try(4096))):
+            answer = client.put("/api/agents/opencode/local-models/home", json=body)
+        assert answer.status_code == 400 and "OLLAMA_CONTEXT_LENGTH=65536" in answer.json()["detail"]["message"]
+    assert ms.saved() == []
+
+
+def test_a_big_window_model_that_fails_the_tool_try_is_not_saved(client, state):
+    plain = ollama(loaded=70000, **{"POST /v1/chat/completions": {"choices": [{"message": {"content": "hi"}}]}})
+    with serve(Servers(p11434=plain)):
+        answer = client.put("/api/agents/opencode/local-models/home", json={"base_url": OLLAMA})
+    assert answer.status_code == 400 and "didn't call a tool" in answer.json()["detail"]["message"]
+
+
+def test_refusals_by_status_and_input(client, state):
+    with serve(Servers(p11434=ollama(**{"GET /v1/models": (401, None)}))):
+        assert asyncio.run(ms.check(OLLAMA, "k"))["fix"] == "Ollama refused the key."
+    base = "/api/agents/opencode/local-models"
+    assert client.post(f"{base}/check", json={"base_url": OLLAMA, "key": " k"}).status_code == 400
+    assert client.put(f"{base}/home", json={"base_url": OLLAMA, "models": []}).status_code == 400
+    assert client.delete(f"{base}/nothere").status_code == 404

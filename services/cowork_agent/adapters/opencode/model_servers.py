@@ -74,7 +74,7 @@ def normalize_base_url(value: str) -> str:
 
 
 def _check_name(name: str) -> str:
-    if not NAME.match(name):
+    if not NAME.fullmatch(name):
         raise ModelServerError("bad_name", "A name is lowercase letters, digits and dashes, starting with a letter or digit, up to 31 characters.")
     return name
 
@@ -95,13 +95,16 @@ def _root(base_url: str) -> str:
 async def _get(client: httpx.AsyncClient, url: str, headers: dict | None = None):
     try:
         response = await client.get(url, headers=headers)
-        return response.status_code, response.json()
-    except (httpx.HTTPError, ValueError):
+    except httpx.HTTPError:
         return None, None
+    try:
+        return response.status_code, response.json()
+    except ValueError:
+        return response.status_code, None
 
 
-async def _kind(client: httpx.AsyncClient, base_url: str) -> str | None:
-    answers = await asyncio.gather(*(_get(client, _root(base_url) + path) for _, path in KIND_PROBES))
+async def _kind(client: httpx.AsyncClient, base_url: str, key: str | None = None) -> str | None:
+    answers = await asyncio.gather(*(_get(client, _root(base_url) + path, _auth(key)) for _, path in KIND_PROBES))
     for (kind, _), (status, _) in zip(KIND_PROBES, answers):
         if status == 200:
             return kind
@@ -109,22 +112,26 @@ async def _kind(client: httpx.AsyncClient, base_url: str) -> str | None:
 
 
 async def detect() -> list[dict]:
-    taken = {server["base_url"] for server in saved()}
+    taken = {server["base_url"] for server in _read()}
+    urls = [url for url in KNOWN if url not in taken]
     async with _client(1) as client:
-        kinds = await asyncio.gather(*(_kind(client, url) for url in KNOWN))
-    return [{"base_url": url, "kind": kind, "title": TITLES[kind]}
-            for url, kind in zip(KNOWN, kinds) if kind and url not in taken]
+        kinds = await asyncio.gather(*(_kind(client, url) for url in urls))
+    return [{"base_url": url, "kind": kind, "title": TITLES[kind]} for url, kind in zip(urls, kinds) if kind]
 
 
 def _auth(key: str | None) -> dict:
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
+async def _running_windows(client, base_url: str) -> dict:
+    _, ps = await _get(client, _root(base_url) + "/api/ps")
+    return {m.get("model"): m.get("context_length") for m in (ps or {}).get("models", [])}
+
+
 async def _windows(client, base_url, kind, ids, listed) -> dict[str, int | None]:
     root = _root(base_url)
     if kind == "ollama":
-        _, ps = await _get(client, root + "/api/ps")
-        running = {m.get("model"): m.get("context_length") for m in (ps or {}).get("models", [])}
+        running = await _running_windows(client, base_url)
 
         async def configured(model):
             try:
@@ -153,10 +160,16 @@ def _small_window_fix(kind: str, model: str, window: int) -> str | None:
     return (SMALL_OLLAMA if kind == "ollama" else SMALL).format(title=TITLES[kind], model=model, n=window)
 
 
+def _check_key(key: str | None) -> None:
+    if key and (len(key) > 8192 or any(ord(c) < 32 or ord(c) > 126 for c in key) or key != key.strip(" '\"")):
+        raise ModelServerError("bad_key", "A key is one line of printable ASCII, without a leading or trailing space or quote.")
+
+
 async def check(base_url: str, key: str | None) -> dict:
     base_url = normalize_base_url(base_url)
+    _check_key(key)
     async with _client(5) as client:
-        kind, (status, body) = await asyncio.gather(_kind(client, base_url),
+        kind, (status, body) = await asyncio.gather(_kind(client, base_url, key),
                                                     _get(client, base_url + "/models", _auth(key)))
         kind = kind or "other"
         title = TITLES[kind]
@@ -177,25 +190,34 @@ async def check(base_url: str, key: str | None) -> dict:
 
 async def try_model(base_url: str, key: str | None, model: str) -> dict:
     base_url = normalize_base_url(base_url)
-    request = {"model": model, "tools": [PING_TOOL], "tool_choice": "auto", "max_tokens": 64,
+    _check_key(key)
+    # max_tokens leaves room for a reasoning model to think before it calls the tool.
+    request = {"model": model, "tools": [PING_TOOL], "tool_choice": "auto", "max_tokens": 1024,
                "messages": [{"role": "user", "content": "Call the ping tool."}]}
-    async with _client(TRY_TIMEOUT_S) as client:
-        kind = await _kind(client, base_url) or "other"
-        title = TITLES[kind]
-        try:
+    async with _client(5) as short:
+        kind = await _kind(short, base_url, key) or "other"
+    title = TITLES[kind]
+    answer = {"model": model, "tools": False, "fix": None, "window": None}
+    try:
+        async with _client(TRY_TIMEOUT_S) as client:
             response = await client.post(base_url + "/chat/completions", json=request, headers=_auth(key))
-        except httpx.HTTPError:
-            return {"model": model, "tools": False, "fix": UNREACHABLE.format(title=title, base_url=base_url)}
+    except httpx.HTTPError:
+        return {**answer, "fix": UNREACHABLE.format(title=title, base_url=base_url)}
     if response.status_code in (401, 403):
-        return {"model": model, "tools": False, "fix": REFUSED.format(title=title)}
+        return {**answer, "fix": REFUSED.format(title=title)}
     try:
         calls = response.json()["choices"][0]["message"].get("tool_calls")
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         calls = None
-    if calls:
-        return {"model": model, "tools": True, "fix": None}
-    fix = NO_TOOLS_VLLM if kind == "vllm" else NO_TOOLS.format(model=model)
-    return {"model": model, "tools": False, "fix": fix}
+    if not calls:
+        return {**answer, "fix": NO_TOOLS_VLLM if kind == "vllm" else NO_TOOLS.format(model=model)}
+    answer["tools"] = True
+    if kind == "ollama":
+        # The request loaded the model, so /api/ps now says what window it runs with.
+        async with _client(5) as short:
+            answer["window"] = (await _running_windows(short, base_url)).get(model)
+        answer["fix"] = _small_window_fix(kind, model, answer["window"])
+    return answer
 
 
 def _path():
@@ -231,32 +253,16 @@ def _write(servers: list[dict], env: dict[str, str]) -> None:
     runtime().forget_models()
 
 
-async def save(name: str, base_url: str, key: str | None, models: list[str] | None) -> dict:
-    _check_name(name)
-    base_url = normalize_base_url(base_url)
-    current = {s["name"]: s for s in saved()}
-    if key is None and name in current and current[name]["base_url"] == base_url:
-        key = keys().get(key_env(name))
-    if key is not None and (len(key) > 8192 or any(ord(c) < 32 or ord(c) > 126 for c in key)):
-        raise ModelServerError("bad_key", "A key is one line of printable ASCII.")
-    found = await check(base_url, key)
-    if found["fix"]:
-        raise ModelServerError("not_ready", found["fix"])
-    by_id = {m["id"]: m for m in found["models"]}
-    if models is not None:
-        unknown = [m for m in models if m not in by_id]
-        if unknown:
-            raise ModelServerError("unknown_model", f"{found['title']} does not list {unknown[0]}.")
-        chosen = models
+async def _tried(base_url: str, key: str | None, kind: str, ids: list[str]) -> dict[str, dict]:
+    # Each Ollama load may evict the last, so its models are tried one at a time.
+    if kind == "ollama":
+        results = [await try_model(base_url, key, m) for m in ids]
     else:
-        big = [m["id"] for m in found["models"] if (m["window"] or 0) >= MIN_WINDOW]
-        tried = await asyncio.gather(*(try_model(base_url, key, m) for m in big))
-        chosen = [t["model"] for t in tried if t["tools"]]
-        if not chosen:
-            fixes = [t["fix"] for t in tried] or [m["fix"] for m in found["models"] if m["fix"]]
-            raise ModelServerError("not_ready", fixes[0] if fixes else f"{found['title']} has no models loaded.")
-    entry = {"name": name, "base_url": base_url, "kind": found["kind"], "title": found["title"],
-             "models": [{"id": m, "window": by_id[m]["window"]} for m in chosen]}
+        results = await asyncio.gather(*(try_model(base_url, key, m) for m in ids))
+    return {result["model"]: result for result in results}
+
+
+def _store(name: str, entry: dict, key: str | None) -> None:
     with _lock:
         servers = [s for s in _read() if s["name"] != name] + [entry]
         env = keys()
@@ -264,6 +270,46 @@ async def save(name: str, base_url: str, key: str | None, models: list[str] | No
         if key:
             env[key_env(name)] = key
         _write(servers, env)
+
+
+async def save(name: str, base_url: str, key: str | None, models: list[str] | None) -> dict:
+    _check_name(name)
+    base_url = normalize_base_url(base_url)
+    current = {s["name"]: s for s in _read()}
+    if key is None and name in current and current[name]["base_url"] == base_url:
+        key = keys().get(key_env(name))
+    _check_key(key)
+    found = await check(base_url, key)
+    if found["fix"]:
+        raise ModelServerError("not_ready", found["fix"])
+    kind, by_id = found["kind"], {m["id"]: m for m in found["models"]}
+    unloaded = [m for m, info in by_id.items() if kind == "ollama" and info["window"] == OLLAMA_DEFAULT_WINDOW]
+    if models is None:
+        to_try = [m for m, info in by_id.items() if (info["window"] or 0) >= MIN_WINDOW or m in unloaded]
+    elif not models or [m for m in models if m not in by_id]:
+        missing = [m for m in models if m not in by_id]
+        raise ModelServerError("unknown_model", f"{found['title']} does not list {missing[0]}." if missing
+                               else "Choose at least one model.")
+    else:
+        to_try = [m for m in models if m in unloaded]
+    tried = await _tried(base_url, key, kind, to_try)
+
+    def window(m):
+        return (tried.get(m) or {}).get("window") or by_id[m]["window"]
+
+    if models is None:
+        chosen = [m for m in to_try if tried[m]["tools"] and window(m) >= MIN_WINDOW]
+        if not chosen:
+            fixes = [t["fix"] for t in tried.values() if t["fix"]] or [m["fix"] for m in found["models"] if m["fix"]]
+            raise ModelServerError("not_ready", fixes[0] if fixes else f"{found['title']} has no models loaded.")
+    else:
+        chosen = models
+        small = [m for m in to_try if window(m) < MIN_WINDOW]
+        if small:
+            raise ModelServerError("not_ready", _small_window_fix(kind, small[0], window(small[0])))
+    entry = {"name": name, "base_url": base_url, "kind": kind, "title": found["title"],
+             "models": [{"id": m, "window": window(m)} for m in chosen]}
+    await asyncio.to_thread(_store, name, entry, key)
     return next(s for s in saved() if s["name"] == name)
 
 
@@ -272,7 +318,7 @@ def remove(name: str) -> None:
     with _lock:
         servers = [s for s in _read() if s["name"] != name]
         if len(servers) == len(_read()):
-            raise ModelServerError("not_found", f"No saved server named {name}.")
+            raise ModelServerError("not_found", f"No saved server named {name}.", 404)
         env = keys()
         env.pop(key_env(name), None)
         _write(servers, env)
