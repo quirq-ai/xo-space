@@ -1315,14 +1315,15 @@ class ModelsTests(unittest.IsolatedAsyncioTestCase):
 
 class ModelsRouteTests(unittest.TestCase):
     def test_api_models_rows_keep_todays_shape(self) -> None:
-        from services.cowork_agent.adapters.codex import models
+        from services.cowork_agent.storm.engine.catalog import Catalogs
+        from services.cowork_agent.storm.engine.catalog_rows import http_models
         from services.cowork_agent.adapters.codex.runtime import core as runtime_mod
 
         with tempfile.TemporaryDirectory() as tmp:
             fake = install("codex", Path(tmp) / "bin", scenario(cx.models_probe()))
             with mock.patch.dict(os.environ, {"CODEX_CLI_PATH": str(fake.path), "HOME": tmp}), \
                     mock.patch.object(runtime_mod, "_RUNTIME", CodexRuntime(home=Path(tmp) / ".codex")):
-                rows = models.list_models()        # called the way the sync route calls it
+                rows = http_models("codex", runtime_mod.runtime(), Catalogs())        # called the way the sync route calls it
         self.assertEqual([r["id"] for r in rows], ["codex/gpt-6.1-sol", "codex/gpt-6-luna"])
         for row in rows:
             self.assertEqual(set(row), {"id", "name", "provider_id", "capabilities", "pricing", "metadata"})
@@ -1334,17 +1335,19 @@ class ModelsRouteTests(unittest.TestCase):
         self.assertEqual((meta["model"], meta["default"], meta["offered"]), ("gpt-6.1-sol", True, True))
 
     def test_api_models_lists_nothing_when_the_cli_is_missing(self) -> None:
-        from services.cowork_agent.adapters.codex import models
+        from services.cowork_agent.storm.engine.catalog import Catalogs
+        from services.cowork_agent.storm.engine.catalog_rows import http_models
         from services.cowork_agent.adapters.codex.runtime import core as runtime_mod
 
         with mock.patch.dict(os.environ, {"CODEX_CLI_PATH": "/nonexistent/codex"}), \
                 mock.patch.object(runtime_mod, "_RUNTIME", CodexRuntime()), \
-                self.assertLogs("services.cowork_agent.adapters.codex.models", "WARNING") as logs:
-            self.assertEqual(models.list_models(), [])
+                self.assertLogs("services.cowork_agent.storm.engine.catalog_rows", "WARNING") as logs:
+            self.assertEqual(http_models("codex", runtime_mod.runtime(), Catalogs()), [])
         self.assertIn("cli_missing", logs.output[0])
 
     def test_three_threads_at_once_get_the_models_from_one_spawn(self) -> None:
-        from services.cowork_agent.adapters.codex import models
+        from services.cowork_agent.storm.engine.catalog import Catalogs
+        from services.cowork_agent.storm.engine.catalog_rows import http_models
         from services.cowork_agent.adapters.codex.runtime import core as runtime_mod
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1352,7 +1355,7 @@ class ModelsRouteTests(unittest.TestCase):
             out: list = [None] * 3
 
             def call(i: int) -> None:
-                out[i] = models.list_models()
+                out[i] = http_models("codex", runtime_mod.runtime(), Catalogs())
 
             with mock.patch.dict(os.environ, {"CODEX_CLI_PATH": str(fake.path), "HOME": tmp}), \
                     mock.patch.object(runtime_mod, "_RUNTIME", CodexRuntime(home=Path(tmp) / ".codex")):

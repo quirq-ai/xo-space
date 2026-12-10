@@ -1625,7 +1625,8 @@ class ModelRowsTests(unittest.TestCase):
 
 class ModelsRouteTests(unittest.TestCase):
     def test_api_models_rows_keep_todays_shape(self) -> None:
-        from services.cowork_agent.adapters.claude_code import models
+        from services.cowork_agent.storm.engine.catalog import Catalogs
+        from services.cowork_agent.storm.engine.catalog_rows import http_models
         from services.cowork_agent.adapters.claude_code import runtime as runtime_pkg
 
         fresh = ClaudeRuntime()
@@ -1633,7 +1634,7 @@ class ModelsRouteTests(unittest.TestCase):
             fake = install("claude", Path(tmp) / "bin", scenario(claude.initialize()))
             with mock.patch.dict(os.environ, {"CLAUDE_CLI_PATH": str(fake.path), "HOME": tmp}), \
                     mock.patch.object(runtime_pkg, "_RUNTIME", fresh):
-                rows = models.list_models()        # called the way the sync route calls it
+                rows = http_models("claude_code", runtime_pkg.runtime(), Catalogs())        # called the way the sync route calls it
         self.assertEqual([r["id"] for r in rows], ["claude_code/default", "claude_code/haiku",
                                                    "claude_code/claude-haiku-4-5-20251001"])
         for row in rows:
@@ -1642,17 +1643,19 @@ class ModelsRouteTests(unittest.TestCase):
             self.assertIn("max_context", row["capabilities"])
 
     def test_api_models_lists_nothing_when_the_cli_is_missing(self) -> None:
-        from services.cowork_agent.adapters.claude_code import models
+        from services.cowork_agent.storm.engine.catalog import Catalogs
+        from services.cowork_agent.storm.engine.catalog_rows import http_models
         from services.cowork_agent.adapters.claude_code import runtime as runtime_pkg
 
         with mock.patch.dict(os.environ, {"CLAUDE_CLI_PATH": "/nonexistent/claude"}), \
                 mock.patch.object(runtime_pkg, "_RUNTIME", ClaudeRuntime()), \
-                self.assertLogs("services.cowork_agent.adapters.claude_code.models", "WARNING"):
-            self.assertEqual(models.list_models(), [])
+                self.assertLogs("services.cowork_agent.storm.engine.catalog_rows", "WARNING"):
+            self.assertEqual(http_models("claude_code", runtime_pkg.runtime(), Catalogs()), [])
 
 
     def test_api_models_lists_nothing_when_the_cli_isnt_executable(self) -> None:
-        from services.cowork_agent.adapters.claude_code import models
+        from services.cowork_agent.storm.engine.catalog import Catalogs
+        from services.cowork_agent.storm.engine.catalog_rows import http_models
         from services.cowork_agent.adapters.claude_code import runtime as runtime_pkg
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1661,8 +1664,8 @@ class ModelsRouteTests(unittest.TestCase):
             binary.chmod(0o644)                    # present, not executable: PermissionError, was a 500
             with mock.patch.dict(os.environ, {"CLAUDE_CLI_PATH": str(binary), "HOME": tmp}), \
                     mock.patch.object(runtime_pkg, "_RUNTIME", ClaudeRuntime()), \
-                    self.assertLogs("services.cowork_agent.adapters.claude_code.models", "WARNING") as logs:
-                self.assertEqual(models.list_models(), [])
+                    self.assertLogs("services.cowork_agent.storm.engine.catalog_rows", "WARNING") as logs:
+                self.assertEqual(http_models("claude_code", runtime_pkg.runtime(), Catalogs()), [])
         self.assertIn("cli_missing", logs.output[0])
 
 
@@ -1671,7 +1674,8 @@ class ModelsRouteConcurrencyTests(unittest.TestCase):
     own event loop, calling at once on a cold cache."""
 
     def call_three(self, steps: list[dict]) -> tuple[list, int]:
-        from services.cowork_agent.adapters.claude_code import models
+        from services.cowork_agent.storm.engine.catalog import Catalogs
+        from services.cowork_agent.storm.engine.catalog_rows import http_models
         from services.cowork_agent.adapters.claude_code import runtime as runtime_pkg
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1679,7 +1683,7 @@ class ModelsRouteConcurrencyTests(unittest.TestCase):
             out: list = [None] * 3
 
             def call(i: int) -> None:
-                out[i] = models.list_models()
+                out[i] = http_models("claude_code", runtime_pkg.runtime(), Catalogs())
 
             with mock.patch.dict(os.environ, {"CLAUDE_CLI_PATH": str(fake.path), "HOME": tmp}), \
                     mock.patch.object(runtime_pkg, "_RUNTIME", ClaudeRuntime()), \
@@ -1698,7 +1702,7 @@ class ModelsRouteConcurrencyTests(unittest.TestCase):
         self.assertEqual(spawns, 1)
 
     def test_three_threads_on_a_hung_cli_all_get_nothing_from_one_spawn(self) -> None:
-        with self.assertLogs("services.cowork_agent.adapters.claude_code.models", "WARNING"):
+        with self.assertLogs("services.cowork_agent.storm.engine.catalog_rows", "WARNING"):
             out, spawns = self.call_three([{"sleep": 30}])
         self.assertEqual(out, [[], [], []])
         self.assertEqual(spawns, 1)

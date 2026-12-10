@@ -82,7 +82,8 @@ class OpencodeRuntime(AcpRuntime):
             with tempfile.TemporaryDirectory(prefix="xo-opencode-probe-") as folder:
                 found, self._unread = await probe.models(binary, cwd=folder)
                 return found
-        listed = list(await self._models.get(key, read))
+        listed = [replace(m, source=server["title"]) if (server := local_models.owner(m.id, servers)) else m
+                  for m in await self._models.get(key, read)]          # a local model says who serves it
         last = await asyncio.to_thread(self._last_used)
         if not last or not any(m.id == last for m in listed):     # unlisted (a provider gone): the probe's default
             return listed

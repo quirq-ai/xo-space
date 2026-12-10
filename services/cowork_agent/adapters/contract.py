@@ -298,8 +298,11 @@ class ModelInfo:
     family: str | None = None             # the family of models the runtime puts this one in (None: none)
     family_default: bool = False          # the model the runtime names for its family: exactly one per family
     description: str | None = None        # what the runtime says the model is for, in a sentence
-    aliases: Mapping[str, str | None] = field(default_factory=dict)   # another id the runtime takes for this model -> the effort it implies
+    # Another id the runtime takes for this model -> the effort it implies (one of effort_options' ids; None: none).
+    # An alias is unique within a runtime's models and never a model's own id.
+    aliases: Mapping[str, str | None] = field(default_factory=dict)
     cli_choice: bool = False              # the row is the CLI's own choice of model
+    source: str | None = None             # who serves the model, when it runs locally (a model server's title)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "efforts", tuple(o.id for o in self.effort_options))
