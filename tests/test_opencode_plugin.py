@@ -1,0 +1,173 @@
+import asyncio
+import json
+import os
+import shutil
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from services.cowork_agent.adapters.opencode.runtime import permissions
+from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
+
+pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+
+PLUGIN = Path(__file__).parents[1] / "services/cowork_agent/adapters/opencode/runtime/plugin/index.js"
+HARNESS = Path(__file__).parent / "fakes/opencode/plugin_harness.mjs"
+EVALUATE = {"sessionID": "s1", "agent": "build", "action": "shell", "resources": ["ls"], "effect": "ask",
+            "source": {"id": "c1"}}
+UNAVAILABLE = {"effect": "deny", "message": "XO policy unavailable"}
+
+
+@pytest.fixture(autouse=True)
+def state_root(monkeypatch):
+    with tempfile.TemporaryDirectory(prefix="xp-", dir="/tmp") as root:
+        monkeypatch.setenv("QUIRQ_STATE_ROOT", root)
+        yield
+
+
+class Harness:
+    def __init__(self, process):
+        self.process = process
+
+    @classmethod
+    async def start(cls, socket, review="1"):
+        env = {**os.environ, "XO_OPENCODE_SOCKET": str(socket), "XO_OPENCODE_REVIEW": review}
+        process = await asyncio.create_subprocess_exec(
+            "node", str(HARNESS), str(PLUGIN), env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+        harness = cls(process)
+        harness.ready = await harness.next()
+        return harness
+
+    async def next(self):
+        return json.loads(await asyncio.wait_for(self.process.stdout.readline(), 10))
+
+    async def call(self, cmd, arg=None):
+        self.process.stdin.write(json.dumps({"cmd": cmd, "arg": arg}).encode() + b"\n")
+        return (await self.next())["result"]
+
+    async def stop(self):
+        self.process.kill()
+        await self.process.wait()
+
+
+def run(scenario_fn, *, socket_down=False, review="1"):
+    async def main():
+        gate = OpencodeGate()
+        harness = None
+        try:
+            seen = []
+
+            async def handler(message):
+                seen.append(message)
+                if message["op"] == "evaluate":
+                    return {"effect": "deny", "message": "XO denied: policy"}
+
+            if not socket_down:
+                await gate.listen(handler)
+            harness = await Harness.start(gate.socket, review)
+            if not socket_down:
+                assert await gate.activated()
+            await scenario_fn(gate, harness, seen)
+        finally:
+            if harness:
+                await harness.stop()
+            await gate.close()
+    asyncio.run(asyncio.wait_for(main(), timeout=30))
+
+
+def test_hello_is_sent():
+    async def scenario_fn(gate, harness, seen):
+        assert gate.hello == "2.5.1" and gate.mcp == {"xo_comms": {"status": "connected"}}
+    run(scenario_fn)
+
+
+def test_evaluate_round_trip_applies_xos_answer():
+    async def scenario_fn(gate, harness, seen):
+        await harness.call("before", {"id": "c1", "tool": "shell", "input": {"command": "ls"}})
+        ev = await harness.call("evaluate", dict(EVALUATE))
+        assert (ev["effect"], ev["message"]) == ("deny", "XO denied: policy")
+        sent = seen[0]
+        assert (sent["op"], sent["session"], sent["call"], sent["action"]) == ("evaluate", "s1", "c1", "shell")
+        assert (sent["tool"], sent["input"], sent["effect"]) == ("shell", {"command": "ls"}, "ask")
+    run(scenario_fn)
+
+
+def test_socket_down_denies_never_allows(tmp_path):
+    async def scenario_fn(gate, harness, seen):
+        ev = await harness.call("evaluate", dict(EVALUATE))
+        assert {"effect": ev["effect"], "message": ev["message"]} == UNAVAILABLE
+    run(scenario_fn, socket_down=True)
+
+
+def test_lost_connection_denies_pending_and_later_evaluates():
+    async def scenario_fn(gate, harness, seen):
+        await gate.close()
+        ev = await harness.call("evaluate", dict(EVALUATE))
+        assert {"effect": ev["effect"], "message": ev["message"]} == UNAVAILABLE
+    run(scenario_fn)
+
+
+def test_review_off_leaves_evaluate_untouched():
+    async def scenario_fn(gate, harness, seen):
+        assert "evaluate" not in harness.ready["hooked"]
+        assert await harness.call("before", {"id": "c1", "tool": "automation_create"}) == "ok"
+        assert seen == []
+    run(scenario_fn, review="0")
+
+
+def test_builtin_throws_in_execute_before():
+    async def scenario_fn(gate, harness, seen):
+        assert "XO blocked" in await harness.call("before", {"id": "c1", "tool": "automation_create"})
+        assert "XO blocked" in await harness.call("before", {"id": "c2", "tool": "generate_image"})
+        assert await harness.call("before", {"id": "c3", "tool": "shell", "input": {}}) == "ok"
+    run(scenario_fn)
+
+
+def test_events_and_asked_are_forwarded():
+    async def scenario_fn(gate, harness, seen):
+        await harness.call("event", {"type": "session.usage.updated", "data": {"tokens": 3}})
+        await harness.call("event", {"type": "permission.asked",
+                                     "data": {"metadata": {"required": True}, "source": {"id": "c9"}}})
+        while len(seen) < 2:
+            await asyncio.sleep(0.01)
+        assert seen[0] == {"op": "event", "type": "session.usage.updated", "properties": {"tokens": 3}}
+        assert seen[1] == {"op": "asked", "call": "c9", "required": True}
+    run(scenario_fn)
+
+
+def test_stream_end_sends_gate_unloaded():
+    async def scenario_fn(gate, harness, seen):
+        await harness.call("end")
+        while not seen:
+            await asyncio.sleep(0.01)
+        assert seen == [{"op": "gate_lost"}] and not gate.alive
+    run(scenario_fn)
+
+
+def test_interrupt_stops_the_child_session():
+    async def scenario_fn(gate, harness, seen):
+        await gate.send({"op": "interrupt", "session": "child-1"})
+        assert await harness.next() == {"interrupted": {"sessionID": "child-1"}}
+    run(scenario_fn)
+
+
+def test_mcp_status_is_answered():
+    async def scenario_fn(gate, harness, seen):
+        gate.mcp = {}
+        await gate.send({"op": "mcp_status"})
+        while not gate.mcp:
+            await asyncio.sleep(0.01)
+        assert gate.mcp == {"xo_comms": {"status": "connected"}}
+    run(scenario_fn)
+
+
+def test_js_builtins_match_the_python_list():
+    async def scenario_fn(gate, harness, seen):
+        assert tuple(harness.ready["builtins"]) == permissions.CODE_MODE_BUILTINS
+    run(scenario_fn)
+
+
+def test_package_json_names_the_entry():
+    package = json.loads(PLUGIN.with_name("package.json").read_text())
+    assert package["type"] == "module" and package["main"] == "index.js"
