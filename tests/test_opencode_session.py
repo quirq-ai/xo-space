@@ -58,6 +58,33 @@ class OpencodeCli(FakeCli):
             self.reply(msg["id"], self.steering if method == "_session/steering" else {"configOptions": self.options})
 
 
+class Guard:
+    def __init__(self, *, up=True):
+        self.up = up
+        self.sent: list[dict] = []
+
+    async def send(self, message):
+        self.sent.append(message)
+        return self.up
+
+    async def close(self):
+        pass
+
+
+def child_update(child, status=None, *, type="status", parent="native-1", depth=1, title="Explorer", update=None):
+    return {"method": "opencode/session/child_update", "params": {
+        "rootSessionId": "native-1", "childSessionId": child, "parentSessionId": parent, "depth": depth,
+        "title": title, "type": type, "status": status, "update": update}}
+
+
+def execution(kind, **properties):
+    return {"op": "event", "type": f"session.execution.{kind}", "properties": {"sessionID": "native-1", **properties}}
+
+
+def job(status, *, kind="shell", id="job_1"):
+    return {"op": "event", "type": "experimental.job.updated", "properties": {"info": {"id": id, "kind": kind, "status": status}}}
+
+
 def evaluate(tool, input, *, call="c1"):
     return {"op": "evaluate", "id": 1, "session": "native-1", "call": call, "action": tool, "resources": [],
             "tool": tool, "input": input, "effect": "ask"}
@@ -337,6 +364,191 @@ class OpencodeControlTests(unittest.IsolatedAsyncioTestCase):
         cli, _host, session = await self.make("ask", cli=OpencodeCli())
         await session.close(1)
         self.assertEqual([m for m in cli.wire if m["method"] == "session/delete"], [])
+
+
+class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
+    async def make(self, *args, **kwargs):
+        made = await OpencodeSessionTests.make(self, *args, **kwargs)
+        await self.settle()           # the prompt reaches the CLI before a test finishes it
+        return made
+
+    async def settle(self):
+        for _ in range(30):
+            await asyncio.sleep(0)
+
+    def seen(self, session, *kinds):
+        out = []
+        while not session._events.empty():
+            out.append(session._events.get_nowait())
+        return [e for e in out if isinstance(e, kinds)] if kinds else out
+
+    async def child(self, cli, name="ses_child", **kwargs):
+        cli.push(child_update(name, "running", **kwargs))
+        await self.settle()
+
+    async def idle_session(self, mode="ask", **kwargs):
+        cli, host, session = await self.make(mode, cli=OpencodeCli(), **kwargs)
+        cli.finish()
+        await self.settle()
+        self.seen(session)
+        return cli, host, session
+
+    async def test_child_updates_are_runs(self):
+        cli, _host, session = await self.make("ask", cli=OpencodeCli())
+        cli.push(child_update("ses_child", "created", title="Explorer"))
+        cli.push(child_update("ses_child", "running"))
+        cli.push(child_update("ses_child", type="update", update={"sessionUpdate": "tool_call", "title": "ls"}))
+        cli.push(child_update("ses_child", type="update", update={"sessionUpdate": "agent_message_chunk", "content": {"text": "x"}}))
+        cli.push(child_update("ses_grand", "running", parent="ses_child", depth=2, title=None))
+        cli.push({**child_update("ses_other", "running"), "params": {**child_update("ses_other", "running")["params"], "rootSessionId": "x"}})
+        cli.push(child_update("ses_child", "completed"))
+        cli.push(child_update("ses_grand", "failed", parent="ses_child"))
+        await self.settle()
+        runs = self.seen(session, c.RunStarted, c.RunProgress, c.RunFinished)
+        self.assertEqual([(type(e).__name__, e.run) for e in runs], [
+            ("RunStarted", "ses_child"), ("RunProgress", "ses_child"), ("RunProgress", "ses_child"),
+            ("RunStarted", "ses_grand"), ("RunProgress", "ses_grand"), ("RunFinished", "ses_child"), ("RunFinished", "ses_grand")])
+        started, progress, tool, grand_started = runs[0], runs[1], runs[2], runs[3]
+        self.assertEqual((started.info.title, started.info.parent_run_id, started.info.kind, started.info.background, started.info.depth),
+                         ("Explorer", None, "subagent", True, 1))
+        self.assertEqual((progress.background, progress.tool_calls), (True, 0))
+        self.assertEqual((tool.last_tool, tool.tool_calls), ("ls", 1))
+        self.assertEqual((grand_started.info.parent_run_id, grand_started.info.title, grand_started.info.depth), ("ses_child", "Sub-agent", 2))
+        self.assertEqual([e.status for e in runs[5:]], ["completed", "failed"])
+
+    async def test_injected_turn(self):
+        cli, _host, session = await self.idle_session()
+        await session.tool_hook(execution("succeeded"))
+        self.assertEqual(self.seen(session), [])
+        await session.tool_hook(execution("started"))
+        cli.update({"sessionUpdate": "agent_message_chunk", "content": {"text": "child-done"}})
+        await self.settle()
+        self.assertEqual(session.state, "running")
+        await session.tool_hook(execution("succeeded"))
+        await self.settle()
+        events = self.seen(session)
+        self.assertEqual([type(e).__name__ for e in events], ["TurnStarted", "TextDelta", "TextDone", "TurnFinished", "SessionIdle"])
+        self.assertEqual(events[0].origin, "injected")
+        self.assertEqual((events[3].status, events[3].text), ("completed", "child-done"))
+        self.assertEqual(session.state, "idle")
+
+    async def test_injected_turn_ends_failed_or_interrupted(self):
+        for ending, extra, status in (("failed", {"error": {"message": "boom"}}, "failed"), ("interrupted", {}, "interrupted")):
+            with self.subTest(ending=ending):
+                _cli, _host, session = await self.idle_session()
+                await session.tool_hook(execution("started"))
+                await session.tool_hook(execution("started"))
+                await session.tool_hook(execution(ending, **extra))
+                await self.settle()
+                finished = self.seen(session, c.TurnFinished)
+                self.assertEqual([e.status for e in finished], [status])
+                self.assertEqual(finished[0].error, "boom" if ending == "failed" else None)
+                self.assertEqual(session.state, "idle")
+
+    async def test_a_persons_turn_ignores_execution_events(self):
+        _cli, _host, session = await self.make("ask", cli=OpencodeCli())
+        self.seen(session)
+        await session.tool_hook(execution("started"))
+        await session.tool_hook(execution("succeeded"))
+        await self.settle()
+        self.assertEqual(self.seen(session), [])
+        self.assertEqual(session.state, "running")
+
+    async def test_child_review_after_root_turn_ended(self):
+        _cli, host, session = await self.idle_session()
+        await self.child(_cli)
+        reply = await asyncio.wait_for(session.tool_hook({**evaluate("shell", {"command": "ls"}), "session": "ses_child"}), 5)
+        self.assertEqual(reply, {"effect": "allow"})
+        self.assertEqual([r.run for r in host.permission_requests], ["ses_child"])
+        self.assertEqual(session.state, "idle")
+
+    async def test_child_finishing_withdraws_its_review(self):
+        async def wait(req):
+            await asyncio.Event().wait()
+        cli, host, session = await self.make("ask", cli=OpencodeCli(), decide=wait)
+        cli.finish()
+        await self.child(cli)
+        waiting = asyncio.ensure_future(session.tool_hook({**evaluate("shell", {"command": "ls"}), "session": "ses_child"}))
+        await self.settle()
+        self.assertEqual(len(host.permission_requests), 1)
+        cli.push(child_update("ses_child", "completed"))
+        self.assertEqual(await asyncio.wait_for(waiting, 5), {"effect": "deny", "message": session_module.STOPPED})
+        self.assertEqual(session.state, "idle")
+
+    async def test_a_childs_acp_permission_reaches_the_person(self):
+        cli, host, session = await self.idle_session()
+        await self.child(cli)
+        waiting = asyncio.ensure_future(cli.request("session/request_permission", acp.permission("p1", sid="ses_child")))
+        reply = await asyncio.wait_for(waiting, 5)
+        self.assertEqual(selected(reply), "once")
+        self.assertEqual([r.run for r in host.permission_requests], ["ses_child"])
+
+    async def test_idle_waits_for_background_runs(self):
+        cli, _host, session = await self.make("ask", cli=OpencodeCli())
+        await self.child(cli)
+        cli.finish()
+        await self.settle()
+        self.assertEqual(self.seen(session, c.SessionIdle), [])
+        cli.push(child_update("ses_child", "completed"))
+        await self.settle()
+        self.assertEqual([type(e).__name__ for e in self.seen(session, c.RunFinished, c.SessionIdle)], ["RunFinished", "SessionIdle"])
+
+    async def test_idle_waits_for_background_shells(self):
+        cli, _host, session = await self.make("ask", cli=OpencodeCli())
+        await session.tool_hook(job("running"))
+        await session.tool_hook(job("running", kind="subagent", id="job_2"))
+        await session.tool_hook(job("running", id=None))
+        cli.finish()
+        await self.settle()
+        self.assertEqual(self.seen(session, c.SessionIdle, c.RunStarted), [])
+        await session.tool_hook(job("completed"))
+        self.assertEqual(len(self.seen(session, c.SessionIdle)), 1)
+
+    async def test_idle_is_not_repeated_after_a_run_that_ended_before_the_turn(self):
+        cli, _host, session = await self.make("ask", cli=OpencodeCli())
+        await self.child(cli)
+        cli.push(child_update("ses_child", "completed"))
+        cli.finish()
+        await self.settle()
+        self.assertEqual(len(self.seen(session, c.SessionIdle)), 1)
+
+    async def test_interrupt_stops_background_runs(self):
+        guard = Guard()
+        cli, _host, session = await self.idle_session(guard=guard)
+        await self.child(cli)
+        await self.child(cli, "ses_two")
+        await session.interrupt(1)
+        self.assertEqual(guard.sent, [{"op": "interrupt", "session": "ses_child"}, {"op": "interrupt", "session": "ses_two"}])
+        _cli, _host, bare = await self.idle_session()
+        await bare.interrupt(1)
+
+    async def test_stop_run(self):
+        guard = Guard()
+        cli, _host, session = await self.idle_session(guard=guard)
+        await self.child(cli)
+        await session.stop_run("ses_child")
+        self.assertEqual(guard.sent, [{"op": "interrupt", "session": "ses_child"}])
+        cli.push(child_update("ses_child", "completed"))
+        await self.settle()
+        self.assertEqual([e.status for e in self.seen(session, c.RunFinished)], ["stopped"])
+        with self.assertRaises(c.RuntimeFailure) as raised:
+            await session.stop_run("ses_child")
+        self.assertEqual(raised.exception.code, "session_not_found")
+
+    async def test_stop_run_with_the_gate_down(self):
+        cli, _host, session = await self.idle_session(guard=Guard(up=False))
+        await self.child(cli)
+        with self.assertRaises(c.RuntimeFailure) as raised:
+            await session.stop_run("ses_child")
+        self.assertEqual(raised.exception.code, "protocol")
+
+    async def test_ephemeral_close_deletes_children_first_once(self):
+        cli, _host, session = await self.idle_session(persist=False)
+        await self.child(cli)
+        await self.child(cli, "ses_two")
+        await asyncio.gather(session.close(1), session.close(1))
+        self.assertEqual([m["params"]["sessionId"] for m in cli.wire if m["method"] == "session/delete"],
+                         ["ses_child", "ses_two", "native-1"])
 
 
 class ScreenTests(unittest.TestCase):

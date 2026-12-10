@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
-from dataclasses import replace
+import time
+from dataclasses import dataclass, replace
 from typing import Any
+from uuid import uuid4
 
-from services.cowork_agent.acp.session import AcpSession
+from services.cowork_agent.acp.session import CANCELLED, AcpSession
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.questions import native_answer, options as question_options
 
@@ -21,7 +24,44 @@ OWN_MODES = ("auto", "bypass")
 EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 DELETE_TIMEOUT_S = 5
 LIVE = ("idle", "running", "waiting_host")
+CHILD_UPDATE = "opencode/session/child_update"
+RUN_ENDS = {"completed": "completed", "failed": "failed", "error": "failed", "cancelled": "stopped", "interrupted": "stopped"}
+EXECUTION_ENDS = ("session.execution.succeeded", "session.execution.failed", "session.execution.interrupted")
+INJECTED = [{"type": "text", "text": "injected"}]     # the prompt of a turn OpenCode started itself: never sent
+REVIEWED_RUN: contextvars.ContextVar[str | None] = contextvars.ContextVar("opencode_reviewed_run", default=None)
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _Run:
+    started: float
+    tools: int = 0
+    stopping: bool = False
+
+
+class _Wire:
+    def __init__(self, inner, session):
+        self._inner = inner
+        self._session = session
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    async def call(self, method, params, *, timeout=15):
+        if params.get("prompt") is not INJECTED:
+            return await self._inner.call(method, params, timeout=timeout)
+        ended = self._session._injected
+        exited = asyncio.ensure_future(self._inner.process.wait())
+        try:
+            await asyncio.wait({ended, exited}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            exited.cancel()
+        if not ended.done():
+            raise c.RuntimeFailure("protocol", "OpenCode exited during its turn")
+        outcome, message = ended.result()
+        if outcome == "failed":
+            raise c.RuntimeFailure("protocol", message)
+        return {"stopReason": "cancelled" if outcome == "interrupted" else "end_turn"}
 
 
 def _allow() -> dict[str, Any]:
@@ -73,6 +113,14 @@ class OpencodeSession(AcpSession):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._options: list[dict[str, Any]] = []
+        self._rpc = _Wire(self._rpc, self)
+        self._runs: dict[str, _Run] = {}
+        self._children: list[str] = []
+        self._run_holds: dict[str, set[asyncio.Future]] = {}
+        self._jobs: set[str] = set()
+        self._idle_owed = False
+        self._injected: asyncio.Future | None = None
+        self._forgetting: asyncio.Future | None = None
         self._gate_allowed: set[str] = set()
         self._required: dict[str, bool] = {}
         self._asked: dict[str, asyncio.Event] = {}
@@ -86,7 +134,141 @@ class OpencodeSession(AcpSession):
             self._note_asked(msg)
         elif op == "gate_lost":
             await self._gate_lost()
+        elif op == "event":
+            self._plugin_event(msg.get("type"), msg.get("properties"))
         return None
+
+    def _plugin_event(self, kind, properties):
+        if not isinstance(properties, dict):
+            return
+        if kind == "experimental.job.updated":
+            self._shell_job(properties.get("info"))
+        elif properties.get("sessionID") == self.native_id:
+            if kind == "session.execution.started" and self._turn is None and self.state == "idle":
+                self._inject()
+            elif kind in EXECUTION_ENDS:
+                self._end_injected(kind.rsplit(".", 1)[1], properties)
+
+    def _inject(self):
+        self.state = "running"
+        self._turn = str(uuid4())
+        self._text, self._thinking = [], False
+        self._denied.clear()
+        self._calls.clear()
+        self._injected = asyncio.get_running_loop().create_future()
+        self._emit(c.TurnStarted, origin="injected")
+        self._task = asyncio.create_task(self._prompt(INJECTED))
+
+    def _end_injected(self, outcome, properties):
+        if self._injected is None or self._injected.done():
+            return
+        error = properties.get("error")
+        message = error.get("message") if isinstance(error, dict) else error
+        self._injected.set_result((outcome, message if isinstance(message, str) else "OpenCode's turn failed"))
+
+    def _shell_job(self, info):
+        if not isinstance(info, dict) or info.get("kind") != "shell" or not isinstance(info.get("id"), str):
+            return
+        if info.get("status") == "running":
+            self._jobs.add(info["id"])
+        else:
+            self._jobs.discard(info["id"])
+            self._release_idle()
+
+    def _emit(self, cls, **payload):
+        if cls is c.SessionIdle:
+            if self._runs or self._jobs:
+                self._idle_owed = True
+                return
+            self._idle_owed = False
+        super()._emit(cls, **payload)
+
+    def _release_idle(self):
+        if self._idle_owed and self._turn is None and not self._runs and not self._jobs:
+            self._emit(c.SessionIdle)
+
+    def _update(self, method, params):
+        if method == CHILD_UPDATE:
+            self._child_update(params)
+        else:
+            super()._update(method, params)
+
+    def _child_update(self, params):
+        child = params.get("childSessionId")
+        if params.get("rootSessionId") != self.native_id or not isinstance(child, str):
+            return
+        run = self._runs.get(child)
+        if run is None:
+            if child in self._children:
+                return
+            run = self._start_run(child, params)
+        data = params.get("update")
+        if params.get("type") == "update" and isinstance(data, dict) and data.get("sessionUpdate") == "tool_call":
+            run.tools += 1
+            self._progress(child, run, last_tool=data.get("title"))
+        elif params.get("status") == "running":
+            self._progress(child, run)
+        elif params.get("status") in RUN_ENDS:
+            self._finish_run(child, RUN_ENDS[params["status"]])
+
+    def _start_run(self, child, params):
+        self._children.append(child)
+        run = self._runs[child] = _Run(started=time.monotonic())
+        parent = params.get("parentSessionId")
+        self._emit(c.RunStarted, run=child, info=c.RunInfo(
+            run_id=child, parent_run_id=None if parent == self.native_id else parent, spawn_call_id=None, kind="subagent",
+            agent_type=None, title=(params.get("title") or "Sub-agent")[:80], background=True, depth=params.get("depth") or 1))
+        return run
+
+    def _progress(self, child, run, **payload):
+        self._emit(c.RunProgress, run=child, background=True, tokens=0, tool_calls=run.tools,
+                   duration_ms=int((time.monotonic() - run.started) * 1000), **payload)
+
+    def _finish_run(self, child, status):
+        run = self._runs.pop(child)
+        self._cancel_holds(child)
+        self._emit(c.RunFinished, run=child, status="stopped" if run.stopping else status)
+        self._release_idle()
+
+    def _cancel_holds(self, run):
+        for held in self._run_holds.pop(run, ()):
+            held.cancel()
+
+    async def _hold(self, ask):
+        run = REVIEWED_RUN.get()
+        if run in self._runs:
+            return await self._hold_run(run, ask)
+        return await super()._hold(ask)
+
+    async def _hold_run(self, run, ask):
+        held = asyncio.ensure_future(ask)
+        self._run_holds.setdefault(run, set()).add(held)
+        try:
+            answer = await held
+        except asyncio.CancelledError:
+            if not held.cancelled() or asyncio.current_task().cancelling():
+                raise
+            return None
+        finally:
+            self._run_holds.get(run, set()).discard(held)
+        return answer if run in self._runs else None
+
+    async def _interrupt_run(self, run):
+        return self._guard is not None and await self._guard.send({"op": "interrupt", "session": run})
+
+    async def interrupt(self, grace_s=10):
+        for run in list(self._runs):
+            await self._interrupt_run(run)
+        await super().interrupt(grace_s)
+
+    async def stop_run(self, run_id):
+        run = self._runs.get(run_id)
+        if run is None:
+            raise c.RuntimeFailure("session_not_found", f"no live sub-agent {run_id} in session {self.id}")
+        run.stopping = True
+        self._cancel_holds(run_id)
+        if not await self._interrupt_run(run_id):
+            raise c.RuntimeFailure("protocol", "XO's plugin is not connected, so the sub-agent can't be stopped")
 
     def _note_asked(self, msg):
         if self.spec.permissions.mode not in OWN_MODES:
@@ -115,6 +297,7 @@ class OpencodeSession(AcpSession):
                             servers=[server.name for server in self.spec.mcp_servers])
         if self._trusted(req) or await self._screened(req, msg):
             return _allow()
+        REVIEWED_RUN.set(req.run)
         decision = await self._decide(req)
         if decision is None:
             return {"effect": "deny", "message": STOPPED}
@@ -152,15 +335,23 @@ class OpencodeSession(AcpSession):
                 and self.state not in ("closing", "closed"):
             closer.cancel()
             await asyncio.gather(closer, return_exceptions=True)
+        for run in list(self._run_holds):
+            self._cancel_holds(run)
         if not self.spec.persist and self.state in LIVE:
             await self._forget()
         await super().close(grace_s)
 
     async def _forget(self):
-        try:
-            await self.call("session/delete", {"sessionId": self.native_id}, timeout=DELETE_TIMEOUT_S)
-        except (c.RuntimeFailure, TimeoutError) as error:
-            logger.warning("opencode session/delete failed for %s: %s", self.id, error)
+        if self._forgetting is None:
+            self._forgetting = asyncio.ensure_future(self._delete_all())
+        await asyncio.shield(self._forgetting)
+
+    async def _delete_all(self):
+        for native in (*self._children, self.native_id):
+            try:
+                await self.call("session/delete", {"sessionId": native}, timeout=DELETE_TIMEOUT_S)
+            except (c.RuntimeFailure, TimeoutError) as error:
+                logger.warning("opencode session/delete failed for %s: %s", self.id, error)
 
     async def update(self, *, model: str | None = None, effort: c.Effort | None = None) -> c.SupportReport:
         items = []
@@ -198,7 +389,20 @@ class OpencodeSession(AcpSession):
         call = (params.get("toolCall") or {}).get("toolCallId")
         if (isinstance(call, str) and call in self._gate_allowed) or await self._not_required(call):
             return self._option(params, "allow_once")
+        if params.get("sessionId") in self._runs:
+            return await self._child_permission(params)
         return await super()._request(method, params)
+
+    async def _child_permission(self, params):
+        child, given = params["sessionId"], params.get("toolCall") or {}
+        req = self._permission(given.get("name") or given.get("title") or "tool", given.get("toolCallId"),
+                               given.get("rawInput") or {}, self._tool_kind(given))
+        REVIEWED_RUN.set(child)
+        decision = await self._decide(replace(req, run=child))
+        if decision is None:
+            return CANCELLED
+        allowed = decision.allow and not decision.updated_input and not decision.stop_turn
+        return self._option(params, "allow_once" if allowed else "reject_once")
 
     async def _not_required(self, call):
         if self.spec.permissions.mode not in OWN_MODES or not isinstance(call, str):
