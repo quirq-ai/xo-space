@@ -24,11 +24,11 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, replace
-from typing import Any, get_args
+from typing import Any
 
 import yaml
 
-from services.cowork_agent.adapters.contract import Effort
+from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, EFFORT_ID_PATTERN
 from services.cowork_agent.registry.agent_registry import all_agents
 from services.cowork_agent.storm.presets.coordinators import READ_SET
 from services.project_files.address import (
@@ -147,8 +147,10 @@ def parse(text: str) -> tuple[Persona | None, list[Problem]]:
                     "digit.")
     description = _text(meta, "description", bad, required=True)
     effort = _text(meta, "effort", bad)
-    if effort and effort not in get_args(Effort):
-        bad("effort", f"effort is one of {', '.join(get_args(Effort))}.")
+    if effort and (len(effort) > EFFORT_ID_MAX or not re.fullmatch(EFFORT_ID_PATTERN, effort)):
+        # Shape only: the runtime's catalog checks the effort when the agent runs.
+        bad("effort", f"effort is the CLI's effort id: lowercase letters, digits, '_' and '-', at most "
+                      f"{EFFORT_ID_MAX}.")
     runtime = _text(meta, "runtime", bad)
     if runtime and runtime not in {m.name for m in all_agents()}:
         bad("runtime", f"No runtime called '{runtime}' is installed.")

@@ -2,53 +2,81 @@
 §3.3), read from its runtime. Every model or effort storm passes to a CLI is
 checked against it: the person's pins, a live session's change
 (``Engine.update``) and the router's choice of a new thread's model and
-effort (§0.105). Pure: the caller reads ``Runtime.models()``.
+effort (§0.105). One rule: a model takes the efforts it lists, nothing is
+mapped or clamped, and a model's alias resolves to it everywhere. Pure: the
+caller reads ``Runtime.models()``.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import get_args
 
-from services.cowork_agent.adapters.contract import Effort, FeatureList, FeatureSupport, ModelInfo
-
-#: Every effort a runtime may offer, weakest first (the contract's ``Effort``).
-EFFORTS: tuple[Effort, ...] = get_args(Effort)
+from services.cowork_agent.adapters.contract import Effort, EffortOption, ModelInfo
 
 
 @dataclass(frozen=True)
 class Catalog:
-    """A model takes the efforts it lists; one that lists none takes the
-    feature list's, unless it takes no effort at all (``takes_effort``)."""
-
     agent: str
     models: tuple[ModelInfo, ...]
-    feature_efforts: tuple[Effort, ...]
 
     @classmethod
-    def of(cls, agent: str, models: list[ModelInfo], features: FeatureList) -> "Catalog":
-        return cls(agent, tuple(models), features.features.get("effort", FeatureSupport()).values)
+    def of(cls, agent: str, models: list[ModelInfo]) -> "Catalog":
+        return cls(agent, tuple(models))
+
+    def resolve(self, model: str | None, effort: str | None) -> tuple[str | None, str | None]:
+        """An alias as its model, at the effort it implies unless one is given; anything else as given."""
+        if model is not None and not any(m.id == model for m in self.models):
+            owner = next((m for m in self.models if model in m.aliases), None)
+            if owner is not None:
+                return owner.id, effort or owner.aliases[model]
+        return model, effort
 
     def model(self, model_id: str | None) -> ModelInfo | None:
-        return next((m for m in self.models if m.id == model_id), None)
+        resolved, _effort = self.resolve(model_id, None)
+        return next((m for m in self.models if m.id == resolved), None)
+
+    def options(self, model_id: str | None) -> tuple[EffortOption, ...]:
+        """The model's own effort options; with no model, the default model's, else every chooser's."""
+        if model_id is None:
+            default = next((m for m in self.models if m.is_default), None)
+            if default is not None:
+                return self.options(default.id)
+            every: dict[str, EffortOption] = {}
+            for m in self.models:
+                if not m.cli_choice:
+                    for o in self.options(m.id):
+                        every.setdefault(o.id, o)
+            return tuple(every.values())
+        found = self.model(model_id)
+        return found.effort_options if found is not None and found.takes_effort else ()
 
     def efforts(self, model_id: str | None) -> tuple[Effort, ...]:
-        """The efforts ``model_id`` takes; with no model named (or one not
-        in the catalog), the feature list's."""
-        found = self.model(model_id)
-        if found is not None and not found.takes_effort:
-            return ()
-        return found.efforts if found is not None and found.efforts else self.feature_efforts
+        return tuple(o.id for o in self.options(model_id))
+
+    def offered(self) -> tuple[ModelInfo, ...]:
+        """The models a person or router chooses from: one per family (its ``family_default`` model, else the
+        first listed), else one per name, in catalog order; never the CLI's own-choice row."""
+        stands: dict[tuple[str, str], ModelInfo] = {}
+        for m in self.models:
+            if m.cli_choice:
+                continue
+            key = ("family", m.family) if m.family else ("name", m.name or m.id)
+            if key not in stands or (m.family_default and not stands[key].family_default):
+                stands[key] = m
+        return tuple(stands.values())
 
     def all_efforts(self) -> tuple[Effort, ...]:
-        """Every effort some model takes (with no models, the feature
-        list's), weakest first."""
-        every = {e for m in self.models for e in self.efforts(m.id)} if self.models else set(self.feature_efforts)
-        return tuple(e for e in EFFORTS if e in every)
+        """Every effort an offered model takes, in first-seen order."""
+        return tuple(dict.fromkeys(e for m in self.offered() for e in self.efforts(m.id)))
+
+    def effort_option(self, eid: str) -> EffortOption | None:
+        """The first model's option with the id ``eid`` (its label and description)."""
+        return next((o for m in self.models for o in m.effort_options if o.id == eid), None)
 
     def problem(self, model: str | None, effort: str | None) -> str | None:
         """``unsupported_model`` or ``unsupported_effort`` when the catalog
         lacks the pair (the effort checked with the model), else None."""
+        model, effort = self.resolve(model, effort)
         if model is not None and self.model(model) is None:
             return "unsupported_model"
         if effort is not None and effort not in self.efforts(model):
@@ -56,14 +84,14 @@ class Catalog:
         return None
 
     def running(self, model: str | None, effort: str | None) -> tuple[str | None, str | None, bool]:
-        """A checked pair as the CLI runs it: ``(model, effort,
-        takes_effort)``. The catalog's default model is no model override
-        (None: the CLI's own), and a model that takes no effort runs with
-        none. A model the catalog doesn't hold is passed through."""
+        """A checked pair as the CLI runs it: ``(model, effort, takes_effort)``. A picked model is kept as
+        picked; the CLI's own-choice row and None are no model (the CLI's own), and a model that takes no
+        effort runs with none. A model the catalog doesn't hold is passed through."""
+        model, effort = self.resolve(model, effort)
         found = self.model(model)
         if found is None:
             return model, effort, True
-        return (None if found.is_default else model), (effort if found.takes_effort else None), found.takes_effort
+        return (None if found.cli_choice else model), (effort if found.takes_effort else None), found.takes_effort
 
     def describe(self) -> str:
         """The catalog in one clause: its models by id (and name), and their
@@ -71,6 +99,6 @@ class Catalog:
         models = ", ".join(m.id if not m.name or m.name == m.id else f"{m.id} ({m.name})" for m in self.models)
         every = self.all_efforts()
         fewer = [f"{m.id} takes no effort" if not self.efforts(m.id) else f"{m.id} only {', '.join(self.efforts(m.id))}"
-                 for m in self.models if self.efforts(m.id) != every]
+                 for m in self.models if set(self.efforts(m.id)) != set(every)]
         return (f"the models {models or 'none'}, at effort {', '.join(every) or 'none'}"
                 + (f" ({'; '.join(fewer)})" if fewer else ""))

@@ -43,7 +43,11 @@ from typing import Any, AsyncIterator, ClassVar, Literal, Mapping, Protocol, Seq
 
 CONTRACT_VERSION = "1.4"
 
-Effort = Literal["low", "medium", "high", "xhigh", "max"]
+#: An effort is the CLI's own id for it (``EffortOption.id``); only the catalog says which a model takes.
+Effort = str
+#: The shape of an effort id where text enters (personas, jobs, the API edge); the catalog checks the id itself.
+EFFORT_ID_PATTERN = r"^[a-z0-9_-]+$"
+EFFORT_ID_MAX = 32
 
 #: A neutral tool name, never a CLI's own: "read" "search" "list" "edit"
 #: "create" "delete" "shell" "shell:<exact command prefix>" "web_fetch"
@@ -285,8 +289,7 @@ class ModelInfo:
     default_effort: Effort | None = None
     context_window: int | None = None
     is_default: bool = False
-    takes_effort: bool = True             # False: the model has no effort setting; True with no ``efforts``
-                                          # listed: the runtime's feature list's efforts apply
+    takes_effort: bool = True             # False: the model has no effort setting; it takes only the efforts it lists
     family: str | None = None             # the family of models the runtime puts this one in (None: none)
     family_default: bool = False          # the model the runtime names for its family: exactly one per family
     description: str | None = None        # what the runtime says the model is for, in a sentence

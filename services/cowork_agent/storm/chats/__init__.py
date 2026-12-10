@@ -142,15 +142,16 @@ async def read_catalog(runtime: c.Runtime) -> Catalog:
     except c.RuntimeFailure as exc:
         raise ChatRefused("runtime_unavailable", f"{runtime.name}'s models can't be read now ({exc.message})",
                           status=503) from exc
-    return Catalog.of(runtime.name, models, runtime.features())
+    return Catalog.of(runtime.name, models)
 
 
 async def check_pin(runtime: c.Runtime, pin: Mapping[str, Any], wanted: Mapping[str, Any]) -> dict[str, Any]:
     """The person's chat pin after ``wanted`` (ch 10 §3.3), checked and as
     stored: a pinned model must be one of the runtime's, and an effort one it
-    offers for that model. The catalog's default model is stored as no
-    model (no override), and a model that takes no effort drops the effort
-    an earlier pin left (one sent with it is refused)."""
+    offers for that model. A picked model is stored as picked (an alias as
+    its model, at the effort it implies), the CLI's own-choice row and None as
+    no model, and a model that takes no effort drops the effort an earlier
+    pin left (one sent with it is refused)."""
     model, effort = wanted.get("model", pin.get("model")), wanted.get("effort", pin.get("effort"))
     if model is None and effort is None:
         return dict(wanted)
@@ -173,6 +174,8 @@ async def check_pin(runtime: c.Runtime, pin: Mapping[str, Any], wanted: Mapping[
         stored["model"], run_effort, _takes = catalog.running(model, effort)
         if run_effort is None and effort is None and pin.get("effort") is not None:
             stored["effort"] = None
+        elif run_effort is not None and run_effort != effort:     # an alias's implied effort
+            stored["effort"] = run_effort
     return stored
 
 
@@ -194,9 +197,9 @@ async def routed_intelligence(runtime: c.Runtime, chosen: Intelligence, *, must_
     with the catalog unreadable nothing could be chosen, so the thread runs
     on the default. ``unchosen`` is why a caller that may leave the choice
     out (an unsure decision model) did. A catalog that lists no models is
-    one nothing can be chosen from. The catalog's default model means no
-    model override (the CLI's own); a model that takes no effort runs with
-    none."""
+    one nothing can be chosen from. A picked model is kept; the CLI's
+    own-choice row means no model override (the CLI's own); a model that
+    takes no effort runs with none."""
     nothing = chosen.model is None and chosen.effort is None
     if nothing and not must_choose:
         return chosen, f"{unchosen}, {ON_DEFAULT}." if unchosen else None
@@ -457,8 +460,8 @@ class Chats:
 
     async def _pinned(self, agent: str, pin: Mapping[str, Any]) -> Intelligence | None:
         """The chat's pin as its coordinator runs it, by the catalog's answer
-        for the pinned model (read bounded, ``catalog``): its default model
-        is no override, and one that takes no effort runs with none. None
+        for the pinned model (read bounded, ``catalog``): the CLI's own-choice
+        row is no override, and one that takes no effort runs with none. None
         when that answer is needed but can't be read now."""
         if not pin.get("model"):
             return Intelligence(None, pin.get("effort"))

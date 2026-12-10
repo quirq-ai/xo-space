@@ -1,0 +1,80 @@
+"""The catalog's one per-model rule: a model takes the efforts it lists, a
+picked model is kept, the CLI's own-choice row and None run no model, and an
+alias resolves to its model everywhere."""
+
+from __future__ import annotations
+
+from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, EFFORT_ID_PATTERN, EffortOption, ModelInfo
+from services.cowork_agent.storm.engine.catalog import Catalog
+
+
+def M(mid: str, *, effs: tuple[str, ...] = (), **kw) -> ModelInfo:
+    return ModelInfo(id=mid, effort_options=EffortOption.plain(*effs), **kw)
+
+
+def test_running_keeps_a_picked_default():
+    cat = Catalog.of("rt", [M("a", is_default=True, effs=("low",)), M("b")])
+    assert cat.running("a", "low") == ("a", "low", True)
+    assert cat.running(None, None) == (None, None, True)
+
+
+def test_cli_choice_row_runs_none_and_is_not_offered():
+    cat = Catalog.of("rt", [M("default", cli_choice=True, is_default=True), M("opus", effs=("low",))])
+    assert cat.running("default", None)[0] is None and [m.id for m in cat.offered()] == ["opus"]
+
+
+def test_is_default_real_model_is_offered():
+    assert [m.id for m in Catalog.of("rt", [M("g", is_default=True)]).offered()] == ["g"]
+
+
+def test_effort_checked_against_the_model_only():
+    cat = Catalog.of("rt", [M("g45", effs=("low", "high")), M("g47", effs=("low", "high", "xhigh"))])
+    assert cat.problem("g45", "xhigh") == "unsupported_effort"
+    assert cat.problem("g47", "xhigh") is None
+    assert cat.efforts("g45") == ("low", "high")
+
+
+def test_effort_on_model_without_effort_is_refused():
+    cat = Catalog.of("rt", [M("mimo", takes_effort=False), M("big", effs=("low",))])
+    assert cat.problem("mimo", "low") == "unsupported_effort"
+    assert cat.problem("mimo", None) is None and cat.efforts("mimo") == ()
+    assert cat.running("mimo", None) == ("mimo", None, False)
+
+
+def test_a_model_listing_no_efforts_takes_none_listed():
+    cat = Catalog.of("rt", [M("plain")])
+    assert cat.efforts("plain") == () and cat.problem("plain", "low") == "unsupported_effort"
+
+
+def test_alias_resolves_everywhere():
+    cat = Catalog.of("rt", [M("g", effs=("low", "high"), aliases={"g-low": "low"})])
+    assert cat.model("g-low").id == "g" and cat.efforts("g-low") == ("low", "high")
+    assert cat.running("g-low", None) == ("g", "low", True) and [m.id for m in cat.offered()] == ["g"]
+    assert cat.resolve("g-low", "high") == ("g", "high") and cat.resolve("nope", None) == ("nope", None)
+    assert cat.problem("g-low", "high") is None and cat.problem("g-low", "max") == "unsupported_effort"
+
+
+def test_no_model_takes_the_default_models_efforts_else_the_union():
+    named = Catalog.of("rt", [M("a", effs=("low", "high")), M("d", is_default=True, effs=("medium",))])
+    assert named.efforts(None) == ("medium",)
+    none = Catalog.of("rt", [M("default", cli_choice=True), M("a", effs=("low", "high")), M("b", effs=("max", "low"))])
+    assert none.efforts(None) == ("low", "high", "max")
+
+
+def test_all_efforts_in_first_seen_order_over_offered_models():
+    cat = Catalog.of("rt", [M("default", cli_choice=True, effs=("zzz",)), M("a", effs=("low", "ultra")),
+                            M("b", effs=("medium", "low"))])
+    assert cat.all_efforts() == ("low", "ultra", "medium")
+
+
+def test_options_and_effort_option_carry_the_clis_words():
+    ultra = EffortOption(id="ultra", label="Ultra", description="Deepest")
+    cat = Catalog.of("rt", [ModelInfo(id="a", effort_options=(EffortOption(id="low", label="Low"), ultra))])
+    assert cat.options("a") == (EffortOption(id="low", label="Low"), ultra)
+    assert cat.effort_option("ultra") == ultra and cat.effort_option("nope") is None
+
+
+def test_effort_id_shape():
+    import re
+    assert re.fullmatch(EFFORT_ID_PATTERN, "x-high_2") and not re.fullmatch(EFFORT_ID_PATTERN, "High")
+    assert EFFORT_ID_MAX == 32

@@ -477,7 +477,8 @@ async def _intelligence(runtime: c.Runtime, model: str | None, effort: str | Non
     anything else (a profile id such as ``<agent>/main``) is ignored. Then
     the catalog's rules, as for a continue (``Engine.update``): an effort
     must be one the catalog offers for that model (none for a model that
-    takes no effort), and its default model is no model override."""
+    takes no effort), a picked model is kept, and the CLI's own-choice row is
+    no model override."""
     if model is None and effort is None:
         return Intelligence()
     catalog = await _catalog(runtime)
@@ -490,7 +491,7 @@ async def _intelligence(runtime: c.Runtime, model: str | None, effort: str | Non
 
 async def _catalog(runtime: c.Runtime) -> Catalog:
     try:
-        return Catalog.of(runtime.name, await runtime.models(), runtime.features())
+        return Catalog.of(runtime.name, await runtime.models())
     except c.RuntimeFailure as exc:
         raise PlainRefused("runtime_unavailable", f"{runtime.name}'s models can't be read now ({exc.message}); try "
                                                   "again shortly.", status=503) from exc

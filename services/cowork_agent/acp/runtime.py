@@ -176,8 +176,6 @@ class AcpRuntime:
             report("tools.deny", False, "Custom tool policy unavailable")
         if spec.permissions.sandbox or spec.permissions.writable_roots or spec.permissions.network is not None:
             report("permissions.sandbox", False, "Explicit sandbox constraints unavailable")
-        if spec.effort and spec.effort not in self.efforts:
-            report("effort", False, "Unsupported effort")
         if spec.system_prompt:
             items.append(c.SupportItem(feature="system_prompt", support="emulated", enforced_by="prompt",
                                        mechanism="ACP text context"))

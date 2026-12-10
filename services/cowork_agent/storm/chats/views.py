@@ -322,12 +322,12 @@ async def update_thread(chats: Chats, chat_id: str, ts: str, *, resolved: bool |
                       (thread_scope(chat_id, ts),))
     if pin:
         # Checked against the catalog; from the next turn. The pin records what the session runs: no model
-        # for the catalog's default, no effort for a model that takes none.
+        # for the CLI's own-choice row, no effort for a model that takes none, a reset effort as reset.
         running = await engine.update(session_id, **pin)
         if "model" in pin:
             pin["model"] = running["model"]
-            if running["effort"] is None:
-                pin["effort"] = None
+            if running["effort"] is None or running.get("effort_reset"):
+                pin["effort"] = running["effort"]
     async with (chats.permissions_lock(chat_id) if permission_mode is not UNSET else contextlib.nullcontext()):
         was = await engine.store.read(lambda conn: _setting(conn, chat_id, ts)) \
             if permission_mode is not UNSET else None

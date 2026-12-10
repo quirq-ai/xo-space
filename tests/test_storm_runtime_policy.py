@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import unittest
 
-from services.cowork_agent.adapters.contract import EffortOption, FeatureList, ModelInfo
+from services.cowork_agent.adapters.contract import EffortOption, ModelInfo
 from services.cowork_agent.storm import runtime_policy as rp
 from services.cowork_agent.storm.comms import tools
 from services.cowork_agent.storm.engine.catalog import Catalog
@@ -101,8 +101,7 @@ class PolicyTests(unittest.TestCase):
 
 
 def catalog(agent: str, *models: str) -> Catalog:
-    return Catalog.of(agent, [ModelInfo(id=m, effort_options=EffortOption.plain("low", "high")) for m in models],
-                      FeatureList(agent=agent, cli_version="1", contract_version="1", features={}))
+    return Catalog.of(agent, [ModelInfo(id=m, effort_options=EffortOption.plain("low", "high")) for m in models])
 
 
 class ListingTests(unittest.TestCase):

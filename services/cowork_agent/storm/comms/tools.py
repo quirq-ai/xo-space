@@ -34,9 +34,9 @@ from __future__ import annotations
 import os
 from typing import Any, Mapping
 
-from services.cowork_agent.adapters.contract import McpServer
+from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, EFFORT_ID_PATTERN, McpServer
 from services.cowork_agent.storm.engine.model import SESSION_TOKEN_ENV
-from services.cowork_agent.storm.engine.catalog import EFFORTS, Catalog
+from services.cowork_agent.storm.engine.catalog import Catalog
 from services.cowork_agent.storm.records.timers import EVENTS
 from utils.commands import scheduler
 
@@ -322,7 +322,8 @@ TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
                                       "properties": {"seconds": {"type": "integer",
                                                                  "minimum": scheduler.min_every_seconds()}}},
                             "first_run_at": _t(TIME_MAX), "schedule": _SCHEDULE, "project": _t(ID_MAX),
-                            "agent": _t(WORD_MAX), "model": _t(WORD_MAX), "effort": {"enum": list(EFFORTS)}},
+                            "agent": _t(WORD_MAX), "model": _t(WORD_MAX),
+                            "effort": {**_t(EFFORT_ID_MAX), "pattern": EFFORT_ID_PATTERN}},
                            ("title", "prompt"))),
     "create_persona": ("act", "Ask the owner to add or change an agent: a Markdown file with YAML "
                        "front matter (name, description, tools, disallowedTools, model, effort, mcpServers, runtime) "
@@ -454,7 +455,7 @@ def _listed_runtimes(name: str, runtimes: list[tuple[str, Catalog | None]], pref
     required = list(schema["required"])
     if readable:
         props["model"] = {**props["model"], "enum": list(dict.fromkeys(m.id for c in readable for m in c.models))}
-        efforts = [e for e in EFFORTS if any(e in c.all_efforts() for c in readable)]
+        efforts = list(dict.fromkeys(e for c in readable for e in c.all_efforts()))
         if efforts:
             props["effort"] = {**props["effort"], "enum": efforts}
         if len(readable) == len(listed):

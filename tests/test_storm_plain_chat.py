@@ -508,7 +508,8 @@ class SettingsTests(PlainChatCase):
         # took an effort for a model that has none.
         kit = self.kit
         kit.scenario(self.started(*claude.text_turn(SID, "hi"), claude.idle(SID)))
-        models = [c.ModelInfo(id="default", name="Default", effort_options=c.EffortOption.plain("low", "high"), is_default=True),
+        models = [c.ModelInfo(id="default", name="Default", effort_options=c.EffortOption.plain("low", "high"), is_default=True,
+                              cli_choice=True),
                   c.ModelInfo(id="quick", name="Quick", takes_effort=False)]
         engine = await kit.boot()
         with mock.patch.object(ClaudeRuntime, "models", mock.AsyncMock(return_value=models)):

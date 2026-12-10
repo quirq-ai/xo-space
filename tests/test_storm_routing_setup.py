@@ -14,6 +14,7 @@ the fake claude, from the spawned thread's argv.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import unittest
 from unittest import mock
@@ -23,7 +24,7 @@ from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.storm import chats as storm_chats
 from services.cowork_agent.storm.chats import ON_DEFAULT, router
 from services.cowork_agent.storm.comms import tools
-from services.cowork_agent.storm.engine.catalog import EFFORTS, Catalog
+from services.cowork_agent.storm.engine.catalog import Catalog
 from services.cowork_agent.storm.presets import Intelligence
 from services.cowork_agent.storm.presets.common import intended_effort
 from tests.fakes import claude
@@ -436,7 +437,7 @@ class DecisionModelChoosesTests(SetupTestCase):
             router.EFFORT_ID: _choice(router.EFFORT_ID, "low", 0.9)},
             models=claude.LIVE_MODELS, chat_pin={"model": "haiku", "effort": "max"})
         self.assertEqual(self.runs_on(session), (None, "low"))                 # the CLI's own model, at low
-        self.assertEqual(action, {"kind": "start_thread", "setup": {"model": "default", "effort": "low"}})
+        self.assertEqual(action, {"kind": "start_thread", "setup": {"effort": "low"}})          # no model pinned
         self.assertEqual(self.pin(self.ids["demo"], ts), [(None, "low", "router")])
         self.assertEqual(self.notes(self.ids["demo"], ts), [])
 
@@ -469,9 +470,10 @@ class DecisionModelChoosesTests(SetupTestCase):
         self.assertEqual(action, {"kind": "start_thread", "note": note})
 
 
-def _catalog(*models: c.ModelInfo, feature_efforts: tuple[str, ...] = ("low", "medium")) -> Catalog:
-    return Catalog.of(AGENT, list(models), c.FeatureList(agent=AGENT, cli_version="1", contract_version="1",
-                                                         features={"effort": c.FeatureSupport(values=feature_efforts)}))
+def _catalog(*models: c.ModelInfo, efforts: tuple[str, ...] = ("low", "medium")) -> Catalog:
+    """A catalog whose models that take effort and list none take ``efforts`` (each model lists its own)."""
+    return Catalog.of(AGENT, [dataclasses.replace(m, effort_options=c.EffortOption.plain(*efforts))
+                              if m.takes_effort and not m.effort_options else m for m in models])
 
 
 class SlowCatalogRoutingTests(SetupTestCase):
@@ -491,12 +493,12 @@ class SetupDecisionTests(unittest.TestCase):
     def test_the_catalog_checks_an_effort_with_its_model(self) -> None:
         catalog = self.CATALOG
         self.assertEqual([catalog.efforts(m) for m in ("big", "plain", "quick", None)],
-                         [("low", "high"), ("low", "medium"), (), ("low", "medium")])
-        self.assertEqual(catalog.all_efforts(), ("low", "medium", "high"))
+                         [("low", "high"), ("low", "medium"), (), ("low", "high", "medium")])
+        self.assertEqual(catalog.all_efforts(), ("low", "high", "medium"))          # first seen, the CLIs' order
         self.assertEqual([catalog.problem(m, e) for m, e in (("big", "high"), ("plain", "high"), ("nope", None),
                                                              (None, "medium"), ("quick", "low"), ("quick", None))],
                          [None, "unsupported_effort", "unsupported_model", None, "unsupported_effort", None])
-        self.assertEqual(catalog.describe(), "the models big (Big), plain, quick, at effort low, medium, high "
+        self.assertEqual(catalog.describe(), "the models big (Big), plain, quick, at effort low, high, medium "
                                              "(big only low, high; plain only low, medium; quick takes no effort)")
 
     def test_a_model_that_takes_no_effort_is_built_with_none(self) -> None:
@@ -515,10 +517,12 @@ class SetupDecisionTests(unittest.TestCase):
         self.assertEqual(route(**sure), {"kind": "start_thread", "setup": {"model": "big", "effort": "high"}})
         unsure = {"kind": "start_thread", "unchosen": router.UNSURE}
         for doubt in ({router.EFFORT_ID: _choice(router.EFFORT_ID, "high", 0.5)},
-                      {router.MODEL_ID: dm.Answer(router.MODEL_ID, "choice", error="timeout")},
                       {router.EFFORT_ID: dm.Answer(router.EFFORT_ID, "choice")}):             # no pick
             with self.subTest(doubt=list(doubt)):
                 self.assertEqual(route(**{**sure, **doubt}), unsure)
+        # Unsure of the model, sure of an effort some model lists (no default model): the CLI's own runs at it.
+        self.assertEqual(route(**{**sure, router.MODEL_ID: dm.Answer(router.MODEL_ID, "choice", error="timeout")}),
+                         {"kind": "start_thread", "setup": {"effort": "high"}})
         self.assertEqual(route(), unsure)                                                     # asked, no answer
         self.assertEqual(route(None), {"kind": "start_thread", "unchosen": router.NOT_ASKED})   # not asked
         # A model that takes no effort needs none; its effort answer isn't used.
@@ -526,13 +530,13 @@ class SetupDecisionTests(unittest.TestCase):
                          {"kind": "start_thread", "setup": {"model": "quick"}})
 
     def test_the_model_question_is_over_the_catalogs_distinct_models(self) -> None:
-        catalog = _catalog(c.ModelInfo(id="default", name="Default (recommended)", is_default=True),
+        catalog = _catalog(c.ModelInfo(id="default", name="Default (recommended)", is_default=True, cli_choice=True),
                            c.ModelInfo(id="big", name="Big 2"), c.ModelInfo(id="big-2-20260101", name="Big 2"),
                            c.ModelInfo(id="small", name="Small 1"), c.ModelInfo(id="plain"))
         [model] = [q for q in router.setup_questions(catalog) if q.id == router.MODEL_ID]
         self.assertEqual(model.options, {"big": "Big 2", "small": "Small 1", "plain": "plain"})
         # A catalog of its default and one model asks nothing of the model: the one model is the answer.
-        pair = _catalog(c.ModelInfo(id="default", is_default=True), c.ModelInfo(id="big"))
+        pair = _catalog(c.ModelInfo(id="default", is_default=True, cli_choice=True), c.ModelInfo(id="big"))
         self.assertEqual([q.id for q in router.setup_questions(pair)], [router.EFFORT_ID])
         result = dm.Result("jev", {router.INTENT_ID: _choice(router.INTENT_ID, "new_task", 0.9),
                                    router.EFFORT_ID: _choice(router.EFFORT_ID, "low", 0.9)})
@@ -540,7 +544,7 @@ class SetupDecisionTests(unittest.TestCase):
                          {"kind": "start_thread", "setup": {"model": "big", "effort": "low"}})
 
     def test_the_model_question_offers_one_option_per_family(self) -> None:
-        catalog = _catalog(c.ModelInfo(id="default", name="Default", is_default=True),
+        catalog = _catalog(c.ModelInfo(id="default", name="Default", is_default=True, cli_choice=True),
                            c.ModelInfo(id="big-1", name="Big 1", family="big"),
                            c.ModelInfo(id="big", name="Big 2", family="big", family_default=True),
                            c.ModelInfo(id="small", name="Small 3", family="small", family_default=True),
@@ -558,9 +562,9 @@ class SetupDecisionTests(unittest.TestCase):
                                        router.EFFORT_ID: _choice(router.EFFORT_ID, "low", 0.9)})
             return router.decide("project", result, 0.6, catalog=catalog)["actions"][0]
         self.assertEqual(route("big", 0.9), {"kind": "start_thread", "setup": {"model": "big", "effort": "low"}})
-        self.assertEqual(route("big", 0.4), {"kind": "start_thread", "setup": {"model": "default", "effort": "low"}})
+        self.assertEqual(route("big", 0.4), {"kind": "start_thread", "setup": {"effort": "low"}})   # no model pinned
         # One family (and the default) asks nothing of the model: the family's model is the answer.
-        one = _catalog(c.ModelInfo(id="default", is_default=True), c.ModelInfo(id="big-1", family="big"),
+        one = _catalog(c.ModelInfo(id="default", is_default=True, cli_choice=True), c.ModelInfo(id="big-1", family="big"),
                        c.ModelInfo(id="big", family="big", family_default=True))
         self.assertEqual([q.id for q in router.setup_questions(one)], [router.EFFORT_ID])
         result = dm.Result("jev", {router.INTENT_ID: _choice(router.INTENT_ID, "new_task", 0.9),
@@ -590,17 +594,20 @@ class SetupDecisionTests(unittest.TestCase):
             return router.decide("project", result, 0.6, catalog=catalog)["actions"][0]
         named = _catalog(c.ModelInfo(id="auto", is_default=True, effort_options=c.EffortOption.plain("low", "high")),
                          c.ModelInfo(id="big", effort_options=c.EffortOption.plain("low", "high")), c.ModelInfo(id="small"))
-        self.assertEqual(route(named, "high"), {"kind": "start_thread", "setup": {"model": "auto", "effort": "high"}})
-        # No default entry: no model named (the CLI's own), at an effort the feature list offers.
+        # No model is pinned, not even the default's id: the CLI's own runs at the effort.
+        self.assertEqual(route(named, "high"), {"kind": "start_thread", "setup": {"effort": "high"}})
+        # No default entry: no model named (the CLI's own), at an effort some model lists.
         self.assertEqual(route(self.CATALOG, "medium"), {"kind": "start_thread", "setup": {"effort": "medium"}})
         unsure = {"kind": "start_thread", "unchosen": router.UNSURE}
-        self.assertEqual(route(self.CATALOG, "high"), unsure)       # one the default model doesn't take
+        fewer = _catalog(c.ModelInfo(id="auto", is_default=True, effort_options=c.EffortOption.plain("low")),
+                         c.ModelInfo(id="big", effort_options=c.EffortOption.plain("low", "high")), c.ModelInfo(id="small"))
+        self.assertEqual(route(fewer, "high"), unsure)              # one the default model doesn't take
         quiet = _catalog(c.ModelInfo(id="auto", is_default=True, takes_effort=False), c.ModelInfo(id="big"),
                          c.ModelInfo(id="small"))
         self.assertEqual(route(quiet, "low"), unsure)                # the default model takes no effort
         # With one effort the question isn't asked, so being unsure of the model is being unsure (review 23).
         one_effort = _catalog(c.ModelInfo(id="auto", is_default=True), c.ModelInfo(id="big"), c.ModelInfo(id="small"),
-                              feature_efforts=("high",))
+                              efforts=("high",))
         self.assertEqual([q.id for q in router.setup_questions(one_effort)], [router.MODEL_ID])
         self.assertEqual(route(one_effort, "high"), unsure)
 
@@ -614,8 +621,24 @@ class SetupDecisionTests(unittest.TestCase):
                          {"kind": "start_thread", "setup": {"model": "only", "effort": "high"}})
 
     def test_every_effort_has_a_fit_and_the_questions_are_over_the_catalog(self) -> None:
-        self.assertEqual(set(router.EFFORT_FITS), set(EFFORTS))
+        self.assertEqual(set(router.EFFORT_FITS), {"low", "medium", "high", "xhigh", "max"})
         questions = {q.id: q.options for q in router.project_questions([], self.CATALOG)}
         self.assertEqual(questions[router.MODEL_ID], {"big": "Big", "plain": "plain", "quick": "quick"})
-        self.assertEqual(list(questions[router.EFFORT_ID]), ["low", "medium", "high"])
+        self.assertEqual(list(questions[router.EFFORT_ID]), ["low", "high", "medium"])     # first seen
+
+    def test_effort_question_handles_ultra(self) -> None:
+        ultra = c.EffortOption(id="ultra", label="Ultra", description="Deepest reasoning")
+        catalog = _catalog(c.ModelInfo(id="sol", effort_options=(*c.EffortOption.plain("low"), ultra)),
+                           c.ModelInfo(id="odd", effort_options=(c.EffortOption(id="turbo", label="Turbo"),)))
+        [effort] = [q for q in router.setup_questions(catalog) if q.id == router.EFFORT_ID]
+        self.assertEqual(effort.options, {"low": router.EFFORT_FITS["low"], "ultra": "Ultra: Deepest reasoning",
+                                          "turbo": "Turbo"})
+
+    def test_router_effort_only_pins_no_model(self) -> None:
+        catalog = _catalog(c.ModelInfo(id="g", is_default=True), c.ModelInfo(id="h"))
+        result = dm.Result("jev", {router.INTENT_ID: _choice(router.INTENT_ID, "new_task", 0.9),
+                                   router.MODEL_ID: _choice(router.MODEL_ID, "h", 0.2),
+                                   router.EFFORT_ID: _choice(router.EFFORT_ID, "medium", 0.9)})
+        self.assertEqual(router.decide("project", result, 0.6, catalog=catalog)["actions"][0],
+                         {"kind": "start_thread", "setup": {"effort": "medium"}})
         self.assertEqual([q.id for q in router.project_questions([], None)], [router.INTENT_ID])

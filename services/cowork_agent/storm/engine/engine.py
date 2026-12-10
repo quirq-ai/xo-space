@@ -770,11 +770,15 @@ class Engine:
         one does (the runtime's ``check()`` and the preset's ``requires``,
         ch 01 §6), live or cold, or nothing changes (``spec_refused``). What
         the runtime refused is reported (``update_refused``); what it took is
-        kept. The catalog's default model means no model override, and a
-        model that takes no effort drops the session's effort; a live
-        process can't clear an override, so it is released between turns
-        and the next turn starts (resumed) without it. A change of permission
-        mode also releases the process between turns."""
+        kept. A picked model is kept as picked (an alias as its model); the
+        CLI's own-choice row means no model override, and a model that takes
+        no effort drops the session's effort. A new model that doesn't list
+        the session's kept effort runs at its ``default_effort`` (else none),
+        and the result's ``effort_reset`` and a notice on the thread say so;
+        an effort sent with it must be one it lists. A live process can't
+        clear an override, so it is released between turns and the next turn
+        starts (resumed) without it. A change of permission mode also
+        releases the process between turns."""
         meta = await self.meta(session_id)
         runtime = self._runtime_or_refuse(meta.agent)
         features = runtime.features().features
@@ -788,11 +792,23 @@ class Engine:
         catalog = await self._validate(runtime, features, spec, model, effort, permission_mode)
         changes = {k: v for k, v in (("model", model), ("effort", effort), ("permission_mode", permission_mode))
                    if v is not None}
+        reset: dict[str, Any] | None = None
         if catalog is not None and model is not None:
-            # The catalog's default model clears the model override; a model that takes no effort clears the effort.
-            changes["model"], kept, _takes = catalog.running(model, effort or spec.effort)
-            if kept is None and (effort or spec.effort) is not None:
-                changes["effort"] = None
+            _owner, effort = catalog.resolve(model, effort)         # an alias sends the effort it implies
+            carried = effort or spec.effort
+            found = catalog.model(model)
+            if effort is None and carried is not None and found is not None and found.takes_effort \
+                    and carried not in catalog.efforts(model):
+                # The kept effort isn't one the new model lists: its default instead, said so.
+                to = found.default_effort if found.default_effort in catalog.efforts(model) else None
+                reset = {"from": carried, "to": to,
+                         "why": f"{found.id} doesn't take effort {carried}, so it runs at "
+                                f"{f'effort {to}, its default' if to else 'its own default effort'}."}
+                carried = to
+            # The CLI's own-choice row clears the model override; a model that takes no effort clears the effort.
+            changes["model"], kept, _takes = catalog.running(model, carried)
+            if kept != spec.effort:
+                changes["effort"] = kept
         if not changes:
             return await self.get_session(session_id)
         try:
@@ -837,12 +853,16 @@ class Engine:
                               (spec_to_json(new), w.now, session_id))
                     w.append("session", {"status": status, "reason": "updated", **applied},
                              **meta.ids.columns(epoch=epoch))
+                    if reset is not None and "effort" in applied:
+                        w.append("step.notice", {"code": "effort_reset", "message": reset["why"]},
+                                 **meta.ids.columns(epoch=epoch))
                 await self.write(save)
         if live is not None and live.respawn:
             self.became_idle(live)                  # idle now: released at once; else at the turn's end
         if refused:
             raise SessionRefused("update_refused", "; ".join(f"{i.feature}: {i.note}" for i in refused))
-        return await self.get_session(session_id)
+        view = await self.get_session(session_id)
+        return {**view, "effort_reset": reset} if reset is not None else view
 
     async def deliver_decision(self, item_id: str, decision: Decision, call: CallRef,
                                record: Callable[[Writes, Delivery], int]) -> Delivery:
@@ -2185,8 +2205,7 @@ class Engine:
         catalog = None
         if model is not None or effort is not None:
             try:
-                catalog = Catalog(runtime.name, tuple(await runtime.models()),
-                                  features.get("effort", c.FeatureSupport()).values)
+                catalog = Catalog.of(runtime.name, await runtime.models())
             except c.RuntimeFailure as exc:
                 raise SessionRefused("runtime_unavailable", exc.message, status=503) from exc
             if model is not None and catalog.model(model) is None:

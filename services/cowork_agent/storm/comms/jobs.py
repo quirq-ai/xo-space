@@ -23,11 +23,12 @@ import asyncio
 import re
 from typing import Any, Mapping
 
+from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, EFFORT_ID_PATTERN
 from services.cowork_agent.storm import chats as chats_pkg
 from services.cowork_agent.storm.chats import check_pin, rows
 from services.cowork_agent.storm.comms import args as a
 from services.cowork_agent.storm.comms.calls import CommsError, ToolCall, current_turn
-from services.cowork_agent.storm.comms.tools import EFFORTS, ID_MAX, NOTE_MAX, TIME_MAX, WORD_MAX
+from services.cowork_agent.storm.comms.tools import ID_MAX, NOTE_MAX, TIME_MAX, WORD_MAX
 from services.cowork_agent.storm.engine import Writes
 from services.cowork_agent.storm.engine.places import project_of
 from services.cowork_agent.storm.jobs import SECRET, created_by, schedule
@@ -117,7 +118,10 @@ async def create_job(t: ToolCall) -> dict[str, Any]:
     named = a.text(t.args, "project", required=False, limit=ID_MAX)
     agent = a.text(t.args, "agent", required=False, limit=WORD_MAX)
     model = a.text(t.args, "model", required=False, limit=WORD_MAX)
-    effort = a.choice(t.args, "effort", EFFORTS)
+    effort = a.text(t.args, "effort", required=False, limit=EFFORT_ID_MAX)
+    if effort is not None and not re.fullmatch(EFFORT_ID_PATTERN, effort):
+        raise CommsError("invalid_argument", "effort is the CLI's effort id: lowercase letters, digits, '_' and "
+                                             "'-'; the runtime's catalog lists them.")
     if not re.fullmatch(scheduler.NAME_PATTERN, title):
         raise CommsError("invalid_argument", "title is 1-64 characters: letters, digits, space, '_', '.', '-', "
                                              "starting with a letter or digit.")
