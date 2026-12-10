@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import errno
 import json
 import os
 import signal
@@ -266,14 +267,14 @@ class RetryTests(Case):
         class LoggedOut(ClaudeRuntime):
             async def open(self, spec, host, *, session_id):
                 opens.append(session_id)
-                raise c.RuntimeFailure("auth_required", "claude is not logged in; connect Claude", retryable=False)
+                raise c.RuntimeFailure("protocol", "claude refused this session's settings", retryable=False)
         kit.scenario([])
         engine = await kit.boot_with(LoggedOut(claude_home=kit.home / ".claude"))
         sid = await kit.session()
         await engine.deliver(sid, message(1))
         failed = await kit.recorder.seen("session", session_id=sid, reason="open_failed")
         self.assertEqual((failed.data["error"], failed.data["retryable"]),
-                         ("claude is not logged in; connect Claude", False))
+                         ("claude refused this session's settings", False))
         for _ in range(60):                                        # an hour, a minute at a time
             kit.clock.advance(60)
             await asyncio.sleep(0.005)
@@ -281,6 +282,82 @@ class RetryTests(Case):
         self.assertEqual(kit.rows("SELECT state FROM wakes"), [("queued",)])
         await engine.deliver(sid, message(2))                      # the person tries again
         await kit.until(lambda: len(opens) == 2)
+
+
+class Unavailable(ClaudeRuntime):
+    """A claude whose CLI is missing (or signed out) until a test says otherwise."""
+
+    def __init__(self, *args, lacks: str = "installed", fail: BaseException | None = None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.lacks, self.fail, self.opens = lacks, fail, []
+
+    async def describe(self):
+        if self.lacks == "installed":
+            raise c.RuntimeFailure("cli_missing", "the claude CLI can't be started (claude: No such file)")
+        info = await super().describe()
+        return dataclasses.replace(info, logged_in=False, account=None) if self.lacks == "signed_in" else info
+
+    async def open(self, spec, host, *, session_id):
+        self.opens.append(session_id)
+        if self.lacks is not None:
+            raise self.fail or (c.RuntimeFailure("cli_missing", "the claude CLI can't be started")
+                                if self.lacks == "installed" else
+                                c.RuntimeFailure("auth_required", "claude is not logged in; connect Claude"))
+        return await super().open(spec, host, session_id=session_id)
+
+
+class RuntimeUnavailableTests(Case):
+    async def wait_then_start(self, runtime: Unavailable) -> None:
+        kit = self.kit
+        kit.scenario(started(*claude.text_turn(SID, "ok"), claude.idle(SID)))
+        engine = await kit.boot_with(runtime)
+        first, second = await kit.session(), await kit.session()
+        await engine.deliver(first, message(1))
+        await kit.until(lambda: getattr(engine._queued.get(first), "kind", None) == "runtime")
+        await engine.deliver(second, message(2))
+        await kit.until(lambda: getattr(engine._queued.get(second), "kind", None) == "runtime")
+        for _ in range(12):                                        # a minute: no retry while it still lacks
+            kit.clock.advance(5)
+            await asyncio.sleep(0.01)
+        self.assertEqual(runtime.opens, [first])                   # the second never tried
+        self.assertNotIn(first, engine._backoff)                   # no hold: nothing waits for the person
+        runtime.lacks = None
+        async with kit.pacing():
+            await kit.recorder.seen("turn.started", session_id=first)
+            await kit.recorder.seen("turn.started", session_id=second)
+
+    async def test_a_missing_cli_pauses_its_agent_and_its_sessions_start_once_it_is_installed(self) -> None:
+        await self.wait_then_start(Unavailable(claude_home=self.kit.home / ".claude"))
+
+    async def test_a_spawn_that_finds_no_binary_is_a_missing_cli(self) -> None:
+        await self.wait_then_start(Unavailable(claude_home=self.kit.home / ".claude",
+                                               fail=OSError(errno.ENOENT, "No such file or directory", "claude")))
+
+    async def test_a_signed_out_runtime_pauses_its_agent_until_it_is_signed_in(self) -> None:
+        await self.wait_then_start(Unavailable(claude_home=self.kit.home / ".claude", lacks="signed_in"))
+
+    async def test_a_missing_cli_the_advisory_finds_installed_is_retried(self) -> None:
+        """A CLI replaced mid-update: gone at the spawn, back by the read."""
+        kit = self.kit
+        kit.scenario(started(*claude.text_turn(SID, "ok"), claude.idle(SID)))
+        runtime = Unavailable(claude_home=kit.home / ".claude", lacks=None)
+        opened = runtime.open
+
+        async def once(spec, host, *, session_id):
+            if not runtime.opens:
+                runtime.opens.append(session_id)
+                raise c.RuntimeFailure("cli_missing", "the claude CLI can't be started")
+            return await opened(spec, host, session_id=session_id)
+        runtime.open = once
+        engine = await kit.boot_with(runtime)
+        sid = await kit.session()
+        await engine.deliver(sid, message(1))
+        failed = await kit.recorder.seen("session", session_id=sid, reason="open_failed")
+        self.assertTrue(failed.data["retryable"])
+        async with kit.pacing():
+            await kit.recorder.seen("turn.started", session_id=sid)
+        self.assertEqual(runtime.opens, [sid, sid])
+        self.assertEqual(engine._unavailable, {})
 
 
 class ReconnectTests(Case):
