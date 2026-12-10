@@ -91,20 +91,30 @@ class ModelsTests(unittest.TestCase):
         listed = {"command": {"data": {"models": [{"id": i, "label": n} for i, n in LIVE_MODELS]}}}
         (found,) = models_from("Fetching available models...\n" + json.dumps(listed))
         self.assertEqual((found.id, found.name, found.is_default), ("gemini-4-hydrogen", "Gemini 4 Hydrogen", True))
-        self.assertEqual(found.efforts, ("low", "medium", "high", "xhigh"))
-        self.assertEqual(found.effort_options[3].label, "Extra")
+        self.assertEqual(found.efforts, ("high", "xhigh", "medium", "low"))      # agy's order and words
+        self.assertEqual([o.label for o in found.effort_options], ["High", "XHigh", "Medium", "Low"])
         self.assertEqual(found.default_effort, "high")
         self.assertEqual(dict(found.aliases), {"gemini-4-hydrogen-high": "high", "gemini-4-hydrogen-xhigh": "xhigh",
                                                "gemini-4-hydrogen-medium": "medium", "gemini-4-hydrogen-low": "low"})
+
+    def test_ids_agy_doesnt_label_as_levels_stay_models(self) -> None:
+        rows = [("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"), ("claude-sonnet-4-6", "Claude Sonnet 4.6"),
+                ("odd-high", "Odd"), ("x-low", "X (Low)"), ("x-max", "X Max")]
+        listed = {"command": {"data": {"models": [{"id": i, "label": n} for i, n in rows]}}}
+        found = models_from(json.dumps(listed))
+        self.assertEqual([(m.id, m.takes_effort, m.efforts) for m in found],
+                         [("gpt-oss-120b-medium", False, ()), ("claude-sonnet-4-6", False, ()), ("odd-high", False, ()),
+                          ("x-low", False, ()), ("x-max", False, ())])
+        self.assertEqual([m.is_default for m in found], [True, False, False, False, False])
 
     def test_agys_json_list(self) -> None:
         from tests.test_agy_wire import MODELS_JSON
         found = models_from("Fetching available models...\n" + json.dumps(MODELS_JSON))
         self.assertEqual([(m.id, m.name) for m in found], [
             ("gemini-3.8-flash", "Gemini 3.8 Flash"), ("claude-sonnet-4-6", "Claude Sonnet 4.6 (Thinking)"),
-            ("claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)"), ("gpt-oss-120b", "GPT-OSS 120B")])
-        self.assertEqual([m.takes_effort for m in found], [True, False, False, True])
-        self.assertEqual(found[0].efforts, ("low", "medium", "high"))
+            ("claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)"), ("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)")])
+        self.assertEqual([m.takes_effort for m in found], [True, False, False, False])
+        self.assertEqual(found[0].efforts, ("high", "medium", "low"))
         self.assertTrue(found[0].is_default and not any(m.is_default for m in found[1:]))
 
     def test_agys_text_list(self) -> None:

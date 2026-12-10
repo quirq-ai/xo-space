@@ -98,38 +98,43 @@ class _Executor:
 MODELS_ARGV = ("--output-format", "json", "models")
 
 
-_LEVEL_ID = re.compile(r"^(.+)-(low|medium|high|xhigh)$")
-_LEVEL_SUFFIX = re.compile(r"\s*\((low|medium|high|xhigh)\)\s*$", re.I)
-LEVELS = ("low", "medium", "high", "xhigh")
-LEVEL_LABELS = {"low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra"}
+_LEVEL_LABEL = re.compile(r"^(.*\S)\s*\(([^()]+)\)\s*$")   # agy's "<Name> (<Level>)"
+
+
+def _level(model_id: str, name: str | None) -> tuple[str, str, str, str] | None:
+    """``(base, level, label, name)`` when agy names the id as one level of a model: the label's
+    ``(<Level>)`` is the id's ``-<level>`` suffix."""
+    found = _LEVEL_LABEL.match(name or "")
+    level = found.group(2).strip().lower().replace(" ", "") if found else ""
+    if not level or not model_id.endswith(f"-{level}") or len(model_id) == len(level) + 1:
+        return None
+    return model_id[:-len(level) - 1], level, found.group(2).strip(), found.group(1)
 
 
 def models_from(text: str) -> list[ModelInfo]:
     """agy's model list: the JSON form's ``{id, label}`` entries, else its text rows (``id TAB name``).
-    The ids ``<base>-<level>`` become one model per base with its thought levels; the first is the default."""
+    Two or more ids agy labels as levels of one model become that model with its levels, in agy's order and words;
+    the first is the default."""
     data = command_data(text)
     if data is not None and isinstance(data.get("models"), list):
         rows = [(m["id"], m.get("label") if isinstance(m.get("label"), str) else None) for m in data["models"]
                 if isinstance(m, dict) and isinstance(m.get("id"), str) and _MODEL_ROW.match(f"{m['id']}\tx")]
     else:
         rows = [(m.group(1), m.group(2)) for line in text.splitlines() if (m := _MODEL_ROW.match(line.strip("\r")))]
-    groups: dict[str, list[tuple[str, str, str | None]]] = {}
+    groups: dict[str, list[tuple[str, tuple[str, str, str, str] | None, str | None]]] = {}
     for model_id, name in rows:
-        found = _LEVEL_ID.match(model_id)
-        groups.setdefault(found.group(1) if found else model_id, []).append(
-            (model_id, found.group(2) if found else "", name))
+        found = _level(model_id, name)
+        groups.setdefault(found[0] if found else model_id, []).append((model_id, found, name))
     out = []
     for n, (base, members) in enumerate(groups.items()):
-        levels = [(i, level, name) for i, level, name in members if level]
-        if not levels:
-            out.append(ModelInfo(id=base, name=members[0][2], is_default=n == 0, takes_effort=False))
+        levels = [(i, found) for i, found, _ in members if found]
+        if len(levels) < 2 or len(members) != len(levels):         # levels of one model: two or more, nothing else
+            out.extend(ModelInfo(id=i, name=name, is_default=n == 0 and k == 0, takes_effort=False)
+                       for k, (i, _f, name) in enumerate(members))
             continue
-        label = next((name for _, _, name in levels if name), None)
-        options = tuple(EffortOption(id=level, label=LEVEL_LABELS[level])
-                        for level in LEVELS if any(lv == level for _, lv, _ in levels))
-        out.append(ModelInfo(id=base, name=_LEVEL_SUFFIX.sub("", label) if label else base, effort_options=options,
-                             default_effort=levels[0][1], is_default=n == 0, takes_effort=True,
-                             aliases={i: level for i, level, _ in levels}))
+        options = tuple(EffortOption(id=f[1], label=f[2]) for _, f in levels)
+        out.append(ModelInfo(id=base, name=levels[0][1][3], effort_options=options, default_effort=levels[0][1][1],
+                             is_default=n == 0, takes_effort=True, aliases={i: f[1] for i, f in levels}))
     return out
 
 

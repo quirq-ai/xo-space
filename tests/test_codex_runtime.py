@@ -1250,16 +1250,18 @@ class ModelsTests(unittest.IsolatedAsyncioTestCase):
                "supportedReasoningEfforts": [{"reasoningEffort": k, "description": v} for k, v in words.items()]}
         [sol] = models_from([row])
         self.assertEqual(sol.efforts, ("low", "medium", "high", "xhigh", "max", "ultra"))
-        self.assertEqual(sol.effort_options[3].label, "Extra high")
+        self.assertEqual(sol.effort_options[3].label, "xhigh")      # codex gives no label: its id
         self.assertEqual(sol.effort_options[5].description, "Maximum reasoning with automatic task delegation")
         self.assertEqual(sol.default_effort, "low")
 
-    def test_ultra_never_default(self) -> None:
+    def test_default_and_words_are_codexs_own(self) -> None:
         row = {"id": "m", "defaultReasoningEffort": "ultra",
                "supportedReasoningEfforts": [{"reasoningEffort": "high"}, {"reasoningEffort": "ultra"}, "turbo"]}
         [m] = models_from([row])
-        self.assertIsNone(m.default_effort)
-        self.assertEqual([(o.id, o.label) for o in m.effort_options], [("high", "High"), ("ultra", "Ultra"), ("turbo", "Turbo")])
+        self.assertEqual(m.default_effort, "ultra")
+        self.assertEqual([(o.id, o.label) for o in m.effort_options], [("high", "high"), ("ultra", "ultra"), ("turbo", "turbo")])
+        [n] = models_from([{**row, "defaultReasoningEffort": "max"}])
+        self.assertIsNone(n.default_effort)                         # one codex doesn't list isn't a default
 
     async def test_the_probe_starts_no_thread_and_reads_the_rate_limits(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
