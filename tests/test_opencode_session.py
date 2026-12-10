@@ -376,6 +376,14 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
         for _ in range(30):
             await asyncio.sleep(0)
 
+    async def after_settle_window(self):
+        await asyncio.sleep(session_module.INJECTED_SETTLE_S * 3)
+
+    def setUp(self):
+        patch = mock.patch.object(session_module, "INJECTED_SETTLE_S", 0.02)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def seen(self, session, *kinds):
         out = []
         while not session._events.empty():
@@ -425,7 +433,7 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertEqual(session.state, "running")
         await session.tool_hook(execution("succeeded"))
-        await self.settle()
+        await self.after_settle_window()
         events = self.seen(session)
         self.assertEqual([type(e).__name__ for e in events], ["TurnStarted", "TextDelta", "TextDone", "TurnFinished", "SessionIdle"])
         self.assertEqual(events[0].origin, "injected")
@@ -439,7 +447,7 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
                 await session.tool_hook(execution("started"))
                 await session.tool_hook(execution("started"))
                 await session.tool_hook(execution(ending, **extra))
-                await self.settle()
+                await self.after_settle_window()
                 finished = self.seen(session, c.TurnFinished)
                 self.assertEqual([e.status for e in finished], [status])
                 self.assertEqual(finished[0].error, "boom" if ending == "failed" else None)
@@ -461,6 +469,41 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply, {"effect": "allow"})
         self.assertEqual([r.run for r in host.permission_requests], ["ses_child"])
         self.assertEqual(session.state, "idle")
+
+    async def test_a_chunk_just_after_the_end_event_is_in_the_turn(self):
+        cli, _host, session = await self.idle_session()
+        await session.tool_hook(execution("started"))
+        await session.tool_hook(execution("succeeded"))
+        cli.update({"sessionUpdate": "agent_message_chunk", "content": {"text": "late"}})
+        await self.after_settle_window()
+        self.assertEqual([e.text for e in self.seen(session, c.TextDone)], ["late"])
+
+    async def test_a_child_review_before_its_first_update_leaves_the_session_idle(self):
+        _cli, host, session = await self.idle_session()
+        reply = await asyncio.wait_for(session.tool_hook({**evaluate("shell", {"command": "ls"}), "session": "ses_early"}), 5)
+        self.assertEqual(reply, {"effect": "allow"})
+        self.assertEqual([r.run for r in host.permission_requests], ["ses_early"])
+        self.assertEqual(session.state, "idle")
+
+    async def test_a_root_review_while_idle_leaves_the_session_idle(self):
+        _cli, host, session = await self.idle_session()
+        await session.tool_hook(evaluate("shell", {"command": "ls"}))
+        self.assertEqual([r.run for r in host.permission_requests], [None])
+        self.assertEqual(session.state, "idle")
+
+    async def test_interrupt_withdraws_a_childs_review(self):
+        async def wait(req):
+            await asyncio.Event().wait()
+        cli, _host, session = await self.make("ask", cli=OpencodeCli(), decide=wait, guard=Guard())
+        cli.finish()
+        await self.child(cli)
+        waiting = asyncio.ensure_future(session.tool_hook({**evaluate("shell", {"command": "ls"}), "session": "ses_child"}))
+        await self.settle()
+        await session.interrupt(1)
+        self.assertEqual(await asyncio.wait_for(waiting, 5), {"effect": "deny", "message": session_module.STOPPED})
+        cli.push(child_update("ses_child", "cancelled"))
+        await self.settle()
+        self.assertEqual([e.status for e in self.seen(session, c.RunFinished)], ["stopped"])
 
     async def test_child_finishing_withdraws_its_review(self):
         async def wait(req):

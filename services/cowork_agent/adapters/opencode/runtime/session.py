@@ -23,6 +23,7 @@ EXIT_GRACE_S = 0.5
 OWN_MODES = ("auto", "bypass")
 EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 DELETE_TIMEOUT_S = 5
+INJECTED_SETTLE_S = 0.2     # the gate and ACP's stdout are not ordered: chunks still in flight land in the turn
 LIVE = ("idle", "running", "waiting_host")
 CHILD_UPDATE = "opencode/session/child_update"
 RUN_ENDS = {"completed": "completed", "failed": "failed", "error": "failed", "cancelled": "stopped", "interrupted": "stopped"}
@@ -58,6 +59,7 @@ class _Wire:
             exited.cancel()
         if not ended.done():
             raise c.RuntimeFailure("protocol", "OpenCode exited during its turn")
+        await asyncio.sleep(INJECTED_SETTLE_S)
         outcome, message = ended.result()
         if outcome == "failed":
             raise c.RuntimeFailure("protocol", message)
@@ -236,11 +238,21 @@ class OpencodeSession(AcpSession):
 
     async def _hold(self, ask):
         run = REVIEWED_RUN.get()
-        if run in self._runs:
+        # with no turn open the base hold would leave the session "running"
+        if run is not None or self._turn is None:
             return await self._hold_run(run, ask)
         return await super()._hold(ask)
 
+    def _withdrawn(self, run):
+        if self.state in ("closing", "closed"):
+            return True
+        live = self._runs.get(run)
+        return (live.stopping if live else run in self._children) if run is not None else False
+
     async def _hold_run(self, run, ask):
+        if self._withdrawn(run):
+            ask.close()
+            return None
         held = asyncio.ensure_future(ask)
         self._run_holds.setdefault(run, set()).add(held)
         try:
@@ -251,23 +263,25 @@ class OpencodeSession(AcpSession):
             return None
         finally:
             self._run_holds.get(run, set()).discard(held)
-        return answer if run in self._runs else None
+        return None if self._withdrawn(run) else answer
 
     async def _interrupt_run(self, run):
         return self._guard is not None and await self._guard.send({"op": "interrupt", "session": run})
 
+    async def _stop(self, run):
+        self._runs[run].stopping = True
+        self._cancel_holds(run)
+        return await self._interrupt_run(run)
+
     async def interrupt(self, grace_s=10):
         for run in list(self._runs):
-            await self._interrupt_run(run)
+            await self._stop(run)
         await super().interrupt(grace_s)
 
     async def stop_run(self, run_id):
-        run = self._runs.get(run_id)
-        if run is None:
+        if run_id not in self._runs:
             raise c.RuntimeFailure("session_not_found", f"no live sub-agent {run_id} in session {self.id}")
-        run.stopping = True
-        self._cancel_holds(run_id)
-        if not await self._interrupt_run(run_id):
+        if not await self._stop(run_id):
             raise c.RuntimeFailure("protocol", "XO's plugin is not connected, so the sub-agent can't be stopped")
 
     def _note_asked(self, msg):
