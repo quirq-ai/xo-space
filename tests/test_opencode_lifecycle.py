@@ -69,6 +69,18 @@ def test_one_state_read_opens_the_database_once(data_home, monkeypatch):
     assert lifecycle.workspace() == "Other" and len(opened) == 2
 
 
+def test_a_failed_login_read_is_tried_again_not_kept(data_home, monkeypatch):
+    make_db(data_home, [("c1", "opencode", "Team", "device", 1)])
+    real = sqlite3.connect
+
+    def busy(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(logins.sqlite3, "connect", busy)
+    assert logins.active_logins() == []
+    monkeypatch.setattr(logins.sqlite3, "connect", real)
+    assert logins.active_logins() == [logins.Login("c1", "opencode", "device", "Team")]
+
+
 def test_missing_db_is_no_login(data_home):
     assert logins.active_logins() == []
     assert not lifecycle.landed()

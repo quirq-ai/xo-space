@@ -13,7 +13,9 @@ from services.cowork_agent.adapters.kept_check import stamp
 
 FLAGS = {"OPENCODE_DISABLE_AUTOUPDATE": "1", "OPENCODE_FLAGS": "-console_watches,-artifacts"}
 OWN_ENV = ("OPENCODE_API_KEY", "OPENCODE_PASSWORD")
+FIXED_ENV = ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", *OWN_ENV)
 _listed: tuple[tuple, frozenset[str] | None] | None = None
+_names: tuple[str, ...] = tuple(sorted(FIXED_ENV))
 
 
 def provider_list() -> Path:
@@ -33,14 +35,24 @@ def _env_names(path: Path) -> frozenset[str] | None:
 
 
 def provider_env() -> tuple[str, ...]:
-    # the variables OpenCode's provider list takes keys from, else the secrets store's; read again when it moves
-    global _listed
+    # file IO, so off the event loop: the variables OpenCode's provider list takes keys from, else the secrets store's
+    global _listed, _names
     path = provider_list()
     key = stamp([path])
     listed = _listed
     if listed is None or listed[0] != key:
         listed = _listed = key, _env_names(path)
-    return tuple(sorted({*OWN_ENV, *(stored_env() if listed[1] is None else listed[1])}))
+    try:
+        found = stored_env() if listed[1] is None else listed[1]
+    except Exception:
+        found = ()          # an unreadable store leaves the fixed names
+    _names = tuple(sorted({*FIXED_ENV, *found}))
+    return _names
+
+
+def known_env() -> tuple[str, ...]:
+    # what provider_env last worked out, with no IO
+    return _names
 
 
 def server_token(name: str) -> str:

@@ -385,7 +385,19 @@ def test_models_are_listed_again_for_any_listed_providers_key_and_the_global_con
 def test_with_no_provider_list_the_secrets_stores_names_are_read(monkeypatch, home):
     (home / "home" / ".cache" / "opencode" / "models.json").unlink()
     monkeypatch.setattr(env_module, "stored_env", lambda: {"MY_PROVIDER_KEY": "k"})
-    assert set(OpencodeRuntime().auth_env) == {"MY_PROVIDER_KEY", *env_module.OWN_ENV}
+    env_module.provider_env()
+    assert set(OpencodeRuntime().auth_env) == {"MY_PROVIDER_KEY", *env_module.FIXED_ENV}
+
+
+def test_auth_env_reads_nothing_and_a_store_error_leaves_the_fixed_names(monkeypatch, home):
+    (home / "home" / ".cache" / "opencode" / "models.json").unlink()
+
+    def broken():
+        raise ValueError("store unreadable")
+    monkeypatch.setattr(env_module, "stored_env", broken)
+    assert set(env_module.provider_env()) == set(env_module.FIXED_ENV)
+    monkeypatch.setattr(env_module, "stamp", lambda paths: pytest.fail("auth_env read a file"))
+    assert set(OpencodeRuntime().auth_env) == set(env_module.FIXED_ENV)
 
 
 def test_an_auth_error_from_session_new_is_auth_required(monkeypatch, home):

@@ -48,11 +48,14 @@ def active_logins(path: Path | None = None) -> list[Login]:
     key = (str(path), stamp(path))
     kept = _kept
     if kept is None or kept[0] != key:
-        kept = _kept = key, _read(path)
+        found = _read(path)
+        if found is None:
+            return []       # a failed read (a busy database) is tried again next time, not kept
+        kept = _kept = key, found
     return list(kept[1])
 
 
-def _read(path: Path) -> list[Login]:
+def _read(path: Path) -> list[Login] | None:
     uri = read_only_uri(path)
     try:
         db = sqlite3.connect(uri, uri=True, timeout=0.2)
@@ -62,4 +65,4 @@ def _read(path: Path) -> list[Login]:
         finally:
             db.close()
     except sqlite3.Error:
-        return []
+        return None
