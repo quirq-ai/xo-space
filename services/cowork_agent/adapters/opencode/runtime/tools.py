@@ -41,8 +41,9 @@ def _digest(args: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _summary(verb: str, target: str | None) -> str:
+def _summary(verb: str, target: str | None, folder: str | None = None) -> str:
     line = " ".join(f"{verb} `{target}`".split()) if target else verb
+    line = f"{line} in `{folder}`" if folder else line
     return line if len(line) <= SUMMARY_MAX else line[:SUMMARY_MAX - 1] + "…"
 
 
@@ -63,6 +64,12 @@ def target(kind: str, args: dict[str, Any], cwd: str) -> tuple[str | None, tuple
     return None, ()
 
 
+def _outside(msg: dict[str, Any], cwd: str) -> tuple[str, ...]:
+    # OpenCode's own external_directory check names the folders a call reaches outside the project
+    resources = msg.get("resources") if msg.get("action") == "external_directory" else None
+    return tuple(_absolute(r, cwd) for r in resources if isinstance(r, str) and r) if isinstance(resources, list) else ()
+
+
 def request(msg: dict[str, Any], *, root: str, cwd: str, servers: Iterable[str]) -> c.PermissionRequest:
     servers = tuple(servers)
     name = msg.get("tool") or msg.get("action") or "tool"
@@ -73,10 +80,14 @@ def request(msg: dict[str, Any], *, root: str, cwd: str, servers: Iterable[str])
     if kind in FILE_KINDS and not paths or kind == "command" and not isinstance(args.get("command"), str):
         kind = "other"
     command = args["command"] if kind == "command" else None
+    workdir = args.get("workdir")
+    where = _absolute(workdir, cwd) if command and isinstance(workdir, str) and workdir else cwd
+    paths = (*paths, *(p for p in _outside(msg, where) if p not in paths))
     url = first(args, ("url",)) if kind == "web_fetch" else first(args, ("query",)) if kind == "web_search" else None
     writes = kind in ("create_file", "edit_file")
     child = msg.get("session")
     return c.PermissionRequest(
         request_id=str(uuid4()), run=child if child != root else None, call_id=msg.get("call"), tool=name, kind=kind,
-        summary=_summary("run" if command else name, command or path or url), input=args, cwd=cwd, paths=paths,
+        summary=_summary("run" if command else name, command or path or url, where if where != cwd else None),
+        input=args, cwd=where, paths=paths,
         command=command, url=url, mcp=mcp, content_sha256=_digest(args) if writes else None)

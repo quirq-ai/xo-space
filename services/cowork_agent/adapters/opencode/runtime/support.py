@@ -34,14 +34,15 @@ def _handled(spec: c.SessionSpec) -> list[c.SupportItem]:
         items.append(_item("isolated", "OPENCODE_CONFIG_DIR and OPENCODE_DISABLE_PROJECT_CONFIG"))
     if not spec.persist:
         items.append(_item("ephemeral", "session/delete on close", support="emulated", enforced_by="host"))
+    if spec.system_prompt:
+        items.append(_item("system_prompt", "OpenCode's own instructions or agent prompt"))
     if spec.system_prompt and spec.system_prompt.mode == "replace":
         items.append(_item("replace_prompt", "an agent whose system prompt replaces OpenCode's"))
     return items
 
 
 def check(base_check, spec: c.SessionSpec) -> c.SupportReport:
-    prompt = spec.system_prompt and replace(spec.system_prompt, mode="append")
-    report = base_check(replace(spec, add_dirs=(), isolation="user", persist=True, system_prompt=prompt))
+    report = base_check(replace(spec, add_dirs=(), isolation="user", persist=True, system_prompt=None))
     handled = _handled(spec)
     weak = [i.feature for i in handled if spec.strict and i.support != "native"]
     result = c.SupportReport(items=(*report.items, *handled))
@@ -54,4 +55,5 @@ def features(listed: c.FeatureList) -> c.FeatureList:
     native = {key: c.FeatureSupport(support="native") for key in
               ("add_dirs", "isolation", "runs.stop", "update.model", "update.effort", "input.images")}
     native["persist"] = c.FeatureSupport(support="emulated", note="A session that isn't kept is deleted when it closes")
+    native["permissions.auto"] = c.FeatureSupport(support="native", note="approves all not denied; no classifier")
     return replace(listed, features={**listed.features, **native})

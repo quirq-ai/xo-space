@@ -72,3 +72,16 @@ def test_a_call_without_its_input_is_other_and_goes_to_the_person():
     assert ask("shell", None).kind == "other"
     assert ask("edit", None).kind == "other"
     assert ask("shell", {"command": 5}).kind == "other"
+
+
+def test_a_shell_workdir_is_the_cwd_and_named_in_the_summary():
+    req = ask("shell", {"command": "rm -rf src", "workdir": "/other"})
+    assert (req.cwd, req.summary) == ("/other", "run `rm -rf src` in `/other`")
+    assert ask("shell", {"command": "ls", "workdir": "sub"}).cwd == "/work/sub"
+    assert ask("shell", {"command": "ls", "workdir": 5}).cwd == CWD
+
+
+def test_an_external_directory_call_adds_its_resources_to_the_paths():
+    req = ask("shell", {"command": "ls"}, action="external_directory", resources=["/etc/x", "rel"])
+    assert req.paths == ("/etc/x", "/work/rel")
+    assert ask("shell", {"command": "ls"}).paths == ()

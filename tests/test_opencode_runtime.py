@@ -72,6 +72,19 @@ def test_handled_spec_fields_are_native():
     assert ephemeral.weakest("ephemeral").support == "emulated"
 
 
+def test_a_system_prompt_is_native_even_when_strict():
+    for mode in ("append", "replace"):
+        report = OpencodeRuntime().check(c.SessionSpec(cwd="/", strict=True, permissions=c.PermissionPolicy(mode="auto"),
+                                                      system_prompt=c.SystemPrompt(text="x", mode=mode)))
+        assert report.weakest("system_prompt").support == "native"
+        assert [i for i in report.items if i.mechanism == "ACP text context"] == []
+
+
+def test_the_feature_list_says_auto_has_no_classifier():
+    auto = OpencodeRuntime().features().features["permissions.auto"]
+    assert (auto.support, auto.note) == ("native", "approves all not denied; no classifier")
+
+
 def test_unsupported_fields_are_refused():
     for fields in ({"permissions": c.PermissionPolicy(sandbox="read_only")}, {"permissions": c.PermissionPolicy(sandbox="workspace_write")},
                    {"output_schema": {"type": "object"}}, {"fork": True}, {"extensions": {"x": 1}},

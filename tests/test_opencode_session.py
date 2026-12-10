@@ -185,6 +185,23 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await session.tool_hook(evaluate(tool, args)), {"effect": "deny", "message": "no"})
         self.assertEqual(len(host.permission_requests), 1)
 
+    async def test_auto_xo_a_delete_in_another_folder_asks_and_shows_the_folder(self):
+        _cli, host, session = await self.make("auto_reviewed", decide=lambda req: c.PermissionDecision(allow=False, message="no"))
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        await session.tool_hook(evaluate("shell", {"command": "rm -rf src", "workdir": other.name}))
+        self.assertEqual([(r.cwd, r.summary) for r in host.permission_requests],
+                         [(other.name, f"run `rm -rf src` in `{other.name}`")])
+
+    async def test_auto_xo_an_external_directory_call_asks(self):
+        _cli, host, session = await self.make("auto_reviewed", decide=lambda req: c.PermissionDecision(allow=False, message="no"))
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        msg = {**evaluate("shell", {"command": "rm -rf src", "workdir": other.name}), "action": "external_directory",
+               "resources": [other.name + "/*"]}
+        self.assertEqual(await session.tool_hook(msg), {"effect": "deny", "message": "no"})
+        self.assertEqual(host.permission_requests[0].paths, (other.name + "/*",))
+
     async def test_auto_xo_a_call_without_its_input_goes_to_the_person(self):
         _cli, host, session = await self.make("auto_reviewed")
         await session.tool_hook(evaluate("shell", None))
