@@ -1,10 +1,10 @@
 """Public usage capability for opencode."""
 
 from .reader import (
-    source_identity,
     discover,
     stamp,
-    read_whole,
+    sources,
+    read_source,
     READ,
     RUNTIME,
 )

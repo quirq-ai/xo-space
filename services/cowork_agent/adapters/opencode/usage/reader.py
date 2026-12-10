@@ -1,16 +1,15 @@
-"""OpenCode's usage, read whole from its database: each assistant message is one model call with OpenCode's own cost."""
+"""OpenCode's usage, one source per session: each assistant message is one call at OpenCode's own cost."""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Iterator
 
 from services.cowork_agent.adapters.opencode import history
 from services.cowork_agent.adapters.opencode.lifecycle.logins import db_path
-from services.telemetry.records import Call, Prompt, Session
+from services.telemetry.records import Call, Prompt, Record, Session
 
-READ = "whole"
+READ = "keyed"
 
 RUNTIME = {
     "label": "OpenCode", "provider": "opencode", "cost": "reported", "order": 40,
@@ -20,10 +19,6 @@ RUNTIME = {
         "never": "No prompt text stored",
     },
 }
-
-
-def source_identity(path: str) -> str:
-    return "opencode"
 
 
 def discover() -> list[str]:
@@ -58,26 +53,37 @@ def _call(session: str, id: str, data: dict) -> Call | None:
                 cost=float(cost) if known else None, stop=data.get("finish"))
 
 
-def read_whole(path: str) -> Iterator:
+def sources(path: str) -> dict[str, int]:
+    # OpenCode moves a session's time_updated as each of its messages completes
     with history.connect(Path(path)) as db:
-        if db is None:
-            return
-        parents = {id: parent for id, parent in db.execute("SELECT id, parent_id FROM session_v2")}
+        return dict(db.execute("SELECT id, time_updated FROM session_v2")) if db else {}
 
-        def name(id: str) -> str:
-            root, seen = id, {id}
-            while parents.get(root) and parents[root] not in seen:
-                root = parents[root]
-                seen.add(root)
-            return id if root == id else f"{root}/{id}"
 
-        for id, folder, title, version in db.execute("SELECT id, directory, title, version FROM session_v2"):
-            yield Session(session=name(id), name=name(id), project=folder, version=version,
-                          title=title[:80] if title else None)
-        for id, session, kind, created, blob in db.execute(
-                "SELECT id, session_id, type, time_created, data FROM session_message"
-                " WHERE type IN ('user', 'assistant') ORDER BY session_id, seq"):
+def _name(db, id: str, parent: str | None) -> str:
+    root, seen = id, {id}
+    while parent and parent not in seen:
+        root = parent
+        seen.add(root)
+        row = db.execute("SELECT parent_id FROM session_v2 WHERE id = ?", (root,)).fetchone()
+        parent = row[0] if row else None
+    return id if root == id else f"{root}/{id}"
+
+
+def read_source(path: str, key: str) -> list[Record] | None:
+    with history.connect(Path(path)) as db:
+        row = db and db.execute("SELECT parent_id, directory, title, version FROM session_v2 WHERE id = ?",
+                                (key,)).fetchone()
+        if row is None:
+            return None
+        parent, folder, title, version = row
+        name = _name(db, key, parent)
+        found: list[Record] = [Session(session=name, name=name, project=folder, version=version,
+                                       title=title[:80] if title else None)]
+        for id, kind, created, blob in db.execute(
+                "SELECT id, type, time_created, data FROM session_message"
+                " WHERE session_id = ? AND type IN ('user', 'assistant') ORDER BY seq", (key,)):
             if kind == "user":
-                yield Prompt(session=name(session), at=history.stamp(created), id=id)
-            elif (data := history.decoded(blob)) and (call := _call(name(session), id, data)):
-                yield call
+                found.append(Prompt(session=name, at=history.stamp(created), id=id))
+            elif (data := history.decoded(blob)) and (call := _call(name, id, data)):
+                found.append(call)
+        return found
