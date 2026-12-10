@@ -11,11 +11,13 @@ ch 05 §5, ch 03 §10), so no adapter imports another adapter's models.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 
 from services.cowork_agent.adapters.codex.runtime import runtime
 from services.cowork_agent.adapters.contract import ModelInfo, RuntimeFailure
 from services.cowork_agent.registry.agent_registry import get_agent
+from services.cowork_agent.storm.engine.catalog import Catalog
 
 log = logging.getLogger(__name__)
 
@@ -24,13 +26,15 @@ AGENT = "codex"
 
 def model_rows(models: list[ModelInfo]) -> list[dict]:
     manifest = get_agent(AGENT)
+    offered = {o.id for o in Catalog.of(AGENT, models).offered()}
     return [{
         "id": f"{manifest.model_prefix}/{m.id}",
         "name": m.name or m.id,
         "provider_id": AGENT,
         "capabilities": dict(manifest.model_capabilities),
         "pricing": {"prompt": 0, "completion": 0},
-        "metadata": {"model": m.id, "efforts": list(m.efforts), "default": m.is_default},
+        "metadata": {"model": m.id, "efforts": list(m.efforts), "effort_options": [dataclasses.asdict(o) for o in m.effort_options],
+                     "offered": m.id in offered, "default": m.is_default},
     } for m in models]
 
 

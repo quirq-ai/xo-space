@@ -185,6 +185,39 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((response.status_code, response.json()["detail"]["code"]), (404, "unknown_runtime"))
         self.assertEqual((await self.client.get("/api/chat/runtimes/..%2F/models")).status_code, 404)
 
+    async def _models_body(self, models: list, last_used: bool = False) -> dict:
+        class Fake:
+            async def models(self):
+                return models
+
+            def features(self):
+                listed = {"models": c.FeatureSupport(support="native", behaviour="default_is_last_used")} if last_used else {}
+                return mock.Mock(features=listed)
+        with mock.patch("routers.cowork_agent.storm.runtimes.load_runtime", return_value=Fake()):
+            return (await self.client.get(f"/api/chat/runtimes/{AGENT}/models")).json()
+
+    async def test_models_route_marks_offered(self) -> None:
+        body = await self._models_body([
+            c.ModelInfo(id="own", name="Own", cli_choice=True),
+            c.ModelInfo(id="a", name="A", effort_options=c.EffortOption.plain("low"), family="f"),
+            c.ModelInfo(id="b", name="B", effort_options=c.EffortOption.plain("low"), family="f", family_default=True)])
+        self.assertEqual({m["id"]: m["offered"] for m in body["models"]}, {"own": False, "a": False, "b": True})
+
+    async def test_models_route_alias_rows(self) -> None:
+        body = await self._models_body([c.ModelInfo(
+            id="m", name="M", effort_options=c.EffortOption.plain("low", "high"), aliases={"m-high": "high", "m-plain": None})])
+        rows = {m["id"]: m for m in body["models"]}
+        self.assertEqual(rows["m-high"], {"id": "m-high", "name": "M", "efforts": ["high"], "offered": False, "alias_of": "m",
+                                          "effort_options": [{"id": "high", "label": "high", "description": None}]})
+        self.assertEqual((rows["m-plain"]["efforts"], rows["m-plain"]["effort_options"]), ([], []))
+        self.assertTrue(rows["m"]["offered"])
+        self.assertNotIn("alias_of", rows["m"])
+
+    async def test_models_route_last_used_flag(self) -> None:
+        models = [c.ModelInfo(id="m", name="M")]
+        self.assertIs((await self._models_body(models, last_used=True))["default_is_last_used"], True)
+        self.assertIs((await self._models_body(models))["default_is_last_used"], False)
+
     def test_storm_paths_shadow_nothing(self) -> None:
         """H3: no other route answers a storm path or sits under a storm
         parameter route, and literal segments come before parameter routes.

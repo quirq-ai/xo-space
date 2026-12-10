@@ -1326,8 +1326,10 @@ class ModelsRouteTests(unittest.TestCase):
             self.assertEqual(set(row), {"id", "name", "provider_id", "capabilities", "pricing", "metadata"})
             self.assertEqual((row["provider_id"], row["pricing"]), ("codex", {"prompt": 0, "completion": 0}))
             self.assertIn("max_context", row["capabilities"])
-        self.assertEqual(rows[0]["metadata"], {"model": "gpt-6.1-sol", "efforts": ["low", "medium", "high", "xhigh",
-                                                                                   "max", "ultra"], "default": True})
+        meta = rows[0]["metadata"]
+        self.assertEqual(meta["efforts"], ["low", "medium", "high", "xhigh", "max", "ultra"])
+        self.assertEqual([o["id"] for o in meta["effort_options"]], meta["efforts"])
+        self.assertEqual((meta["model"], meta["default"], meta["offered"]), ("gpt-6.1-sol", True, True))
 
     def test_api_models_lists_nothing_when_the_cli_is_missing(self) -> None:
         from services.cowork_agent.adapters.codex import models

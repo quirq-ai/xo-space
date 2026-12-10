@@ -35,6 +35,7 @@ from routers.runtime_scope import known_runtime, unsupported
 from services import advisory as space_advisory
 from services.cowork_agent.adapters.contract import Runtime, RuntimeFailure, RuntimeInfo
 from services.cowork_agent.adapters.describe_once import describe_once
+from services.cowork_agent.storm.engine.catalog import Catalog
 from services.cowork_agent.storm import engine as storm_engine, health, runtime_policy
 from services.errors import ServiceError
 from services.cowork_agent.storm.engine import EngineUnavailable, load_runtime, runtime_providers
@@ -101,7 +102,17 @@ async def runtime_models(name: str) -> dict:
         models = await runtime.models()
     except RuntimeFailure as exc:
         raise HTTPException(status_code=503, detail={"code": "runtime_unavailable", "message": exc.message})
-    return {"name": name, "models": [dataclasses.asdict(m) for m in models]}
+    catalog = Catalog.of(name, models)
+    offered = {m.id for m in catalog.offered()}
+    rows = [{**dataclasses.asdict(m), "offered": m.id in offered} for m in models]
+    for m in models:     # an old pin's id still renders: a row per alias, never offered
+        for alias, implied in m.aliases.items():
+            option = next((o for o in m.effort_options if o.id == implied), None)
+            rows.append({"id": alias, "name": m.name, "efforts": [implied] if implied else [],
+                         "effort_options": [dataclasses.asdict(option)] if option else [],
+                         "offered": False, "alias_of": m.id})
+    chosen = runtime.features().features.get("models")
+    return {"name": name, "models": rows, "default_is_last_used": getattr(chosen, "behaviour", None) == "default_is_last_used"}
 
 
 class RuntimePolicy(ForbidExtra):
