@@ -8,8 +8,10 @@ import unittest
 from unittest import mock
 
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters.opencode.runtime import session as session_module
+from services.cowork_agent.adapters.opencode.runtime import screen, session as session_module
+from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
 from services.cowork_agent.adapters.opencode.runtime.session import OpencodeSession
+from services.cowork_agent.storm.review.tiers import OTHER, Assessment, Part, Tier
 from tests.fakes.host import ScriptedHost
 from tests.fakes.opencode import acp
 from tests.test_acp_session import FakeCli
@@ -35,13 +37,13 @@ def selected(reply):
 
 
 class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
-    async def make(self, mode, *, decide=None):
+    async def make(self, mode, *, decide=None, guard=None):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         cli = FakeCli()
         host = ScriptedHost(decide=decide or (lambda req: ALLOW))
         spec = c.SessionSpec(cwd=folder.name, permissions=c.PermissionPolicy(mode=mode), mcp_servers=(COMMS,))
-        session = OpencodeSession("cse_1", spec, host, None, cli)
+        session = OpencodeSession("cse_1", spec, host, None, cli, guard=guard)
         self.addAsyncCleanup(session.close, 1)
         await session.start("2.5.0", {}, identity="login")
         await session.send(c.UserInput(text="go"))
@@ -163,3 +165,54 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         await cli.terminate(0)
         await session.tool_hook({"op": "gate_lost"})
         self.assertEqual([e for e in await self.closed_events(session) if isinstance(e, c.Error)], [])
+
+    async def test_a_search_for_secret_files_asks(self):
+        await self.assert_asked("grep", {"pattern": ".", "include": ".env*"})
+
+    async def test_a_search_with_any_glob_asks(self):
+        # STORM can't tell what a glob reads, so it flags it as a possible secret read
+        await self.assert_asked("grep", {"pattern": "x", "include": "*.py"})
+
+    async def test_a_search_without_a_glob_runs_unasked(self):
+        _cli, host, session = await self.make("auto_reviewed")
+        self.assertEqual(await session.tool_hook(evaluate("grep", {"pattern": "x"})), {"effect": "allow"})
+        self.assertEqual(host.permission_requests, [])
+
+    async def test_a_call_without_an_id_is_never_remembered_as_allowed(self):
+        cli, host, session = await self.make("ask")
+        await session.tool_hook({**evaluate("shell", {"command": "ls"}), "call": None})
+        params = acp.permission("c1", sid="native-1")
+        params["toolCall"].pop("toolCallId")
+        reply = await asyncio.wait_for(cli.request("session/request_permission", params), 5)
+        self.assertEqual(len(host.permission_requests), 2)
+        self.assertEqual(selected(reply), "once")
+
+    async def test_gate_lost_with_the_real_gate_closes_the_session(self):
+        gate = OpencodeGate()
+        cli, _host, session = await self.make("ask", guard=gate)
+        await gate.listen(session.tool_hook)
+        gate._lose()
+        await asyncio.wait_for(self.closed_events(session), 5)
+        self.assertEqual(session.state, "closed")
+        self.assertTrue(session._closed.is_set())
+        self.assertFalse(gate.folder.exists())
+
+
+class ScreenTests(unittest.TestCase):
+    def runs(self, found):
+        req = c.PermissionRequest(request_id="r", run=None, call_id="c", tool="shell", kind="command", summary="x",
+                                  input={}, cwd="/tmp", command="ls")
+        with mock.patch("services.cowork_agent.storm.review.policy.assess", return_value=found):
+            return screen.runs_unasked(req, cwd="/tmp", session_id="s")
+
+    def test_nothing_flagged_runs(self):
+        self.assertTrue(self.runs(Assessment((Part(Tier.NOTABLE, OTHER),))))
+
+    def test_each_flag_alone_stops_it(self):
+        for found in (Assessment((Part(Tier.NOTABLE, OTHER),), refused="x"),
+                      Assessment((Part(Tier.NOTABLE, OTHER, unverifiable=True),)),
+                      Assessment((Part(Tier.NOTABLE, OTHER, protected=(".git/**",)),)),
+                      Assessment((Part(Tier.NOTABLE, OTHER, secret_read=True),)),
+                      Assessment((Part(Tier.DESTRUCTIVE, OTHER),))):
+            with self.subTest(found=found):
+                self.assertFalse(self.runs(found))

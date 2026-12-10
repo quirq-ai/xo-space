@@ -89,7 +89,7 @@ class OpencodeGate:
         self._closing = True
         if self._server:
             self._server.close()
-        tasks = tuple(self._tasks)
+        tasks = tuple(self._tasks - {asyncio.current_task()})
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

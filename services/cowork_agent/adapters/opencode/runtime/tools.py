@@ -56,7 +56,10 @@ def _target(kind: str, args: dict[str, Any], cwd: str) -> tuple[str | None, tupl
     if kind in FILE_KINDS:
         return path, (_absolute(path, cwd),) if path else ()
     if kind in ("list", "search"):
-        return path, (_absolute(path or cwd, cwd),)
+        where = _absolute(path or cwd, cwd)
+        include = args.get("include")
+        # a glob names what is read: it joins the path so XO's secret rules see it
+        return path, (os.path.join(where, include) if isinstance(include, str) and include else where,)
     return None, ()
 
 

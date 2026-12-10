@@ -27,6 +27,7 @@ class OpencodeSession(AcpSession):
         self._gate_allowed: set[str] = set()
         self._required: dict[str, bool] = {}
         self._asked: dict[str, asyncio.Event] = {}
+        self._closer: asyncio.Task | None = None
 
     async def tool_hook(self, msg):
         op = msg.get("op") if isinstance(msg, dict) else None
@@ -42,12 +43,16 @@ class OpencodeSession(AcpSession):
         if self.spec.permissions.mode not in OWN_MODES:
             return
         call = msg.get("call")
+        if not isinstance(call, str):
+            return
         self._required[call] = bool(msg.get("required"))
         self._asked.setdefault(call, asyncio.Event()).set()
 
     async def _evaluate(self, msg):
         verdict = await self._verdict(msg)
         call = msg.get("call")
+        if not isinstance(call, str):
+            return verdict
         if verdict["effect"] == "allow":
             self._gate_allowed.add(call)
         else:
@@ -80,6 +85,10 @@ class OpencodeSession(AcpSession):
         return await asyncio.to_thread(screen.runs_unasked, req, cwd=self.spec.cwd, session_id=self.id)
 
     async def _gate_lost(self):
+        # the close runs in a task of its own: the gate cancels the task that delivers this message
+        self._closer = asyncio.create_task(self._stop_unloaded())
+
+    async def _stop_unloaded(self):
         # a process that exited takes its plugin with it: that is its own close, not an unloading
         await asyncio.wait({self._watcher}, timeout=EXIT_GRACE_S)
         if self.state in ("closing", "closed", "failed"):
@@ -91,12 +100,12 @@ class OpencodeSession(AcpSession):
         if method != "session/request_permission":
             return await super()._request(method, params)
         call = (params.get("toolCall") or {}).get("toolCallId")
-        if call in self._gate_allowed or await self._not_required(call):
+        if (isinstance(call, str) and call in self._gate_allowed) or await self._not_required(call):
             return self._option(params, "allow_once")
         return await super()._request(method, params)
 
     async def _not_required(self, call):
-        if self.spec.permissions.mode not in OWN_MODES:
+        if self.spec.permissions.mode not in OWN_MODES or not isinstance(call, str):
             return False
         try:
             await asyncio.wait_for(self._asked.setdefault(call, asyncio.Event()).wait(), ASKED_WAIT_S)
