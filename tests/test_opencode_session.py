@@ -166,9 +166,24 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         closer = session._closer
         await session.tool_hook({"op": "gate_lost"})
         self.assertIs(session._closer, closer)
+        events = asyncio.ensure_future(self.closed_events(session))
         await session.close()
-        self.assertTrue(closer.done())
+        self.assertTrue(closer.cancelled())
         self.assertEqual(session.state, "closed")
+        self.assertEqual([e for e in await events if isinstance(e, c.Error)], [])
+
+    async def test_close_during_the_closers_own_close_lets_it_finish(self):
+        _cli, _host, session = await self.make("ask")
+        events = asyncio.ensure_future(self.closed_events(session))
+        await session.tool_hook({"op": "gate_lost"})
+        closer = session._closer
+        while session.state != "closing":
+            await asyncio.sleep(0)
+        await session.close()
+        await closer
+        self.assertFalse(closer.cancelled())
+        self.assertEqual(session.state, "closed")
+        self.assertEqual(len([e for e in await events if isinstance(e, c.SessionClosed)]), 1)
 
     async def test_process_exit_is_not_reported_as_unloaded(self):
         cli, _host, session = await self.make("ask")

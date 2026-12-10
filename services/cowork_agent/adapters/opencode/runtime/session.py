@@ -99,7 +99,8 @@ class OpencodeSession(AcpSession):
 
     async def close(self, grace_s=5):
         closer = self._closer
-        if closer is not None and not closer.done() and closer is not asyncio.current_task():
+        if closer is not None and not closer.done() and closer is not asyncio.current_task() \
+                and self.state not in ("closing", "closed"):
             closer.cancel()
             await asyncio.gather(closer, return_exceptions=True)
         await super().close(grace_s)
