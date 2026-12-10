@@ -66,6 +66,19 @@ def test_free_models_count_as_usable(data_home, monkeypatch):
     assert lifecycle.logged_in() and lifecycle.landed() and lifecycle.account() == "Team"
 
 
+def test_the_workspace_is_the_console_logins_label(data_home):
+    assert lifecycle.workspace() is None
+    make_db(data_home, [("c1", "opencode", "Personal", None, 1), ("c2", "openai", "Work", None, 1)])
+    assert lifecycle.workspace() == "Personal"
+    assert lifecycle.SPEC.workspace is lifecycle.workspace
+
+
+@pytest.mark.parametrize("label", ["OpenCode", "OpenCode 2", "opencode"])
+def test_a_label_opencode_named_after_itself_is_no_workspace(data_home, label):
+    make_db(data_home, [("c1", "opencode", label, None, 1)])
+    assert lifecycle.account() == label and lifecycle.workspace() is None
+
+
 def test_sign_in_is_a_device_code_relogin():
     sign_in = lifecycle.SPEC.sign_in
     assert sign_in.style == "device_code" and sign_in.relogin

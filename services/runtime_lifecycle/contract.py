@@ -60,6 +60,7 @@ class LifecycleSpec:
     account: Callable[[], str | None] = lambda: None      # the signed-in account's label, never a credential
     via_api_key: Callable[[], bool] = lambda: False       # by an API key or cloud credentials (billed per use)
     email: Callable[[], str | None] = lambda: None        # who the CLI's own login is, for display; None when a key overrides it
+    workspace: Callable[[], str | None] = lambda: None    # the workspace or organisation the login is in, as the CLI names it
     sign_in: SignIn | None = None                         # None: signed in from a terminal only
     update_note: Callable[[str | None], str | None] = lambda version: None
     credential: Callable[[], Credential | None] = lambda: None
