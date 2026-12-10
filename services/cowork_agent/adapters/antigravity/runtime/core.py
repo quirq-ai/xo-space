@@ -40,6 +40,7 @@ from services.cowork_agent.adapters.antigravity.runtime.session import AgySessio
 from services.cowork_agent.adapters.kept_check import KeptProbe
 from services.cowork_agent.adapters.contract import (
     CONTRACT_VERSION,
+    EffortOption,
     FeatureList,
     Host,
     Launcher,
@@ -97,17 +98,39 @@ class _Executor:
 MODELS_ARGV = ("--output-format", "json", "models")
 
 
+_LEVEL_ID = re.compile(r"^(.+)-(low|medium|high|xhigh)$")
+_LEVEL_SUFFIX = re.compile(r"\s*\((low|medium|high|xhigh)\)\s*$", re.I)
+LEVELS = ("low", "medium", "high", "xhigh")
+LEVEL_LABELS = {"low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra"}
+
+
 def models_from(text: str) -> list[ModelInfo]:
-    """agy's model list: the JSON form's ``{id, label}`` entries, else its
-    text rows (``id TAB name``); its default is the first. Each model takes
-    ``--effort``."""
+    """agy's model list: the JSON form's ``{id, label}`` entries, else its text rows (``id TAB name``).
+    The ids ``<base>-<level>`` become one model per base with its thought levels; the first is the default."""
     data = command_data(text)
     if data is not None and isinstance(data.get("models"), list):
         rows = [(m["id"], m.get("label") if isinstance(m.get("label"), str) else None) for m in data["models"]
                 if isinstance(m, dict) and isinstance(m.get("id"), str) and _MODEL_ROW.match(f"{m['id']}\tx")]
     else:
         rows = [(m.group(1), m.group(2)) for line in text.splitlines() if (m := _MODEL_ROW.match(line.strip("\r")))]
-    return [ModelInfo(id=i, name=name, is_default=n == 0, takes_effort=True) for n, (i, name) in enumerate(rows)]
+    groups: dict[str, list[tuple[str, str, str | None]]] = {}
+    for model_id, name in rows:
+        found = _LEVEL_ID.match(model_id)
+        groups.setdefault(found.group(1) if found else model_id, []).append(
+            (model_id, found.group(2) if found else "", name))
+    out = []
+    for n, (base, members) in enumerate(groups.items()):
+        levels = [(i, level, name) for i, level, name in members if level]
+        if not levels:
+            out.append(ModelInfo(id=base, name=members[0][2], is_default=n == 0, takes_effort=False))
+            continue
+        label = next((name for _, _, name in levels if name), None)
+        options = tuple(EffortOption(id=level, label=LEVEL_LABELS[level])
+                        for level in LEVELS if any(lv == level for _, lv, _ in levels))
+        out.append(ModelInfo(id=base, name=_LEVEL_SUFFIX.sub("", label) if label else base, effort_options=options,
+                             default_effort=levels[0][1], is_default=n == 0, takes_effort=True,
+                             aliases={i: level for i, level, _ in levels}))
+    return out
 
 
 class AgyRuntime:
@@ -280,7 +303,7 @@ class AgyRuntime:
             pass                                # the session's own start says what's wrong
         kw: dict[str, Any] = dict(session_id=session_id, spec=spec, report=report, host=host, binary=binary,
                                   folder=socket_folder(run_dir(), session_id), guard=guard, prepare=prepare,
-                                  usage_refresh=self.refresh_usage)
+                                  usage_refresh=self.refresh_usage, models=self.models)
         if transport_for(self._cli_version, spec) == "acp":
             session: AgySession = AcpSession(**kw)
         else:

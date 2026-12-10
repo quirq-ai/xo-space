@@ -68,8 +68,6 @@ log = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = 1
 CLIENT_INFO = {"name": "xo_space", "title": "XO Space", "version": "1"}     # as codex's; never another client's name
-#: XO's efforts as agy's ``thought_level`` (low, medium, high).
-THOUGHT_LEVELS = {"low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high"}
 #: agy's native ACP mode IDs. Skip uses the default ID with a launch flag.
 AGY_PLAN, AGY_AUTO, AGY_DEFAULT = "plan", "auto", "default"
 #: JSON-RPC: the method isn't served; agy's "not found" for an unknown session.
@@ -110,7 +108,7 @@ class AcpSession(AgySession):
         self._synced_mode: str | None = None
         self._mode_noted = asyncio.Event()               # agy reported a mode (``current_mode_update``)
         self._levels: tuple[str, ...] | None = None      # the thought levels agy offers for its model
-        self._said: set[str] = set()
+        self._level_refused: list[SupportItem] = []             # efforts agy's levels don't include, for update()'s report
 
     # ── start ────────────────────────────────────────────────────────────
 
@@ -179,6 +177,7 @@ class AcpSession(AgySession):
             if not self.model and self._agy["model"]:
                 self.model = self._agy["model"]
             await self._sync_settings()
+            await self._say_refused()
             await self._confirm_mode()
         except AcpError as exc:
             await self._abandon(handle)
@@ -216,6 +215,9 @@ class AcpSession(AgySession):
         self._read_options(opened.get("configOptions"))
 
     def _read_options(self, options: object) -> None:
+        for option in options if isinstance(options, list) else ():
+            if isinstance(option, Mapping) and option.get("id") == "model" and isinstance(option.get("currentValue"), str):
+                self._agy["model"] = option["currentValue"]
         for option in options if isinstance(options, list) else ():
             if isinstance(option, Mapping) and option.get("id") == "thought_level":
                 values = option.get("options") if isinstance(option.get("options"), list) else []
@@ -414,6 +416,7 @@ class AcpSession(AgySession):
                 turn_id, text = self._prompts.popleft()
                 try:
                     await self._sync_settings()
+                    await self._say_refused()
                 except (AcpError, asyncio.TimeoutError) as exc:
                     await self._deliver([Out(Notice, {"code": "settings_not_applied", "message":
                                                       f"agy didn't take the session's settings: {exc}"})])
@@ -585,21 +588,31 @@ class AcpSession(AgySession):
                 # The reply acknowledges the change. The current_mode_update may arrive later.
                 self._synced_mode = mode
             if self.model and self.model != self._agy["model"]:
-                await self._call("session/set_model", {"sessionId": sid, "modelId": self.model},
-                                 timeout=START_TIMEOUT_S)
+                changed = await self._call("session/set_config_option", {"sessionId": sid, "configId": "model",
+                                                                          "value": self.model},
+                                           timeout=START_TIMEOUT_S)
                 self._agy["model"], self._agy["effort"] = self.model, None
+                if isinstance(changed, Mapping) and changed.get("configOptions"):
+                    self._levels = None
+                    self._read_options(changed["configOptions"])
+                    self._agy["model"] = self.model
             effort = self._effort
             if effort and effort != self._agy["effort"]:
-                level = THOUGHT_LEVELS.get(effort)
-                if level and (self._levels is None or level in self._levels):
+                if self._levels is None or effort in self._levels:
                     await self._call("session/set_config_option", {"sessionId": sid, "configId": "thought_level",
-                                                                    "value": level}, timeout=START_TIMEOUT_S)
-                elif f"effort:{self.model}" not in self._said:
-                    self._said.add(f"effort:{self.model}")
-                    await self._deliver([Out(Notice, {"code": "effort_unsupported", "message":
-                                                      f"agy offers no thinking level for {self.model}; the effort "
-                                                      f"{effort} isn't applied"})])
+                                                                    "value": effort}, timeout=START_TIMEOUT_S)
+                else:
+                    offered = ", ".join(self._levels) or "none"
+                    self._level_refused.append(SupportItem(
+                        feature="update.effort", support="refused", mechanism="session/set_config_option thought_level",
+                        enforced_by="none", note=f"agy offers {self.model} the levels {offered}, not {effort}"))
                 self._agy["effort"] = effort
+
+    async def _say_refused(self) -> None:
+        """An effort agy's levels don't include, at a start or a turn: said, as update() reports it."""
+        refused, self._level_refused = self._level_refused, []
+        for item in refused:
+            await self._deliver([Out(Notice, {"code": "effort_unsupported", "message": item.note})])
 
     async def update(self, *, model: str | None = None, effort: Effort | None = None) -> SupportReport:
         """Apply model and effort changes over ACP in the running process."""
@@ -608,7 +621,7 @@ class AcpSession(AgySession):
         if model is not None and model != self.model:
             self.model = model
             self._spec = replace(self._spec, model=model)
-            items.append(_item("update.model", "session/set_model"))
+            items.append(_item("update.model", "session/set_config_option model"))
         if effort is not None and effort != self._effort:
             self._effort = effort
             items.append(_item("update.effort", "session/set_config_option thought_level"))
@@ -619,6 +632,9 @@ class AcpSession(AgySession):
                 await self._deliver([Out(Notice, {"code": "settings_deferred", "message":
                                                   f"agy didn't take the change yet ({exc}); it is tried again "
                                                   "before the next message"})])
+        refused = {i.feature for i in self._level_refused}
+        items = [i for i in items if i.feature not in refused] + self._level_refused
+        self._level_refused = []
         return SupportReport(items=tuple(items))
 
 

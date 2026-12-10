@@ -403,7 +403,8 @@ class ControlTests(AcpCase):
             await wait_for(events, c.SessionIdle, count=2)
         _, _, fake = await self.run_session([
             *acp.started(), acp.prompt("one"), *acp.say("one"), acp.stop(), acp.done(),
-            *acp.call("session/set_model", None, sessionId=SID, modelId="claude-sonnet-4-6"),
+            *acp.call("session/set_config_option", {"configOptions": []}, sessionId=SID, configId="model",
+                      value="claude-sonnet-4-6"),
             *acp.call("session/set_config_option", {"configOptions": []}, configId="thought_level", value="medium"),
             acp.prompt("two"), *acp.say("two"), acp.stop(), acp.done()], drive=drive)
         self.assertEqual(len([r for r in fake.invocations() if r["argv"] == ["acp"]]), 1)
@@ -411,10 +412,43 @@ class ControlTests(AcpCase):
     async def test_an_effort_the_model_cant_take_is_said_once(self) -> None:
         events, _, _ = await self.run_session([
             *acp.initialize(), *acp.call("session/new", acp.opened(model="claude-sonnet-4-6", level=None)),
-            *acp.call("session/set_model", None, modelId="gemini-3.8-flash-high"),
+            *acp.call("session/set_config_option", None, configId="model", value="gemini-3.8-flash"),
             acp.prompt(), *acp.say("ok"), acp.stop(), acp.done()],
-            spec={"model": "gemini-3.8-flash-high", "effort": "high"})
+            spec={"model": "gemini-3.8-flash", "effort": "high"})
         self.assertEqual([e.code for e in of(events, c.Notice)], ["effort_unsupported"])
+
+    async def test_acp_sets_config_options_as_given(self) -> None:
+        async def drive(session, events) -> None:
+            await session.send(c.UserInput(text="one"))
+            await wait_for(events, c.SessionIdle)
+            report = await session.update(effort="xhigh")
+            self.assertEqual([(i.support) for i in report.items], ["native"])
+        await self.run_session([
+            *acp.started(levels=("low", "medium", "high", "xhigh")), acp.prompt("one"), *acp.say("one"), acp.stop(),
+            acp.done(), *acp.call("session/set_config_option", {"configOptions": []}, sessionId=SID,
+                                  configId="thought_level", value="xhigh")], drive=drive)
+
+    async def test_acp_refuses_unknown_level(self) -> None:
+        async def drive(session, events) -> None:
+            await session.send(c.UserInput(text="one"))
+            await wait_for(events, c.SessionIdle)
+            report = await session.update(effort="max")
+            (item,) = report.items
+            self.assertEqual((item.feature, item.support), ("update.effort", "refused"))
+            self.assertIn("low, medium, high", item.note)
+        await self.run_session([
+            *acp.started(), acp.prompt("one"), *acp.say("one"), acp.stop(), acp.done()], drive=drive)
+
+    async def test_resumed_legacy_id_passes_through(self) -> None:
+        async def drive(session, events) -> None:
+            await session.send(c.UserInput(text="one"))
+            await wait_for(events, c.SessionIdle)
+        events, _, _ = await self.run_session([
+            *acp.loaded(), *acp.call("session/set_config_option", {"configOptions": []}, configId="model",
+                                     value="gemini-3.8-flash-medium"),
+            acp.prompt("one"), *acp.say("one"), acp.stop(), acp.done()],
+            spec={"resume": SID, "model": "gemini-3.8-flash-medium"}, drive=drive)
+        self.assertEqual(of(events, c.Notice), [])
 
     async def test_resume_loads_the_conversation_without_replaying_it(self) -> None:
         events, _, _ = await self.run_session([*acp.loaded(), acp.prompt(), *acp.say("new"), acp.stop(), acp.done()],

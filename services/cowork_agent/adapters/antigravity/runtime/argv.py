@@ -27,8 +27,12 @@ COORDINATOR_REFUSED = frozenset({"accept_edits", "auto", "auto_reviewed", "bypas
 
 
 def argv(binary: str, spec: SessionSpec, *, mode: str, resume: str | None, model: str | None,
-         effort: str | None, schema_file: str | None = None) -> list[str]:
+         effort: str | None, schema_file: str | None = None,
+         aliases: Mapping[str, str | None] | None = None) -> list[str]:
     out = [binary, "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands"]
+    alias = next((i for i, level in (aliases or {}).items() if effort and level == effort), None)
+    if alias:
+        model, effort = alias, None      # agy's own id for this model at this level
     if model:
         out += ["--model", model]
     if effort:

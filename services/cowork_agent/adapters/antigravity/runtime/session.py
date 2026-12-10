@@ -192,7 +192,9 @@ class AgySession:
 
     def __init__(self, *, session_id: str, spec: SessionSpec, report: SupportReport, host: Host, binary: str,
                  folder: Path, guard: UsageGuard, prepare: Callable[[], Any] | None = None,
-                 usage_refresh: Callable[[], Any] | None = None) -> None:
+                 usage_refresh: Callable[[], Any] | None = None,
+                 models: Callable[[], Any] | None = None) -> None:
+        self._models = models
         self.id = session_id
         self.native_id = ""
         self.report = report
@@ -302,6 +304,16 @@ class AgySession:
             path = await asyncio.to_thread(transcript_file, self.native_id)
             self._thinking_tail = await asyncio.to_thread(Tail(path).skip_to_end)
 
+    async def _aliases(self, model: str | None) -> Mapping[str, str | None]:
+        """agy's own ids for the model at each level (none when agy's list can't be read)."""
+        if not (model and self._effort and self._models):
+            return {}
+        try:
+            listed = await self._models()
+        except RuntimeFailure:
+            return {}
+        return next((m.aliases for m in listed if model == m.id or model in m.aliases), {})
+
     def _missing_cwd(self) -> RuntimeFailure:
         return RuntimeFailure("spec_refused", f"the session's folder {self._spec.cwd} doesn't exist; recreate it, "
                                               "or open the session with a folder that exists")
@@ -316,8 +328,9 @@ class AgySession:
         env = await asyncio.to_thread(session_env, spec_env=spec.env, socket=self._server.path if self._server
                                       else None, label=f"agy session {self.id}")
         schema_file = await asyncio.to_thread(self._schema_file)
-        command = a.argv(self._binary, spec, mode=self._mode, resume=resume, model=self.model or spec.model,
-                         effort=self._effort, schema_file=schema_file)
+        model = self.model or spec.model
+        command = a.argv(self._binary, spec, mode=self._mode, resume=resume, model=model, effort=self._effort,
+                         schema_file=schema_file, aliases=await self._aliases(model))
         loop = asyncio.get_running_loop()
         self._init = loop.create_future()
         self._planned = None
