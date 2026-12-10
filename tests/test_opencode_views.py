@@ -106,6 +106,22 @@ def test_a_session_indexed_later_replays_from_its_start(home, monkeypatch):
     db.close()
 
 
+def test_a_backlog_past_one_batch_is_read_on_without_a_new_write(home, indexed, monkeypatch):
+    monkeypatch.setattr(visualizer_source, "BATCH", 1)
+    db = fake.create(home)
+    fake.add_session(db, fake.ROOT)
+    for n in (1, 2, 3):
+        fake.add_message(db, fake.ROOT, f"msg_{n}", "user", n, {"text": "go"})
+    db.commit()
+    feed = source(home)
+    read = []
+    for _ in range(4):
+        list(feed.poll_events())
+        read.append(feed.offsets.cursor(f"opencode/{fake.ROOT}")[2])
+    assert read == [1, 2, 3, 3]
+    db.close()
+
+
 def test_a_tool_updated_in_place_is_reported_once_with_its_target(home, indexed):
     db = fake.create(home)
     fake.add_session(db, fake.ROOT)
@@ -147,7 +163,7 @@ def test_the_old_cursors_move_once_into_the_shared_store(home, indexed):
     old = home.parent / "opencode-offsets.json"
     old.write_text(json.dumps({fake.ROOT: [fake.T0 + 1, 0, 1], "ses_bad": ["x"]}))
     feed = source(home)
-    assert not old.exists()
+    assert not old.exists() and json.loads(old.with_name("opencode-offsets.json.moved").read_text())[fake.ROOT] == [fake.T0 + 1, 0, 1]
     moved = json.loads((home.parent / "offsets.json").read_text())["cursors"]
     assert moved == {f"opencode/{fake.ROOT}": [fake.T0 + 1, 0, 1]}
     assert list(feed.poll_events()) == []

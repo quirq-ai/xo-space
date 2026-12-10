@@ -49,7 +49,7 @@ class Source(ActivitySource):
                 self.offsets.move(f"{self.name}/{native}", cursor)
         try:
             self.offsets.flush()
-            old.unlink()
+            old.replace(old.with_name(old.name + ".moved"))     # kept, so a rollback can put it back
         except OSError as error:
             logger.warning("opencode source: old cursors not moved: %s", error)
 
@@ -74,4 +74,5 @@ class Source(ActivitySource):
                 entries += [(created, item) for item in history.message_items(db, (id, kind, created, blob), cwd)]
         moved = [parts[-1][1], parts[-1][0]] if parts else [updated, part]
         moved.append(messages[-1][0] if messages else message)
-        return cwd, [item for _, item in sorted(entries, key=lambda e: e[0])], moved
+        more = len(parts) == BATCH or len(messages) == BATCH
+        return cwd, [item for _, item in sorted(entries, key=lambda e: e[0])], moved, more

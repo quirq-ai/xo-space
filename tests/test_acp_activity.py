@@ -28,7 +28,7 @@ class Rows(ActivitySource):
 
     def __init__(self, offsets):
         super().__init__(offsets)
-        self.rows, self.asked, self.version = [], [], 1
+        self.rows, self.asked, self.version, self.batch = [], [], 1, 100
 
     def stamp(self):
         return self.version
@@ -36,7 +36,8 @@ class Rows(ActivitySource):
     def changes(self, native, cursor):
         self.asked.append(cursor)
         start = cursor[0] if cursor else 0
-        return "/work", self.rows[start:], [len(self.rows)]
+        end = min(start + self.batch, len(self.rows))
+        return "/work", self.rows[start:end], [end], end < len(self.rows)
 
 
 def test_a_cursor_reader_is_asked_only_when_its_stamp_moves(tmp_path, indexed):
@@ -68,14 +69,34 @@ def test_the_cursor_is_written_only_when_it_moved(tmp_path, indexed):
 def test_an_item_read_again_is_reported_once_and_the_memory_is_bounded(tmp_path, indexed, monkeypatch):
     monkeypatch.setattr(history, "EMITTED_PER_SESSION", 2)
     source = Rows(OffsetStore(tmp_path / "offsets.json"))
-    source.changes = lambda native, cursor: ("/work", [item("t1", "tool_call", tool="shell")], [1])
+    source.changes = lambda native, cursor: ("/work", [item("t1", "tool_call", tool="shell")], [1], False)
     assert [type(e) for e in source.poll_events()] == [events.SessionFirstSeen, events.ToolUseObserved]
     source.version += 1
     assert list(source.poll_events()) == []
-    source.changes = lambda native, cursor: ("/work", [item(f"t{n}", "tool_call", tool="shell") for n in (2, 3)], [3])
+    source.changes = lambda native, cursor: ("/work", [item(f"t{n}", "tool_call", tool="shell") for n in (2, 3)], [3], False)
     source.version += 1
     assert len(list(source.poll_events())) == 2
     assert list(source._emitted["s1"]) == ["t2", "t3"]
+
+
+def test_a_backlog_is_read_on_without_a_new_write_until_it_is_caught_up(tmp_path, indexed):
+    source = Rows(OffsetStore(tmp_path / "offsets.json"))
+    source.rows, source.batch = [item(f"a{n}") for n in range(5)], 2
+    for _ in range(4):
+        list(source.poll_events())
+    assert source.asked == [None, [2], [4]]
+
+
+def test_a_session_indexed_after_the_last_write_is_read(tmp_path, monkeypatch):
+    rows = [("work", "k", {"nativeSessionId": "s1"})]
+    monkeypatch.setattr(history, "iter_sessionslist_rows", lambda backend: iter(rows))
+    monkeypatch.setattr(history, "xo_projects_root", lambda: Path("/"))
+    source = Rows(OffsetStore(tmp_path / "offsets.json"))
+    source.rows = [item("u1", "input")]
+    list(source.poll_events())
+    rows.append(("work", "k", {"nativeSessionId": "s2"}))
+    assert [type(e) for e in source.poll_events()] == [events.SessionFirstSeen, events.MessageObserved]
+    assert source.asked == [None, [1], None]
 
 
 def test_a_busy_store_is_tried_again_next_tick(tmp_path, indexed):

@@ -57,7 +57,7 @@ def read_page(native_id, path: Path, decode, *, after=None, limit=50):
 
 
 class ActivitySource:
-    # tails files() through decode(), or reads changes(native, cursor) -> (cwd, records, cursor) gated by stamp()
+    # tails files() through decode(), or reads changes(native, cursor) -> (cwd, records, cursor, more) gated by stamp()
     def __init__(self, offsets=None):
         self.offsets = offsets or jsonl_tail.OffsetStore()
         self._seen = set()
@@ -94,8 +94,11 @@ class ActivitySource:
 
     def _changed(self, indexed):
         stamp = self.stamp() if callable(getattr(self, "stamp", None)) else None
-        if stamp is not None and stamp == self._stamp:
+        # the sessions read are part of the stamp: one indexed after the store's last write is still read
+        seen = None if stamp is None else (stamp, frozenset(indexed))
+        if seen is not None and seen == self._stamp:
             return
+        behind = False
         for native in indexed:
             key = f"{self.name}/{native}"
             try:
@@ -105,10 +108,12 @@ class ActivitySource:
                 return
             if found is None:
                 continue
-            cwd, records, cursor = found
+            cwd, records, cursor, more = found
             yield native, cwd, [r for r in records if r is not None and r.ts and self._first(native, r.id)]
             self.offsets.move(key, cursor)
-        self._stamp = stamp
+            behind = behind or more
+        # a full batch leaves rows past its cursor: the stamp is kept only once every session has caught up
+        self._stamp = None if behind else seen
 
     def _first(self, native, item_id):
         # a row read again once it changes repeats its items: each is reported once
