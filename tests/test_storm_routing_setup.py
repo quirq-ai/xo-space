@@ -250,25 +250,31 @@ class CatalogToolTests(SetupTestCase):
         self.assertIn("haiku", [m["id"] for m in again["models"]])
         self.assertEqual(self.probes(), 1)                              # the first call's read ran on and answered it
 
-    async def test_after_a_restart_a_bounded_read_gets_the_saved_list_while_the_warm_up_reads(self) -> None:
-        """M1: right after a restart, a coordinator's bounded read needn't wait out a cold probe for its
-        preset's effort: the last run's saved list answers while the warm-up reads anew."""
+    async def test_after_a_restart_a_bounded_read_gets_the_saved_list_and_a_live_read_waits(self) -> None:
+        """M1: right after a restart a bounded read (a coordinator's preset) gets the last run's saved list at once,
+        whoever runs the probe; a live read (a pin's check) still waits for the CLI's answer."""
         await self.boot()
         self.kit.scenario(SLOW_PROBE)                           # installed first: the binary is part of the key
         await self.chats.thread_catalog()                       # a run that read the list, so it's saved
         probe = self.kit.engine.runtime(AGENT)._models
         probe.forget()
         probe._saved = kept_check._UNREAD                       # as after a restart: nothing in memory
-        warm = self.chats.warm_catalogs()
-        await self.settle(lambda: self.probes() == 2)           # the warm-up's own probe runs (slow)
         with mock.patch.object(storm_chats, "CATALOG_WAIT_S", SHORT_WAIT_S):
             began = asyncio.get_running_loop().time()
             catalog = await self.chats.thread_catalog(bounded=True)
             self.assertLess(asyncio.get_running_loop().time() - began, SHORT_WAIT_S)
         self.assertIn("haiku", [m.id for m in catalog.models])
         self.assertEqual(Intelligence().informed(catalog).efforts, catalog.efforts(None))
-        await warm
-        self.assertEqual(self.probes(), 2)                      # the saved list started no probe of its own
+        with mock.patch.object(storm_chats, "CATALOG_WAIT_S", SHORT_WAIT_S):
+            began = asyncio.get_running_loop().time()
+            coordinator = await self.coordinator(await self.project())
+            self.assertLess(asyncio.get_running_loop().time() - began, SHORT_WAIT_S + 1)
+        spec = json.loads(self.rows("SELECT spec FROM sessions WHERE id = ?", (coordinator,))[0][0])
+        self.assertEqual(spec["effort"], "low")                 # the project coordinator preset's, not the CLI's own
+        live = await storm_chats.read_catalog(self.kit.engine.runtime(AGENT), self.kit.engine.catalogs)
+        self.assertIn("haiku", [m.id for m in live.models])
+        self.assertEqual(self.probes(), 2)                      # the shared read's probe, which the live read joined
+        self.assertIsNone(probe._saved)                         # this run's answer stands from now on
 
     async def test_an_empty_catalog_is_one_nothing_can_be_chosen_from(self) -> None:
         await self.boot()

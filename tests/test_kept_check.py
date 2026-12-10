@@ -137,7 +137,7 @@ class KeptProbeTest(unittest.IsolatedAsyncioTestCase):
             return outcome
         return run
 
-    async def test_a_saved_answer_serves_waiters_after_a_restart_until_the_probe_answers(self) -> None:
+    async def test_a_saved_answer_serves_only_saved_only_reads_until_this_run_answers(self) -> None:
         listed = [ModelInfo(id="big", is_default=True, aliases={"big-x": "high"}, context_window=200,
                             effort_options=(EffortOption(id="low", label="Low", description="fast"),
                                             EffortOption(id="high", label="High")))]
@@ -148,15 +148,24 @@ class KeptProbeTest(unittest.IsolatedAsyncioTestCase):
                 await KeptProbe("the list", persist="rt-models", retry_after_s=0).get(
                     ("bin", 1), self.probe(RuntimeFailure("timeout", "no")))
             after, gate = KeptProbe("the list", persist="rt-models", restore=saved_models), asyncio.Event()
+            runs = len(self.runs)
+            with kept_check.saved_only():
+                self.assertEqual(await after.get(("bin", 1), self.probe(["unused"])), listed)   # read back whole
+                with self.assertRaises(RuntimeFailure):    # another key: nothing saved, and no probe started
+                    await after.get(("bin", 2), self.probe(["unused"]))
+            self.assertEqual(len(self.runs), runs)
             first = asyncio.ensure_future(after.get(("bin", 1), self.probe(["fresh"], gate=gate)))
-            await asyncio.sleep(0.05)
-            self.assertEqual(await after.get(("bin", 1), self.probe(["unused"])), listed)   # at once, read back whole
-            moved = asyncio.ensure_future(after.get(("bin", 2), self.probe(["other"])))    # another key: its own probe
-            self.assertEqual(await moved, ["other"])
+            waiter = asyncio.ensure_future(after.get(("bin", 1), self.probe(["unused"])))   # a live read waits
             gate.set()
-            self.assertEqual(await first, ["fresh"])          # the first caller waits for the probe itself
-            self.assertEqual(await after.get(("bin", 1), self.probe(["later"])), ["fresh"])
+            self.assertEqual((await first, await waiter), (["fresh"], ["fresh"]))
+            with kept_check.saved_only():
+                self.assertEqual(await after.get(("bin", 1), self.probe(["unused"])), ["fresh"])
             self.assertNotIn("bin", Path(folder, "rt-models.json").read_text())             # the key as a digest
+            failing = KeptProbe("the list", persist="rt-models", restore=saved_models, retry_after_s=0)
+            with self.assertRaises(RuntimeFailure):
+                await failing.get(("bin", 1), self.probe(RuntimeFailure("timeout", "no")))
+            with kept_check.saved_only(), self.assertRaises(RuntimeFailure):    # a failure clears the saved answer
+                await failing.get(("bin", 1), self.probe(["unused"]))
 
     async def test_an_answer_is_kept_until_the_key_moves_and_a_failure_only_a_while(self) -> None:
         kept = self.kept(retry_after_s=30)

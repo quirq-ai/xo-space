@@ -10,12 +10,14 @@ is pure; ``Catalogs`` (one per engine) reads a runtime's and keeps its last good
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import threading
 from dataclasses import dataclass
 from typing import Any, Iterable
 
 from services.cowork_agent.adapters import contract as c
+from services.cowork_agent.adapters.kept_check import saved_only
 from services.cowork_agent.adapters.contract import Effort, EffortOption, ModelInfo, effort_id_ok
 
 
@@ -151,17 +153,17 @@ class Catalog:
 
 
 class Catalogs:
-    """Each runtime's last good catalog (one store per engine): every read goes through ``read``, and a read that
-    lists models is kept, for views that label an effort without waiting on a CLI."""
+    """Each runtime's last good catalog, one store per engine, for labels that can't wait on a CLI."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()           # /api/models reads on worker threads
         self._kept: dict[str, Catalog] = {}
 
-    async def read(self, runtime: c.Runtime, agent: str | None = None) -> Catalog:
-        """The runtime's catalog now (its ``RuntimeFailure`` raised as is); an empty read keeps the last good one.
-        ``agent``: the name it is kept under, when not ``runtime.name``."""
-        catalog = Catalog.of(agent or runtime.name, await runtime.models())
+    async def read(self, runtime: c.Runtime, agent: str | None = None, *, saved: bool = False) -> Catalog:
+        """The runtime's catalog now; ``saved``: only what it already has or saved last run, never a probe."""
+        with saved_only() if saved else contextlib.nullcontext():
+            models = await runtime.models()
+        catalog = Catalog.of(agent or runtime.name, models)
         if catalog.models:
             with self._lock:
                 self._kept[catalog.agent] = catalog

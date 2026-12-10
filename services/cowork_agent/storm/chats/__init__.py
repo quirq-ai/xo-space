@@ -15,6 +15,7 @@ fails plainly.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -135,8 +136,7 @@ def pid_keys(pids: Mapping[str, str | None], holders: Mapping[str, str]) -> dict
 
 
 async def read_catalog(runtime: c.Runtime, catalogs: Catalogs | None = None) -> Catalog:
-    """The runtime's catalog, kept in ``catalogs`` (the engine's); ``ChatRefused`` (503) when its models can't be
-    read now."""
+    """The runtime's catalog, kept in ``catalogs``; ``ChatRefused`` (503) when its models can't be read now."""
     try:
         return await (catalogs or Catalogs()).read(runtime)
     except c.RuntimeFailure as exc:
@@ -660,21 +660,15 @@ class Chats:
         return await self.catalog(default_runtime(), THREAD_PURPOSE, bounded=bounded)
 
     async def catalog(self, agent: str, purpose: str, *, bounded: bool = False) -> Catalog:
-        """``agent``'s catalog; ``ChatRefused`` when it has no runtime or its
-        models can't be read now. ``bounded`` waits at most
-        ``CATALOG_WAIT_S`` (then ``catalog_slow``): the read is one task per
-        agent the chats own, shared by such callers, so a waiter that gives
-        up never cancels a slow models probe and the next caller gets its
-        answer."""
+        """``agent``'s catalog (``ChatRefused`` when it can't be read now). ``bounded``, for what only informs: while
+        the read shared per agent runs, the list the runtime saved last run, else at most ``CATALOG_WAIT_S``."""
         runtime = self._runtime(agent, purpose)
         if not bounded:
             return await read_catalog(runtime, self.engine.catalogs)
-        read = self._catalog_reads.get(agent)
-        if read is None or read.done():
-            read = self.spawn(self._catalog_outcome(runtime, self.engine.catalogs), f"catalog:{agent}")
-            if read is None:
-                raise EngineUnavailable("engine_not_running", "Storm's chats have stopped; retry shortly.")
-            self._catalog_reads[agent] = read
+        read = self._shared_read(agent, runtime)
+        if not read.done():
+            with contextlib.suppress(c.RuntimeFailure, TimeoutError):
+                return await asyncio.wait_for(self.engine.catalogs.read(runtime, saved=True), CATALOG_WAIT_S)
         try:
             outcome = await asyncio.wait_for(asyncio.shield(read), CATALOG_WAIT_S)
         except TimeoutError:
@@ -684,14 +678,23 @@ class Chats:
             raise outcome
         return outcome
 
+    def _shared_read(self, agent: str, runtime: c.Runtime) -> asyncio.Task:
+        """One live read per agent, owned by the chats, so a caller that stops waiting never cancels the probe."""
+        read = self._catalog_reads.get(agent)
+        if read is None or read.done():
+            read = self.spawn(self._catalog_outcome(runtime, self.engine.catalogs), f"catalog:{agent}")
+            if read is None:
+                raise EngineUnavailable("engine_not_running", "Storm's chats have stopped; retry shortly.")
+            self._catalog_reads[agent] = read
+        return read
+
     def warm_catalogs(self) -> asyncio.Task | None:
-        """Read every allowed, signed-in runtime's catalog in the background (at start), one runtime at a time;
-        a bounded read meanwhile gets the runtime's saved list at once, if it saved one. Failures are logged."""
+        """Read every allowed, signed-in runtime's catalog in the background at start, each bounded; failures are logged."""
         return self.spawn(self._warm_catalogs(), "catalog-warm")
 
     async def _warm_catalogs(self) -> None:
         policy = await self.runtime_policy(None)
-        for agent in runtime_providers():       # each read ends before the next CLI starts
+        for agent in runtime_providers():       # one at a time, each at most CATALOG_WAIT_S; a slow read goes on
             if policy.permits(agent) and self.engine.runtime(agent) is not None:
                 try:
                     await self._warm_catalog(agent)
@@ -704,7 +707,11 @@ class Chats:
             runtime = self._runtime(agent, purpose)
             info = await runtime.describe()
             if info.cli_path and info.logged_in:
-                await read_catalog(runtime, self.engine.catalogs)     # unbounded: the next runtime waits for it
+                outcome = await asyncio.wait_for(asyncio.shield(self._shared_read(agent, runtime)), CATALOG_WAIT_S)
+                if isinstance(outcome, ChatRefused):
+                    raise outcome
+        except TimeoutError:
+            pass                                # the shared read runs on and is kept
         except ChatRefused as exc:
             log.info("storm chats: %s's catalog wasn't warmed (%s): %s", agent, exc.code, exc.message)
         except (ServiceError, c.RuntimeFailure) as exc:

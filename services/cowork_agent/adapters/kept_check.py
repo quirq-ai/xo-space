@@ -10,14 +10,15 @@ when it is called is returned but not kept. Not warmed at boot (owner, 11-27).
 
 ``KeptProbe`` is the same rule for a check that is a coroutine (a probe a
 runtime runs through its ``Launcher``), shared across threads and event loops;
-with ``persist`` its last answer is saved, so a restart's callers needn't wait
-on the first probe.
+with ``persist`` its last answer is saved, for a ``saved_only`` read after a restart.
 """
 
 from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
+import contextvars
 import dataclasses
 import hashlib
 import json
@@ -40,6 +41,17 @@ RETRY_AFTER_S = 30.0
 #: Where a ``persist`` probe's last answer is saved, one ``<name>.json`` each (a cache: safe to delete).
 SAVED_DIR = "kept-probes"
 _UNREAD = object()
+_SAVED_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("kept_probe_saved_only", default=False)
+
+
+@contextlib.contextmanager
+def saved_only():
+    """Within it a ``KeptProbe`` starts and waits on nothing: its answer in memory, else the last run's saved one."""
+    token = _SAVED_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _SAVED_ONLY.reset(token)
 
 
 def _digest(key: Hashable) -> str:
@@ -172,8 +184,7 @@ class KeptProbe(Generic[T]):
     answer is also read again after that long (None: only when the key
     moves). The durations may be callables, read when used. ``forget`` never waits: a probe
     running then is neither kept nor shared with a caller after it. ``persist`` (a file name) saves each
-    answer with a digest of its key (``restore`` reads one back); after a restart, a caller that would wait
-    on the first probe under that same key gets the saved answer at once, and the probe's answer replaces it."""
+    answer under a digest of its key, read back by ``restore`` for ``saved_only`` callers until this run answers."""
 
     def __init__(self, what: str, *, retry_after_s: float | Callable[[], float] = RETRY_AFTER_S,
                  answer_for_s: float | Callable[[], float] | None = None,
@@ -201,6 +212,8 @@ class KeptProbe(Generic[T]):
                                         _value(self._answer_for_s)) else None
             if kept is not None and kept[3] and fresh:
                 kept = None
+            if _SAVED_ONLY.get():
+                return self._saved_answer(key, kept)
             shared = None
             if kept is None:
                 running = self._running
@@ -217,8 +230,6 @@ class KeptProbe(Generic[T]):
                                                f"{_value(self._retry_after_s):g} s; not asked again yet)",
                                  retryable=True)
         if shared is not None:
-            if self._saved is not None and self._saved[0] == _digest(key):
-                return self._saved[1]           # the last run's answer under this key, while the probe reads anew
             return await self._wait(shared)
         try:
             outcome = await probe()
@@ -226,6 +237,8 @@ class KeptProbe(Generic[T]):
             failure = exc if isinstance(exc, RuntimeFailure) else RuntimeFailure(
                 "timeout", f"reading {self._what} was cancelled; ask again", retryable=True)
             self._settle(mine, epoch, (key, exc, self._clock(), False) if isinstance(exc, RuntimeFailure) else None)
+            if isinstance(exc, RuntimeFailure) and self._persist:
+                self._saved = None              # the CLI now fails: the last run's answer no longer stands in
             mine.set_exception(failure)
             raise
         self._settle(mine, epoch, (key, outcome, self._clock(), True))
@@ -234,6 +247,13 @@ class KeptProbe(Generic[T]):
             self._saved = None                  # this run's answer stands in memory from now on
             await asyncio.to_thread(_write_saved, self._persist, _digest(key), outcome)
         return outcome
+
+    def _saved_answer(self, key: Hashable, kept: tuple | None) -> T:
+        if kept is not None and kept[3]:
+            return kept[1]
+        if self._persist and isinstance(self._saved, tuple) and self._saved[0] == _digest(key):
+            return self._saved[1]
+        raise RuntimeFailure("timeout", f"{self._what} has no answer yet", retryable=True)
 
     def _settle(self, mine: concurrent.futures.Future, epoch: int, kept: tuple | None) -> None:
         with self._lock:
