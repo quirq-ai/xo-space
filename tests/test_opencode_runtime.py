@@ -228,8 +228,27 @@ def test_open_applies_model_and_effort(monkeypatch, home):
         *cases.handshake(configured=cases.options(efforts=("low", "high"))),
         *base.call("session/set_config_option", {"configOptions": chosen}, configId="model", value="fake/m2"),
         *base.call("session/set_config_option", {"configOptions": chosen}, configId="effort", value="high")])
-    _, session = opened(home, model="fake/m2", effort="xhigh")
+    _, session = opened(home, model="fake/m2", effort="high")
     assert (session.spec.model, session.spec.effort) == ("fake/m2", "high")
+
+
+def test_open_refuses_unlisted_effort(monkeypatch, home):
+    chosen = cases.options(current="fake/m2", efforts=("low", "high"))
+    installed(monkeypatch, home, [
+        *cases.handshake(configured=cases.options(efforts=("low", "high"))),
+        *base.call("session/set_config_option", {"configOptions": chosen}, configId="model", value="fake/m2")])
+    with pytest.raises(c.RuntimeFailure) as refused:
+        opened(home, model="fake/m2", effort="medium")
+    assert (refused.value.code, refused.value.message) == ("spec_refused", "fake/m2 offers low, high")
+
+
+def test_open_last_used_drift_drops_effort_with_notice(monkeypatch, home):
+    installed(monkeypatch, home, cases.handshake(configured=cases.options(efforts=("low", "high"))))
+    _, session = opened(home, effort="medium")
+    assert session.spec.effort is None
+    notices = [e for e in session._events._queue if isinstance(e, c.Notice)]
+    assert [n.code for n in notices] == ["effort_unsupported"]
+    assert "fake/m1 offers low, high" in notices[0].message
 
 
 def test_models_from_config_options(monkeypatch, home):
@@ -270,6 +289,7 @@ def test_history_is_read_from_the_db(monkeypatch, home):
 def probe_steps(models=cases.options()):
     return [*base.call("initialize", {"protocolVersion": 1, "authMethods": []}),
             *base.call("session/new", {"sessionId": base.SID, "configOptions": models}, mcpServers=[]),
+            *(cases.per_model(models) if models else []),
             *base.call("session/delete", {}, sessionId=base.SID)]
 
 
@@ -302,3 +322,77 @@ def test_an_auth_error_from_session_new_is_auth_required(monkeypatch, home):
     with pytest.raises(c.RuntimeFailure) as failed:
         opened(home)
     assert failed.value.code == "auth_required" and "opencode auth login" in failed.value.message
+
+
+DEEPSEEK, MIMO = "opencode/deepseek", "opencode/mimo"
+TWO = (("opencode/deepseek", "DeepSeek"), ("opencode/mimo", "MiMo"))
+
+
+def probe_per_model(*, stall=None):
+    models = cases.options(TWO, current=DEEPSEEK)
+    replies = {DEEPSEEK: cases.options(TWO, current=DEEPSEEK, efforts=("default", "low", "high", "max")),
+               MIMO: cases.options(TWO, current=MIMO)}
+    steps = [*base.call("initialize", {"protocolVersion": 1, "authMethods": []}),
+             *base.call("session/new", {"sessionId": base.SID, "configOptions": models}, mcpServers=[])]
+    for model, reply in replies.items():
+        if model == stall:
+            steps.append({"sleep": 5})
+            break
+        steps += base.call("session/set_config_option", {"configOptions": reply}, configId="model", value=model)
+    return [*steps, *base.call("session/delete", {}, sessionId=base.SID)]
+
+
+def models_of(monkeypatch, home, steps, runtime=None):
+    fake = install("opencode", home / "bin", scenario(steps, argv=cases.probes()))
+    monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
+    return asyncio.run((runtime or OpencodeRuntime()).models())
+
+
+def test_probe_reads_efforts_per_model(monkeypatch, home):
+    deepseek, mimo = models_of(monkeypatch, home, probe_per_model())
+    assert (deepseek.efforts, deepseek.takes_effort) == (("low", "high", "max"), True)
+    assert (mimo.efforts, mimo.takes_effort) == ((), False)
+
+
+def test_probe_partial_on_timeout(monkeypatch, home):
+    monkeypatch.setattr("services.cowork_agent.adapters.opencode.runtime.probe.TIMEOUT_S", 1)
+    monkeypatch.setattr("services.cowork_agent.adapters.opencode.runtime.probe.PER_MODEL_S", 0.5)
+    runtime = OpencodeRuntime()
+    deepseek, mimo = models_of(monkeypatch, home, probe_per_model(stall=MIMO), runtime)
+    assert deepseek.efforts == ("low", "high", "max") and (mimo.efforts, mimo.takes_effort) == ((), False)
+    assert runtime._unread == 1
+
+
+def test_probe_leaves_model_json_alone(monkeypatch, home):
+    state = home / "xdg" / "opencode"
+    state.mkdir(parents=True)
+    (state / "model.json").write_bytes(b'{"recent":[{"providerID":"opencode","modelID":"mimo"}]}\n')
+    monkeypatch.setenv("XDG_STATE_HOME", str(home / "xdg"))
+    models_of(monkeypatch, home, probe_per_model())
+    assert (state / "model.json").read_bytes() == b'{"recent":[{"providerID":"opencode","modelID":"mimo"}]}\n'
+
+
+def test_default_follows_model_json(monkeypatch, home):
+    state = home / "xdg" / "opencode"
+    state.mkdir(parents=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(home / "xdg"))
+    fake = install("opencode", home / "bin", scenario(probe_per_model(), argv=cases.probes()))
+    monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
+    runtime = OpencodeRuntime()
+
+    def default(model):
+        (state / "model.json").write_text(json.dumps({"recent": [{"providerID": "opencode", "modelID": model}]}))
+        return [m.id for m in asyncio.run(runtime.models()) if m.is_default]
+    assert default("deepseek") == [DEEPSEEK]
+    assert default("mimo") == [MIMO]
+    assert len([run for run in fake.invocations() if run["argv"] == ["acp"]]) == 1
+
+
+def test_default_without_model_json(monkeypatch, home):
+    monkeypatch.setenv("XDG_STATE_HOME", str(home / "nothing"))
+    assert [m.id for m in models_of(monkeypatch, home, probe_per_model()) if m.is_default] == [DEEPSEEK]
+
+
+def test_models_feature_says_default_is_last_used():
+    feature = OpencodeRuntime().features().features["models"]
+    assert (feature.support, feature.behaviour) == ("native", "default_is_last_used")

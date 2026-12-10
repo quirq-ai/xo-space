@@ -33,9 +33,17 @@ def probes(version: str = acp.VERSION) -> list[dict[str, Any]]:
     return [answer(["--version"], version)]
 
 
+def per_model(listed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    steps = []
+    for model in listed[0]["options"]:
+        steps += base.call("session/set_config_option", {"configOptions": listed}, configId="model", value=model["value"])
+    return steps
+
+
 def catalog() -> dict[str, Any]:
     return scenario([*base.call("initialize", {"protocolVersion": 1, "authMethods": []}),
                      *base.call("session/new", {"sessionId": base.SID, "configOptions": options()}, mcpServers=[]),
+                     *per_model(options()),
                      *base.call("session/delete", {}, sessionId=base.SID)], argv=probes())
 
 

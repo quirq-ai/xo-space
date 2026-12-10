@@ -23,7 +23,7 @@ STOPPED = "The turn was stopped"
 UNLOADED = "OpenCode unloaded XO's plugin, so XO can no longer review its calls. Start a new session."
 EXIT_GRACE_S = 0.5
 OWN_MODES = ("auto", "bypass")
-EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+EFFORT_OPTION = "effort"
 DELETE_TIMEOUT_S = 5
 INJECTED_SETTLE_S = 0.2     # the gate and ACP's stdout are not ordered: chunks still in flight land in the turn
 LIVE = ("idle", "running", "waiting_host")
@@ -410,17 +410,18 @@ class OpencodeSession(AcpSession):
         return c.SupportReport(items=tuple(items))
 
     async def _update_effort(self, asked):
-        offered = next((o.get("options") for o in self._options if o.get("id") == "effort"), None) or []
-        values = {o.get("value") for o in offered if isinstance(o, dict)}
-        ranked = [v for v in EFFORT_ORDER[:EFFORT_ORDER.index(asked) + 1] if v in values]
-        if not ranked:
-            self._emit(c.Notice, code="effort_unsupported",
-                       message=f"{self.spec.model or 'This model'} offers no reasoning effort at or below {asked}")
-            return c.SupportItem(feature="update.effort", support="ignored", mechanism="none", enforced_by="none",
-                             note=f"no effort option at or below {asked}")
-        await self._set_option("effort", ranked[-1])
-        self.spec = replace(self.spec, effort=ranked[-1])
+        offered = next((o.get("options") for o in self._options if o.get("id") == EFFORT_OPTION), None) or []
+        listed = [o["value"] for o in offered if isinstance(o, dict) and isinstance(o.get("value"), str)]
+        if asked not in listed:
+            model = next((o.get("currentValue") for o in self._options if o.get("id") == "model"), None) or self.spec.model or "This model"
+            return c.SupportItem(feature="update.effort", support="refused", mechanism="none", enforced_by="none",
+                             note=f"{model} offers {', '.join(listed) or 'no effort'}")
+        await self._set_option(EFFORT_OPTION, asked)
+        self.spec = replace(self.spec, effort=asked)
         return c.SupportItem(feature="update.effort", support="native", mechanism="session/set_config_option effort", enforced_by="cli")
+
+    def notify(self, code, message):
+        self._emit(c.Notice, code=code, message=message)
 
     async def _set_option(self, config_id, value):
         result = await self.call("session/set_config_option",

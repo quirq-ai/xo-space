@@ -54,6 +54,8 @@ def check(base_check, spec: c.SessionSpec) -> c.SupportReport:
 def features(listed: c.FeatureList) -> c.FeatureList:
     native = {key: c.FeatureSupport(support="native") for key in
               ("add_dirs", "isolation", "runs.stop", "update.model", "update.effort", "input.images")}
+    native["models"] = c.FeatureSupport(support="native", behaviour="default_is_last_used",
+                                        note="OpenCode's default is the model it used last")
     native["persist"] = c.FeatureSupport(support="emulated", note="A session that isn't kept is deleted when it closes")
     native["permissions.auto"] = c.FeatureSupport(support="native", note="approves all not denied; no classifier")
     return replace(listed, features={**listed.features, **native})

@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+import os
 import shutil
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 from services.cowork_agent.acp.runtime import AcpRuntime
@@ -23,6 +25,7 @@ from services.cowork_agent.adapters.opencode.runtime.session import UNLOADED, Op
 PLUGIN = Path(__file__).with_name("plugin")
 MODELS_FAILURE_TTL_S = 30
 KEEP_WAITING_S = 5
+MODEL_STATE = Path("opencode") / "model.json"
 COMMS_WAIT_S = 10
 COMMS_POLL_S = 0.25
 
@@ -42,7 +45,9 @@ class OpencodeRuntime(AcpRuntime):
     def __init__(self):
         super().__init__()
         self._models = KeptProbe[list[c.ModelInfo]]("OpenCode's model list", retry_after_s=MODELS_FAILURE_TTL_S,
-                                                       wait_s=probe.TIMEOUT_S + probe.DELETE_TIMEOUT_S + KEEP_WAITING_S)
+                                                       wait_s=probe.MAX_PROBE_S + probe.DELETE_TIMEOUT_S + KEEP_WAITING_S,
+            answer_for_s=lambda: MODELS_FAILURE_TTL_S if self._unread else None)
+        self._unread = 0
 
     @property
     def config_globs(self):
@@ -75,8 +80,20 @@ class OpencodeRuntime(AcpRuntime):
 
         async def read():
             with tempfile.TemporaryDirectory(prefix="xo-opencode-probe-") as folder:
-                return await probe.models(binary, cwd=folder)
-        return list(await self._models.get(key, read))
+                found, self._unread = await probe.models(binary, cwd=folder)
+                return found
+        listed = list(await self._models.get(key, read))
+        last = await asyncio.to_thread(self._last_used)
+        return [replace(m, is_default=m.id == last) for m in listed] if last else listed
+
+    @staticmethod
+    def _last_used():
+        state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / MODEL_STATE
+        try:
+            recent = json.loads(state.read_text(encoding="utf-8"))["recent"][0]
+            return f"{recent['providerID']}/{recent['modelID']}"
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            return None
 
     def _write_session_files(self, spec, gate):
         plugin = Path(shutil.copytree(PLUGIN, gate.folder / "plugin"))     # OpenCode loads a plugin directory, not a file
@@ -119,7 +136,13 @@ class OpencodeRuntime(AcpRuntime):
                 raise c.RuntimeFailure("spec_refused", UNLOADED)
             await self._require_comms(spec, gate)
             if spec.model or spec.effort:
-                await session.update(model=spec.model, effort=spec.effort)
+                report = await session.update(model=spec.model, effort=spec.effort)
+                refused = next((i for i in report.items if i.feature == "update.effort" and i.support == "refused"), None)
+                if refused and spec.model:
+                    raise c.RuntimeFailure("spec_refused", refused.note)
+                if refused:     # OpenCode's last used model may have moved since the catalog was read
+                    session.spec = replace(session.spec, effort=None)
+                    session.notify("effort_unsupported", f"{refused.note}; started without an effort")
             if spec.model:
                 self._require_model(spec.model, session)
         except c.RuntimeFailure as error:

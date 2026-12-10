@@ -353,25 +353,23 @@ class OpencodeControlTests(unittest.IsolatedAsyncioTestCase):
     async def test_update_uses_set_config_option(self):
         cli = OpencodeCli(options=[effort_option("low", "medium", "high")])
         _cli, _host, session = await self.make("ask", cli=cli)
-        report = await session.update(model="fake/m2", effort="xhigh")
+        report = await session.update(model="fake/m2", effort="high")
         self.assertEqual([m["params"] for m in cli.wire], [
             {"sessionId": "native-1", "configId": "model", "value": "fake/m2"},
             {"sessionId": "native-1", "configId": "effort", "value": "high"}])
         self.assertEqual([(i.feature, i.support) for i in report.items], [("update.model", "native"), ("update.effort", "native")])
         self.assertEqual((session.spec.model, session.spec.effort), ("fake/m2", "high"))
 
-    async def test_update_effort_below_every_offer_is_ignored(self):
-        cli = OpencodeCli(options=[effort_option("medium", "high")])
+    async def test_update_effort_refuses_unlisted(self):
+        cli = OpencodeCli(options=[effort_option("low", "high", "max")])
         _cli, _host, session = await self.make("ask", cli=cli, spec_args={"model": "fake/m1"})
         await session.update(model="fake/m1")
         cli.wire.clear()
-        report = await session.update(effort="low")
+        report = await session.update(effort="medium")
         self.assertEqual(cli.wire, [])
-        self.assertEqual([(i.feature, i.support) for i in report.items], [("update.effort", "ignored")])
+        self.assertEqual([(i.feature, i.support) for i in report.items], [("update.effort", "refused")])
+        self.assertIn("offers low, high, max", report.items[0].note)
         self.assertIsNone(session.spec.effort)
-        notice = [e async for e in self.drain(session) if isinstance(e, c.Notice)]
-        self.assertEqual([n.code for n in notice], ["effort_unsupported"])
-        self.assertIn("fake/m1", notice[0].message)
 
     async def drain(self, session):
         await session.close(1)
