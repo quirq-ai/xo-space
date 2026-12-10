@@ -89,7 +89,10 @@ class CatchUpTests(CommsTestCase):
         self.assertEqual(event, {"id": self.chat["id"], **marked})
         await self.call(self.thread_token, "reply", text="More.")
         moved = (await self.http.put(f"{self.url}/seen", json={"seen_seq": 10**9})).json()["seen"]
-        self.assertEqual(moved["seen_seq"], self.rows("SELECT max(seq) FROM events WHERE type <> 'chat.seen'")[0][0])
+        # As above: the newest event before the mark's own chat.seen, not the newest now.
+        self.assertEqual(moved["seen_seq"], self.rows(
+            "SELECT max(seq) FROM events WHERE type <> 'chat.seen' AND seq < (SELECT max(seq) FROM events "
+            "WHERE type = 'chat.seen')")[0][0])
 
     async def test_a_thread_shows_its_summary_and_git_state(self) -> None:
         thread = (await self.http.get(f"{self.url}/threads/{self.ts}")).json()

@@ -69,9 +69,11 @@ class _Timers(CommsTestCase):
         await storm_jobs.current().running()
         self.loop: TimerLoop = storm_jobs.current().timers
         self.passes = 0
+        self.starts = 0
         run = self.loop._pass
 
         async def counted() -> None:
+            self.starts += 1
             await run()
             self.passes += 1
         self.loop._pass = counted
@@ -80,10 +82,12 @@ class _Timers(CommsTestCase):
         """Let ``seconds`` go by on the engine's clock, then wait for a whole
         pass of the loop, and for what it set going (an event's fires, a
         job's run), to be done."""
-        before = self.passes
+        # A pass already running (kicked by an earlier commit) read the clock and the store before this
+        # change; wait for one that starts after it. Passes run one at a time, so that is pass starts + 1.
+        started = self.starts
         self.kit.clock.advance(seconds)
         self.loop.kick()
-        await self.kit.until(lambda: self.passes > before)
+        await self.kit.until(lambda: self.passes > started)
         await self.kit.until(lambda: not self.loop._tasks and not self.loop._opening)
 
     def at(self, seconds: float) -> str:

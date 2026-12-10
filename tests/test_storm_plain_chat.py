@@ -497,6 +497,11 @@ class SettingsTests(PlainChatCase):
             real = await self.ok("hi", "c3", model="haiku", effort="low")
         self.assertEqual(((await engine.get_session(real["session_id"]))["model"],
                           (await engine.get_session(real["session_id"]))["effort"]), ("haiku", "low"))
+        # Both sessions' turns end before teardown, which checks no process row is left: otherwise the
+        # second process could be starting (spawn pacing lets it through on the fake clock) as teardown runs.
+        async with kit.pacing():
+            for sid in (profile["session_id"], real["session_id"]):
+                await kit.recorder.seen("turn.finished", session_id=sid)
 
     async def test_a_new_session_keeps_the_catalogs_rules_as_a_continue_does(self) -> None:
         # B4's API reference (§11 item 6): a new plain chat passed "default" to the CLI as a model, and

@@ -71,6 +71,13 @@ def _alive(pid: int) -> bool:
         return True
 
 
+async def _until_gone(pids, timeout: float = 5.0) -> None:
+    """Reaping a killed job takes a moment; poll for it rather than sleep a fixed time."""
+    deadline = time.monotonic() + timeout
+    while any(_alive(p) for p in pids) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+
+
 class PtyProcessTests(unittest.TestCase):
     loop_name = "asyncio"
 
@@ -133,8 +140,8 @@ class PtyProcessTests(unittest.TestCase):
     def test_resize_and_redraw_signal_the_foreground_job(self) -> None:
         async def go():
             proc, h = await self.spawn()
-            proc.write(b"trap 'echo winch-$((2*21))' WINCH\n")
-            await asyncio.sleep(0.2)
+            proc.write(b"trap 'echo winch-$((2*21))' WINCH; echo trapped-$((5*5))\n")
+            await h.wait_for(b"trapped-25")  # the trap is set (a fixed sleep lost this race under load)
             proc.resize(50, 132)
             proc.write(b"stty size\n")
             await h.wait_for(b"50 132")
@@ -148,8 +155,8 @@ class PtyProcessTests(unittest.TestCase):
     def test_ctrl_c_interrupts_the_foreground_job_and_exit_code_is_reported(self) -> None:
         async def go():
             proc, h = await self.spawn()
-            proc.write(b"sleep 30; echo after-$((3*3))\n")
-            await asyncio.sleep(0.4)
+            proc.write(b"echo started-$((2*5)); sleep 30; echo after-$((3*3))\n")
+            await h.wait_for(b"started-10")  # the line runs; ^C ends it wherever it is
             proc.write(b"\x03")
             proc.write(b"echo alive-$((4*4))\n")
             await h.wait_for(b"alive-16")
@@ -174,7 +181,7 @@ class PtyProcessTests(unittest.TestCase):
                 await asyncio.sleep(0.05)
             pids = [int(Path(f"{marker}.bg").read_text()), int(Path(f"{marker}.nohup").read_text())]
             await proc.terminate(grace=1.0)
-            await asyncio.sleep(0.2)
+            await _until_gone(pids)
             self.assertEqual([p for p in pids if _alive(p)], [], "background and nohup jobs must go with the terminal")
             self.assertIsNotNone(proc.returncode)
         self.run_async(go())
@@ -192,7 +199,7 @@ class PtyProcessTests(unittest.TestCase):
             marker = self.home / "bg"
             proc.write(f"sleep 303 & echo $! > {marker}; exit 0\n".encode())
             await asyncio.wait_for(h.exited.wait(), 5)
-            await asyncio.sleep(0.2)
+            await _until_gone([int(marker.read_text())])
             self.assertFalse(_alive(int(marker.read_text())))
         self.run_async(go())
 

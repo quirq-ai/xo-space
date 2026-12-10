@@ -191,7 +191,10 @@ class RedactTests(SecretsCase):
         self.assertEqual(redact.redact(STORE_VALUE), R)                 # read once
         os.chmod(self.store_file, 0)
         self.addCleanup(os.chmod, self.store_file, 0o600)
-        self.store_file.touch()                                         # a new identity: read again, and fail
+        # A new identity: read again, and fail. A distinct mtime, not touch(): on a coarse-clock filesystem
+        # (overlayfs) an immediate touch() keeps the same mtime_ns, so the store looked unchanged.
+        mtime = self.store_file.stat().st_mtime_ns + 1_000_000_000
+        os.utime(self.store_file, ns=(mtime, mtime))
         with self.assertLogs("services.cowork_agent.storm.redact", logging.WARNING) as logs:
             self.assertEqual(redact.redact(f"{STORE_VALUE} {COMMS} {AUTH_VALUE}"), f"{R} {R} {R}")
             redact.redact(STORE_VALUE)

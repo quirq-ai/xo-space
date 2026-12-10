@@ -170,8 +170,8 @@ class TurnTests(AcpCase):
                       output="Created file", kind="edit"),
             *acp.say("Wrote ", "it."), acp.update("usage_update", used=15000, size=1048576),
             acp.stop(), acp.done()])
-        run = fake.invocations()[-1]
-        self.assertEqual(run["argv"], ["acp"])
+        # agy's usage probe runs in the background after a turn and may be the last process the fake saw.
+        [run] = [r for r in fake.invocations() if r["argv"][:1] == ["acp"]]
         sent = run["stdin"][0]
         self.assertEqual(sent["params"]["clientInfo"]["name"], "xo_space")    # never another client's name
         self.assertEqual([type(e).__name__ for e in events if not isinstance(e, (c.TextDelta, c.ThinkingDelta))],
@@ -279,7 +279,8 @@ class AutoTests(AcpCase):
                     *acp.started(mode=prior), *acp.set_mode(wanted, {}, sessionId=SID), acp.prompt(),
                     *acp.say("done"), acp.stop(), acp.done()],
                     spec={"permissions": c.PermissionPolicy(mode=mode)}, drive=drive)
-                run = fake.invocations()[-1]
+                # not agy's usage probe, which a finished turn starts in the background
+                [run] = [r for r in fake.invocations() if r["argv"][:1] == ["acp"]]
                 sent = [msg["params"]["modeId"] for msg in run["stdin"] if msg.get("method") == "session/set_mode"]
                 self.assertEqual(sent, [wanted])
 
