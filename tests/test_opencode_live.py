@@ -3,17 +3,19 @@
 import asyncio
 import json
 import os
+import shutil
 import socket
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.opencode import history, local_models, model_servers, models
+from services.cowork_agent.adapters.opencode import runtime as runtime_module
 from services.cowork_agent.adapters.opencode.runtime import runtime
-from services.cowork_agent.adapters.opencode.runtime.session import UNLOADED
 from tests.fakes.host import ScriptedHost
 from utils.commands import spawn_stream
 
@@ -31,7 +33,8 @@ needs_ollama = pytest.mark.skipif(not OLLAMA_URL, reason="opt-in: set XO_TEST_OL
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch):
     with tempfile.TemporaryDirectory(prefix="xo-live-", dir="/tmp") as root:
-        for name in ("OPENCODE_DB", "OPENCODE_DISABLE_FREE_MODELS", "OPENROUTER_API_KEY"):
+        for name in ("OPENCODE_DB", "OPENCODE_DISABLE_FREE_MODELS", "OPENROUTER_API_KEY", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG",
+                     "OPENCODE_CONFIG_CONTENT"):
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("QUIRQ_STATE_ROOT", f"{root}/state")
         monkeypatch.setenv("HOME", f"{root}/home")
@@ -218,14 +221,13 @@ async def test_interrupt_while_held(lab):
 
 
 @live
-async def test_plugin_unloaded_stops_the_session(lab):
-    await lab.open("ask")
-    lab.session._guard._writer.close()      # XO's side of the gate goes away, as when OpenCode unloads the plugin
-    failed = await lab.wait(c.Error)
-    assert (failed.code, failed.message, failed.fatal) == ("spec_refused", UNLOADED, True)
-    await lab.wait(c.SessionClosed)
-    with pytest.raises(c.RuntimeFailure):
-        await lab.session.send(c.UserInput(text="TEXT again"))
+async def test_plugin_that_fails_to_load_refuses_the_session(lab):
+    broken = lab.root / "broken-plugin"
+    shutil.copytree(runtime_module.PLUGIN, broken)
+    (broken / "index.js").write_text('export default { id: "xo", async setup() { throw new Error("boom"); } };\n')
+    with mock.patch.object(runtime_module, "PLUGIN", broken), pytest.raises(c.RuntimeFailure) as refused:
+        await lab.open("ask")
+    assert refused.value.code == "spec_refused" and "opencode v2.5.0 didn't load XO's plugin" in refused.value.message
 
 
 @live
@@ -306,12 +308,13 @@ async def test_tool_part_is_one_row_updated_in_place(lab):
     seen = len(lab.events)
     await lab.session.send(c.UserInput(text=call("shell", {"command": "sleep 1; echo x # " + "pad" * 40}) + "\nSLOWTEXT 3\nTEXT fin"))
     states = []
-    while not lab.seen(c.TurnFinished):
-        with history.connect() as db:
-            rows = db.execute("SELECT rowid, data FROM session_part WHERE type = 'tool'").fetchall() if db else []
-        state = [(rowid, json.loads(data)["state"]["status"]) for rowid, data in rows]
-        if state and state != (states[-1:] or [None])[0]:
-            states.append(state)
-        await asyncio.sleep(0.01)
+    async with asyncio.timeout(120):
+        while not lab.seen(c.TurnFinished):
+            with history.connect() as db:
+                rows = db.execute("SELECT rowid, data FROM session_part WHERE type = 'tool'").fetchall() if db else []
+            state = [(rowid, json.loads(data)["state"]["status"]) for rowid, data in rows]
+            if state and state != (states[-1:] or [None])[0]:
+                states.append(state)
+            await asyncio.sleep(0.01)
     assert {len(state) for state in states} == {1} and len({state[0][0] for state in states}) == 1, states
     assert [state[0][1] for state in states][-1] == "completed" and len(states) >= 2, states
