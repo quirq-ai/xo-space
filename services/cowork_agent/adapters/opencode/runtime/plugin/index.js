@@ -5,6 +5,7 @@ const EVERY_TOOL = ["*"];     // blocked in review until XO's welcome names its 
 const EFFECTS = ["allow", "deny", "ask"];
 const MAX_REMEMBERED_CALLS = 32;
 const UNAVAILABLE = { effect: "deny", message: "XO policy unavailable" };
+const HELLO_TIMEOUT_MS = 10_000;     // a bound only, past XO's own 5 s wait: a gate that never answers can't hold OpenCode's start
 
 const isBlocked = (tool, blocked) => blocked.some((name) => (name.endsWith("*") ? tool.startsWith(name.slice(0, -1)) : tool === name));
 
@@ -61,8 +62,12 @@ class Gate {
   // XO's welcome: the events it reads and the tools it blocks; null when XO isn't there
   hello() {
     return new Promise((resolve) => {
-      this.welcomed = resolve;
-      if (!this.send({ op: "hello" })) resolve(null);
+      const timer = setTimeout(() => resolve(null), HELLO_TIMEOUT_MS);
+      this.welcomed = (message) => {
+        clearTimeout(timer);
+        resolve(message);
+      };
+      if (!this.send({ op: "hello" })) this.welcomed(null);
     });
   }
 

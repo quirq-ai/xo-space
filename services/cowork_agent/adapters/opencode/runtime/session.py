@@ -25,6 +25,7 @@ UNLOADED = "OpenCode unloaded XO's plugin, so XO can no longer review its calls.
 CLOSE_GRACE_S = 5
 OWN_MODES = ("auto", "bypass")
 TURN_FLUSH_S = 2.0     # a bound only: OpenCode's ACP writes a turn's last chunks after its bus reports the end
+ASKED_WAIT_S = 1.0     # a bound only: the bus reports an ask as ACP sends it; one it never reports goes to the person
 LIVE = ("idle", "running", "waiting_host")
 CLIENT_CAPABILITIES = {"elicitation": {"form": {}}, "_meta": {"opencode/child-session-updates": True}}
 CHILD_UPDATE = "opencode/session/child_update"
@@ -169,6 +170,7 @@ class OpencodeSession(AcpSession):
         self._forgetting: asyncio.Future | None = None
         self._gate_allowed: set[str] = set()
         self._asked: dict[str, asyncio.Future[bool]] = {}     # whether an ask needs a person, by each id ACP may give it
+        self._root_asks: set[asyncio.Future[bool]] = set()     # those the root session's requests wait on
         self._closer: asyncio.Task | None = None
 
     async def tool_hook(self, msg):
@@ -256,19 +258,23 @@ class OpencodeSession(AcpSession):
         child = params.get("childSessionId")
         if params.get("rootSessionId") != self.native_id or not isinstance(child, str):
             return
+        data = params.get("update") if params.get("type") == "update" else None
+        called = isinstance(data, dict) and data.get("sessionUpdate") == "tool_call"
+        ended = isinstance(data, dict) and not called and data.get("status") in ("completed", "failed")
+        if ended:
+            self._call_ended(data.get("toolCallId"), child)     # a call's state goes with it, even once its run has ended
         run = self._runs.get(child)
         if run is None:
             if child in self._children:
                 return
             run = self._start_run(child, params)
-        data = params.get("update")
         # a notification of the wrong shape is skipped, never allowed to end the stream
         status = params.get("status") if isinstance(params.get("status"), str) else None
-        if params.get("type") == "update" and isinstance(data, dict) and data.get("sessionUpdate") == "tool_call":
+        if called:
             run.tools += 1
             self._progress(child, run, last_tool=data["title"] if isinstance(data.get("title"), str) else None)
-        elif params.get("type") == "update" and isinstance(data, dict) and data.get("status") in ("completed", "failed"):
-            self._call_ended(data.get("toolCallId"), child)
+        elif ended:
+            return
         elif status == "running":
             self._progress(child, run)
         elif status in RUN_ENDS:
@@ -340,9 +346,16 @@ class OpencodeSession(AcpSession):
         return await self._interrupt_run(run)
 
     async def interrupt(self, grace_s=10):
+        self._withdraw_asks(self._asked.values())
         for run in list(self._runs):
             await self._stop(run)
         await super().interrupt(grace_s)
+
+    async def _prompt(self, prompt):
+        try:
+            await super()._prompt(prompt)
+        finally:
+            self._withdraw_asks(self._root_asks)     # a sub-agent's may outlive the turn
 
     async def stop_run(self, run_id):
         if run_id not in self._runs:
@@ -374,6 +387,12 @@ class OpencodeSession(AcpSession):
         for asked in self._asked.values():
             if not asked.done():
                 asked.set_result(True)
+
+    @staticmethod
+    def _withdraw_asks(asks):
+        # a stopped or ended turn, or a closing session, answers the requests still waiting "cancelled"
+        for asked in list(asks):
+            asked.cancel()
 
     def _call_ended(self, call, child=None):
         # a call's state goes with it; a sub-agent's ACP id may carry its session as a prefix
@@ -437,7 +456,7 @@ class OpencodeSession(AcpSession):
         await self.close()
 
     async def close(self, grace_s=CLOSE_GRACE_S):
-        self._release_asks()
+        self._withdraw_asks(self._asked.values())
         closer = self._closer
         if closer is not None and not closer.done() and closer is not asyncio.current_task() \
                 and self.state not in ("closing", "closed"):
@@ -496,14 +515,19 @@ class OpencodeSession(AcpSession):
         if method != "session/request_permission":
             return await super()._request(method, params)
         call = (params.get("toolCall") or {}).get("toolCallId")
-        if (isinstance(call, str) and call in self._gate_allowed) or await self._not_required(call):
+        if isinstance(call, str) and call in self._gate_allowed:
+            return self._option(params, "allow_once")
+        required = await self._required(call, root=params.get("sessionId") == self.native_id)
+        if required is None:
+            return CANCELLED
+        if not required:
             return self._option(params, "allow_once")
         if params.get("sessionId") in self._runs:
             return await self._child_permission(params)
         return await super()._request(method, params)
 
-    def _permission(self, tool, key, args, kind="other"):
-        # one builder for every request: the gate's, and those OpenCode's ACP sends for the root or a sub-agent
+    def _permission(self, tool, key, args, _kind=None):
+        # one builder for every request; tools.request names the kind from OpenCode's own tool, not the base's guess
         return tools.request({"tool": tool, "call": key, "input": args}, root=self.native_id, cwd=self.spec.cwd,
                              servers=self._servers())
 
@@ -521,12 +545,21 @@ class OpencodeSession(AcpSession):
         allowed = decision.allow and not decision.updated_input and not decision.stop_turn
         return self._option(params, "allow_once" if allowed else "reject_once")
 
-    async def _not_required(self, call):
+    async def _required(self, call, *, root):
         # every ask OpenCode's ACP sends comes from a permission.asked on its bus, which the plugin forwards
         if self.spec.permissions.mode not in OWN_MODES or not isinstance(call, str):
-            return False
+            return True
         asked = self._asked.setdefault(call, asyncio.get_running_loop().create_future())
+        if root:
+            self._root_asks.add(asked)
         try:
-            return not await asked
+            return await asyncio.wait_for(asked, ASKED_WAIT_S)
+        except TimeoutError:
+            return True
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+            return None     # withdrawn while it waited
         finally:
+            self._root_asks.discard(asked)
             self._drop_ask(asked)

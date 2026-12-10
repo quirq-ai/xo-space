@@ -31,8 +31,8 @@ class Harness:
         self.process = process
 
     @classmethod
-    async def start(cls, socket, review="1"):
-        env = {**os.environ, "XO_OPENCODE_SOCKET": str(socket), "XO_OPENCODE_REVIEW": review}
+    async def start(cls, socket, review="1", **extra):
+        env = {**os.environ, "XO_OPENCODE_SOCKET": str(socket), "XO_OPENCODE_REVIEW": review, **extra}
         process = await asyncio.create_subprocess_exec(
             "node", str(HARNESS), str(PLUGIN), env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
         harness = cls(process)
@@ -146,6 +146,22 @@ def test_with_no_welcome_every_tool_is_blocked_in_review():
     async def scenario_fn(gate, harness, seen):
         assert await harness.call("before", {"id": "c1", "tool": "shell", "input": {}}) == "XO blocked shell"
     run(scenario_fn, socket_down=True)
+
+
+def test_a_gate_that_never_welcomes_cant_hold_the_start():
+    async def main():
+        with tempfile.TemporaryDirectory(prefix="xs-", dir="/tmp") as folder:
+            async def silent(reader, writer):
+                await reader.read()          # reads the hello, answers nothing
+            server = await asyncio.start_unix_server(silent, path=f"{folder}/gate.sock")
+            harness = await Harness.start(f"{folder}/gate.sock", XO_HARNESS_FAST_TIMERS="1")
+            try:
+                assert harness.ready["ready"] is True
+                assert await harness.call("before", {"id": "c1", "tool": "shell", "input": {}}) == "XO blocked shell"
+            finally:
+                await harness.stop()
+                server.close()
+    asyncio.run(asyncio.wait_for(main(), timeout=30))
 
 
 def test_only_the_events_xo_lists_are_forwarded():
