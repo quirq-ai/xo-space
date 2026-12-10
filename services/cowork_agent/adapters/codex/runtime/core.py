@@ -173,7 +173,8 @@ class CodexRuntime:
         try:
             folder = tempfile.TemporaryDirectory(prefix="xo-codex-probe-")
         except OSError as exc:
-            raise RuntimeFailure("cli_missing", f"no temp folder for the codex probe: {exc.strerror or exc}") from exc
+            raise RuntimeFailure("protocol", f"no temp folder for the codex probe: {exc.strerror or exc}",
+                                 retryable=True) from exc
         with folder as cwd:
             handle = await _spawn(self._launcher, [binary, "app-server", "--listen", "stdio://"], cwd=cwd, env=env,
                                   label=label)

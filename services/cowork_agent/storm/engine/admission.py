@@ -85,7 +85,7 @@ SAYS: Mapping[str, str] = {PAID_THRESHOLD_REACHED: "held at the paid-usage thres
 
 
 #: What a queued session waits for (``Wait.kind``, the view's ``waiting.for``).
-WAIT_KINDS = ("limit", "paid", "near_limit", "founder")
+WAIT_KINDS = ("limit", "paid", "near_limit", "founder", "runtime")
 
 
 @dataclass(frozen=True)

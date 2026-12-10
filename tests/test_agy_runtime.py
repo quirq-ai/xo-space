@@ -221,6 +221,22 @@ class ModeTests(SessionCase):
                 self.assertEqual(host.permission_requests, [])
                 self.assertFalse([e for e in events if isinstance(e, c.PermissionRequested)])
 
+    async def test_agys_own_auto_and_bypass_decide_sub_agents_and_permission_asks(self) -> None:
+        # XO's own rules for these are for the modes XO reviews; agy's Auto and Skip decide them itself
+        for mode, decision in (("auto", "ask"), ("bypass", "auto_approve")):
+            with self.subTest(mode):
+                events, host, _ = await self.run_session([
+                    *START,
+                    agy.pre_tool(2, "invoke_subagent", {"Role": "Image", "TypeName": "image-generator", "Prompt": "x"},
+                                 decision=decision),
+                    agy.pre_tool(3, "define_subagent", {"Name": "dir-lister", "SystemPrompt": "list"},
+                                 decision=decision),
+                    agy.pre_tool(4, "ask_permission", {"Reason": "x"}, decision=decision),
+                    *agy.text(5, "done"), *agy.end("done")],
+                    spec={"permissions": c.PermissionPolicy(mode=mode)})
+                self.assertEqual(host.permission_requests, [])
+                self.assertFalse([e for e in events if isinstance(e, c.PermissionRequested)])
+
     async def test_agy_mcp_call_native_in_auto(self) -> None:
         server = c.McpServer(name="files", transport="http", url="http://127.0.0.1:9/mcp")
         _, host, _ = await self.run_session([

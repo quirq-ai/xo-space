@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import json
 import logging
 import math
@@ -192,6 +193,10 @@ RUNS_INTERVAL_S = 1.0
 #: or a retryable failure to open) before the session waits for the person,
 #: like a start that fails for good. A bound on a retry loop, not a cap.
 MAX_FAILED_STARTS = 5
+#: How long a failed start waits for the advisory's read of its runtime.
+RUNTIME_READ_S = 10.0
+#: The least time between two reads of an unavailable runtime that waiting work asks for.
+RUNTIME_RECHECK_S = 5.0
 #: How long a new turn waits for each of its notes (``ports.TurnNote``): a
 #: read of a small log, so this only bounds a stuck disk.
 NOTE_WAIT_S = 2.0
@@ -297,6 +302,8 @@ class Engine:
         # decided, withdrawn or expires, or the person writes.
         self._unparked: dict[str, set[str]] = {}
         self._store_failed: set[str] = set()                 # closed on a failed write; held until settled
+        self._unavailable: dict[str, tuple[str, str]] = {}   # agent → (the runtime fact it lacks, why)
+        self._rechecked: dict[str, float] = {}               # agent → when its runtime was last read for waiting work
         self._timers: dict[str, Timer] = {}
         self._wakeup = asyncio.Event()
         self._tasks: set[asyncio.Task] = set()
@@ -1429,6 +1436,10 @@ class Engine:
             if live is not None:
                 self._admit_live(live, entry, cand, pool)
                 continue
+            if (lack := self._unavailable.get(meta.agent)) is not None:
+                self._recheck_runtime(meta.agent)
+                await self._wait(cand.session_id, Wait("runtime", None, None, lack[1], lack[1]))
+                continue
             if not pool.admits(cand.rank):
                 await self._wait(cand.session_id, pool.wait())
                 continue
@@ -1631,9 +1642,14 @@ class Engine:
             self._live.pop(session_id, None)
             self.advisory.forget_session(session_id)    # its process (if one started) isn't the session's now
             message = getattr(exc, "message", None) or str(exc) or type(exc).__name__
-            retryable = getattr(exc, "retryable", True) if isinstance(exc, c.RuntimeFailure) else True
+            needs = _runtime_needs(exc)
+            lacks = needs is not None and await self._runtime_lacks(meta.agent, needs)
+            # A runtime that reads as usable again had a passing gap (its CLI replaced mid-update): start again.
+            retryable = needs is not None or (getattr(exc, "retryable", True) if isinstance(exc, c.RuntimeFailure)
+                                              else True)
             log.warning("storm: session %s could not open (%s): %s", session_id,
-                        "retrying" if retryable else "waiting for the next message", message)
+                        "waiting for its runtime" if lacks else "retrying" if retryable
+                        else "waiting for the next message", message)
 
             def failed(w: Writes) -> None:
                 records.fence(w, session_id, epoch)
@@ -1641,7 +1657,12 @@ class Engine:
                                                                 "retryable": retryable})
             with contextlib.suppress(Exception):
                 await self.write(failed)
-            if retryable:
+            if lacks:
+                waits = "its CLI to be installed" if needs == "installed" else "its sign-in"
+                self._unavailable[meta.agent] = (needs, f"{meta.agent} waits for {waits} ({message})")
+                self._rechecked[meta.agent] = self.clock.monotonic()
+                self.kick()
+            elif retryable:
                 await self._start_failed(session_id, message)
             else:
                 self._hold_for_person(session_id, message)
@@ -1931,14 +1952,49 @@ class Engine:
                 halted += await self._halt_pool(pid)
         return halted
 
-    def _usage_changed(self, _snapshot: space_advisory.Snapshot,
+    def _usage_changed(self, snapshot: space_advisory.Snapshot,
                        changed: frozenset[space_advisory.AccountId]) -> None:
         """The advisory's listener: the pools of the accounts whose usage
         facts changed are recomputed, and only those (its version also rises
         with each sample of the machine)."""
-        if changed and not self._closing:
+        if self._closing:
+            return
+        for agent in list(self._unavailable):
+            self._runtime_read(agent, snapshot.runtimes.get(agent))
+        if changed:
             self._spawn(self.refresh_pools(sorted(pool_id(agent, account) for agent, account in changed)),
                         "storm-pools")
+
+    async def _runtime_lacks(self, agent: str, needs: str) -> bool:
+        """Whether a fresh read of ``agent``'s runtime confirms it lacks ``needs``; False when it can't be read."""
+        facts = await self.advisory.read_runtime(agent, RUNTIME_READ_S)
+        return facts is not None and not getattr(facts, needs)
+
+    def _recheck_runtime(self, agent: str) -> None:
+        """Work waits on ``agent``'s unavailable runtime: read it again every ``RUNTIME_RECHECK_S`` while it waits."""
+        due = self._rechecked.get(agent, -math.inf) + RUNTIME_RECHECK_S - self.clock.monotonic()
+        if due > 0:
+            if f"runtime:{agent}" not in self._timers:
+                self._timer(f"runtime:{agent}", due, self.kick)
+            return
+        self._rechecked[agent] = self.clock.monotonic()
+
+        async def read() -> None:
+            self._runtime_read(agent, await self.advisory.read_runtime(agent, RUNTIME_READ_S))
+            if agent in self._unavailable:
+                self._timer(f"runtime:{agent}", RUNTIME_RECHECK_S, self.kick)
+        self._spawn(read(), f"storm-runtime:{agent}")
+
+    def _runtime_read(self, agent: str, facts: Any) -> None:
+        """Facts read of ``agent``'s runtime: once it has what it lacked, its waiting sessions start."""
+        lack = self._unavailable.get(agent)
+        if lack is None or facts is None or not getattr(facts, lack[0]):
+            return
+        del self._unavailable[agent]
+        self._rechecked.pop(agent, None)
+        self._cancel_timer(f"runtime:{agent}")
+        log.info("storm: %s's runtime is usable again; its waiting sessions start", agent)
+        self.kick()
 
     def _compute(self, pid: str) -> Pool:
         """The pool as it stands now (``admission.standing``): the advisory's
@@ -2283,6 +2339,18 @@ def _try(w: Writes, name: str, fn: Callable[[], Any]) -> None:
         log.warning("storm: the review queue could not %s: %s", name, getattr(exc, "message", exc))
     finally:
         w.execute(f"RELEASE {name}")
+
+
+_MISSING_ERRNOS = frozenset({errno.ENOENT, errno.EACCES, errno.ENOEXEC, errno.ETXTBSY})
+
+
+def _runtime_needs(exc: BaseException) -> str | None:
+    """The runtime fact a failed start lacked (``installed`` or ``signed_in``); None for any other failure."""
+    if isinstance(exc, c.RuntimeFailure):
+        return {"cli_missing": "installed", "auth_required": "signed_in"}.get(exc.code)
+    if isinstance(exc, OSError) and exc.errno in _MISSING_ERRNOS:
+        return "installed"
+    return None
 
 
 def _admit(runtime: c.Runtime, spec: c.SessionSpec, requires: Iterable[str], agent: str) -> c.SupportReport:

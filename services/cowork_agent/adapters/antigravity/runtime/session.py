@@ -840,12 +840,6 @@ class AgySession:
 
         if tool in INTERNAL:
             return approve
-        if tool in PERMISSION_ASKS:
-            return self._deny(call_id, PERMISSION_TOOL)
-        if tool in ("define_subagent", "browser_subagent") or \
-                tool == "invoke_subagent" and args.get("TypeName") not in (None, "", "self"):
-            # a custom type's calls don't reach XO's hook (seen live): XO couldn't check them
-            return self._deny(call_id, DEFINE_REFUSED)
         if not self._coordinator and (call.kind in self._denied_kinds or tool in self._denied_tools
                                       or self._denied_ref(call)):
             return await self._refused(call_id, run, call, args,
@@ -854,9 +848,16 @@ class AgySession:
             return await self._question(call_id, run, args)
         if call.kind == "mcp":
             return await self._mcp_call(call_id, run, call, args)
+        # agy's own Auto or Skip decides everything below; XO's rules are for the modes XO reviews
         native = self._native_answer()
         if native is not None:
             return native
+        if tool in PERMISSION_ASKS:
+            return self._deny(call_id, PERMISSION_TOOL)
+        if tool in ("define_subagent", "browser_subagent") or \
+                tool == "invoke_subagent" and args.get("TypeName") not in (None, "", "self"):
+            # a custom type's calls didn't reach XO's hook (seen live on agy 1.4.10): XO couldn't check them
+            return self._deny(call_id, DEFINE_REFUSED)
         if call.kind in ("read", "list", "search") and call.paths and \
                 await asyncio.to_thread(self._own_files, call.paths, artifacts):
             return approve
