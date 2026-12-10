@@ -15,7 +15,7 @@ FLAGS = {"OPENCODE_DISABLE_AUTOUPDATE": "1", "OPENCODE_FLAGS": "-console_watches
 OWN_ENV = ("OPENCODE_API_KEY", "OPENCODE_PASSWORD")
 FIXED_ENV = ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", *OWN_ENV)
 _listed: tuple[tuple, frozenset[str] | None] | None = None
-_names: tuple[str, ...] = tuple(sorted(FIXED_ENV))
+_names: tuple[str, ...] | None = None
 
 
 def provider_list() -> Path:
@@ -35,8 +35,8 @@ def _env_names(path: Path) -> frozenset[str] | None:
 
 
 def provider_env() -> tuple[str, ...]:
-    # file IO, so off the event loop: the variables OpenCode's provider list takes keys from, else the secrets store's
-    global _listed, _names
+    # file IO: the variables OpenCode's provider list takes keys from, else the secrets store's
+    global _listed
     path = provider_list()
     key = stamp([path])
     listed = _listed
@@ -46,12 +46,14 @@ def provider_env() -> tuple[str, ...]:
         found = stored_env() if listed[1] is None else listed[1]
     except Exception:
         found = ()          # an unreadable store leaves the fixed names
-    _names = tuple(sorted({*FIXED_ENV, *found}))
-    return _names
+    return tuple(sorted({*FIXED_ENV, *found}))
 
 
 def known_env() -> tuple[str, ...]:
-    # what provider_env last worked out, with no IO
+    # worked out once, at the engine's feature read at start: a session gets only the names its redactor watches
+    global _names
+    if _names is None:
+        _names = provider_env()
     return _names
 
 

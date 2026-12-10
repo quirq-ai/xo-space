@@ -12,7 +12,7 @@ from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.env_whitelist import base_env
 from services.cowork_agent.adapters.opencode import local_models, model_servers
 from services.cowork_agent.adapters.opencode.runtime.config import session_config, write_config
-from services.cowork_agent.adapters.opencode.runtime.env import FLAGS, config_location, provider_env
+from services.cowork_agent.adapters.opencode.runtime.env import FLAGS, config_location, known_env
 from utils.commands import spawn_stream
 
 TIMEOUT_S = 30
@@ -88,7 +88,7 @@ async def models(binary: str, *, cwd: str) -> list[c.ModelInfo]:
     servers = await asyncio.to_thread(model_servers.saved)
     config = session_config(c.SessionSpec(cwd=cwd), plugin=None, prompt_file=None, role="", servers=servers)
     path = write_config(Path(cwd), config, isolated=False)
-    env = {**await asyncio.to_thread(lambda: base_env(names=provider_env())),
+    env = {**await asyncio.to_thread(lambda: base_env(names=known_env())),
            **await asyncio.to_thread(model_servers.keys), **config_location(path, False), **FLAGS}
     try:
         found = await _list(binary, cwd, env)

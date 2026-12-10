@@ -19,7 +19,7 @@ from services.cowork_agent.adapters.opencode.lifecycle import BINARIES, PATH_ENV
 from services.cowork_agent.adapters.opencode.lifecycle.logins import active_logins
 from services.cowork_agent.adapters.opencode.runtime import probe, support, tools
 from services.cowork_agent.adapters.opencode.runtime.config import global_files, role_text, session_config, write_config
-from services.cowork_agent.adapters.opencode.runtime.env import known_env, provider_env, session_env
+from services.cowork_agent.adapters.opencode.runtime.env import known_env, session_env
 from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
 from services.cowork_agent.adapters.opencode.runtime.session import UNLOADED, OpencodeSession, elicit, steer
 
@@ -72,7 +72,7 @@ class OpencodeRuntime(AcpRuntime):
     async def models(self):
         binary = self.binary()
         await self._current()
-        names = await asyncio.to_thread(provider_env)
+        names = await asyncio.to_thread(known_env)
         keys = {name: value for name, value in (await asyncio.to_thread(base_env, names=names)).items()
                 if name in names}
         servers = await asyncio.to_thread(model_servers.saved)
@@ -116,7 +116,7 @@ class OpencodeRuntime(AcpRuntime):
         binary = self.binary()
         await self._current()
         await self._require_server(spec.model)
-        names = await asyncio.to_thread(provider_env)
+        names = await asyncio.to_thread(known_env)
         env = await asyncio.to_thread(base_env, names=self.extra_env + names)
         env.update(spec.env)
         gate = OpencodeGate()
