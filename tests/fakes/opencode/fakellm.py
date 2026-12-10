@@ -51,10 +51,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def answer_ping(self):
+        # XO's connect-time test sends no stream flag and wants one tool call back
+        message = {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_0", "type": "function", "function": {"name": "ping", "arguments": "{}"}}]}
+        data = json.dumps({"id": "c0", "object": "chat.completion", "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls"}]}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
         with open(LOG, "a") as log:
             log.write(json.dumps({"path": self.path, "headers": dict(self.headers), "body": body}) + "\n")
+        if not body.get("stream"):
+            return self.answer_ping()
         step = plan(body.get("messages", []))
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")

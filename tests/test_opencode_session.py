@@ -447,6 +447,19 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((grand_started.info.parent_run_id, grand_started.info.title, grand_started.info.depth), ("ses_child", "Sub-agent", 2))
         self.assertEqual([e.status for e in runs[5:]], ["completed", "failed"])
 
+    async def test_a_malformed_child_update_is_skipped_and_the_session_lives(self):
+        cli, _host, session = await self.make("ask", cli=OpencodeCli())
+        cli.push(child_update("ses_a", ["running"], title=7, depth="deep", parent={"x": 1}))
+        cli.push(child_update("ses_a", {"x": 1}))
+        cli.push(child_update("ses_a", type="update", update={"sessionUpdate": "tool_call", "title": {"x": 1}}))
+        cli.push(child_update("ses_a", "completed"))
+        await self.settle()
+        runs = self.seen(session, c.RunStarted, c.RunProgress, c.RunFinished)
+        self.assertEqual([type(e).__name__ for e in runs], ["RunStarted", "RunProgress", "RunFinished"])
+        self.assertEqual((runs[0].info.title, runs[0].info.depth, runs[0].info.parent_run_id), ("Sub-agent", 1, None))
+        self.assertIsNone(runs[1].last_tool)
+        self.assertNotEqual(session.state, "closed")
+
     async def test_injected_turn(self):
         cli, _host, session = await self.idle_session()
         await session.tool_hook(execution("succeeded"))

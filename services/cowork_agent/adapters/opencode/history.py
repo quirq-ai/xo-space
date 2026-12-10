@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters.opencode.lifecycle.logins import db_path
+from services.cowork_agent.adapters.opencode.lifecycle.logins import db_path, read_only_uri
 from services.cowork_agent.adapters.opencode.runtime import tools
 from services.timestamps import iso
 
@@ -26,7 +26,7 @@ def connect(path: Path | None = None) -> Iterator[sqlite3.Connection | None]:
         return
     db = None
     try:
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0.2)
+        db = sqlite3.connect(read_only_uri(path), uri=True, timeout=0.2)
         yield db
     except sqlite3.Error as error:
         busy = "locked" in str(error) or "busy" in str(error)

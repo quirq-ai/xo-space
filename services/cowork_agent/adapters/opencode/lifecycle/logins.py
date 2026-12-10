@@ -21,8 +21,13 @@ def db_path() -> Path:
     return Path(data_home).expanduser() / "opencode" / "opencode.db"
 
 
+def read_only_uri(path: Path) -> str:
+    # as_uri percent-encodes ? and #, which would otherwise end the path
+    return Path(path).absolute().as_uri() + "?mode=ro"
+
+
 def active_logins(path: Path | None = None) -> list[Login]:
-    uri = f"file:{path or db_path()}?mode=ro"
+    uri = read_only_uri(path or db_path())
     try:
         db = sqlite3.connect(uri, uri=True, timeout=0.2)
         try:

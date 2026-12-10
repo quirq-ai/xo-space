@@ -229,21 +229,25 @@ class OpencodeSession(AcpSession):
                 return
             run = self._start_run(child, params)
         data = params.get("update")
+        # a notification of the wrong shape is skipped, never allowed to end the stream
+        status = params.get("status") if isinstance(params.get("status"), str) else None
         if params.get("type") == "update" and isinstance(data, dict) and data.get("sessionUpdate") == "tool_call":
             run.tools += 1
-            self._progress(child, run, last_tool=data.get("title"))
-        elif params.get("status") == "running":
+            self._progress(child, run, last_tool=data["title"] if isinstance(data.get("title"), str) else None)
+        elif status == "running":
             self._progress(child, run)
-        elif params.get("status") in RUN_ENDS:
-            self._finish_run(child, RUN_ENDS[params["status"]])
+        elif status in RUN_ENDS:
+            self._finish_run(child, RUN_ENDS[status])
 
     def _start_run(self, child, params):
         self._children.append(child)
         run = self._runs[child] = _Run(started=time.monotonic())
-        parent = params.get("parentSessionId")
+        parent = params.get("parentSessionId") if isinstance(params.get("parentSessionId"), str) else None
+        title = params.get("title") if isinstance(params.get("title"), str) else None
+        depth = params.get("depth") if type(params.get("depth")) is int else None
         self._emit(c.RunStarted, run=child, info=c.RunInfo(
             run_id=child, parent_run_id=None if parent == self.native_id else parent, spawn_call_id=None, kind="subagent",
-            agent_type=None, title=(params.get("title") or "Sub-agent")[:80], background=True, depth=params.get("depth") or 1))
+            agent_type=None, title=(title or "Sub-agent")[:80], background=True, depth=depth or 1))
         return run
 
     def _progress(self, child, run, **payload):

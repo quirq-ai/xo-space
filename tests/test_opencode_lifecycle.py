@@ -83,3 +83,11 @@ def test_manifest_has_no_provider_keys_or_sign_out():
     manifest = json.loads(MANIFEST.read_text())
     assert "runtime_setup" not in manifest
     assert "sign_out" not in manifest["lifecycle"]
+
+
+def test_a_data_dir_with_question_mark_and_hash_still_reads(tmp_path, monkeypatch):
+    odd = tmp_path / "a?b#c"
+    odd.mkdir()
+    monkeypatch.setenv("XDG_DATA_HOME", str(odd))
+    make_db(odd, [("c1", "opencode", "Team", "device", 1)])
+    assert logins.active_logins() == [logins.Login("c1", "opencode", "device", "Team")]

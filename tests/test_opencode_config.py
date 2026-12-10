@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from services.cowork_agent.adapters.contract import McpServer, PermissionPolicy, SessionSpec, SystemPrompt
+from services.cowork_agent.adapters.contract import McpServer, PermissionPolicy, RuntimeFailure, SessionSpec, SystemPrompt
 from services.cowork_agent.adapters.opencode.runtime import config, env, permissions
 
 REVIEWED = ("ask", "accept_edits", "plan", "deny_unasked", "auto_reviewed")
@@ -50,6 +50,22 @@ def test_mcp_token_only_in_env(tmp_path):
     out = env.session_env(s, config_path=path, isolated=False, socket=tmp_path / "s.sock")
     assert out["XO_MCP_XO_COMMS"] == "s3cret-token" and out["XO_MCP_MY_TOOL_API_KEY"] == "k-123"
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_a_stdio_env_key_is_sanitized_like_the_server_name(tmp_path):
+    odd = McpServer(name="my.tool", transport="stdio", command=("node",), env={"api-key.v2": "k"})
+    s = spec(mcp_servers=(odd,))
+    assert build(s)["mcp"]["servers"]["my.tool"]["environment"] == {"api-key.v2": "{env:XO_MCP_MY_TOOL_API_KEY_V2}"}
+    assert env.secret_env(s.mcp_servers) == {"XO_MCP_MY_TOOL_API_KEY_V2": "k"}
+
+
+def test_two_env_keys_that_map_to_one_variable_are_refused():
+    clash = McpServer(name="t", transport="stdio", command=("node",), env={"a-b": "1", "a.b": "2"})
+    with pytest.raises(RuntimeFailure, match="both map to the environment variable XO_MCP_T_A_B"):
+        env.secret_env((clash,))
+    one, two = (McpServer(name=n, transport="stdio", command=("node",), env={k: "1"}) for n, k in (("a", "b_c"), ("a_b", "c")))
+    with pytest.raises(RuntimeFailure, match="XO_MCP_A_B_C"):
+        env.secret_env((one, two))
 
 
 def test_env_flags_and_no_db_override(tmp_path):

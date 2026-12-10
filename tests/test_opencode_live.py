@@ -17,7 +17,7 @@ from services.cowork_agent.adapters.opencode import history, local_models, model
 from services.cowork_agent.adapters.opencode import runtime as runtime_module
 from services.cowork_agent.adapters.opencode.runtime import runtime
 from tests.fakes.host import ScriptedHost
-from utils.commands import spawn_stream
+from utils.commands import run, spawn_stream
 
 FAKELLM = Path(__file__).parent / "fakes" / "opencode" / "fakellm.py"
 OLLAMA_URL = os.environ.get("XO_TEST_OLLAMA_URL")
@@ -227,7 +227,16 @@ async def test_plugin_that_fails_to_load_refuses_the_session(lab):
     (broken / "index.js").write_text('export default { id: "xo", async setup() { throw new Error("boom"); } };\n')
     with mock.patch.object(runtime_module, "PLUGIN", broken), pytest.raises(c.RuntimeFailure) as refused:
         await lab.open("ask")
-    assert refused.value.code == "spec_refused" and "opencode v2.5.0 didn't load XO's plugin" in refused.value.message
+    version = (await run([os.environ["OPENCODE_CLI_PATH"], "--version"], timeout=20)).output.strip().splitlines()[0]
+    assert refused.value.code == "spec_refused" and f"{version} didn't load XO's plugin" in refused.value.message
+
+
+@live
+async def test_a_replace_prompt_opens_a_session(lab):
+    await lab.open("auto", system_prompt=c.SystemPrompt(text="You are a terse test agent.", mode="replace"))
+    done = await lab.say("TEXT replaced ok")
+    assert done.status == "completed" and "replaced ok" in (done.text or "")
+    assert "terse test agent" in json.dumps(lab.requests()[-1]["body"]["messages"][0])
 
 
 @live

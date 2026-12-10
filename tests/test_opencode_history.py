@@ -145,3 +145,13 @@ def test_a_busy_database_is_retryable(home, monkeypatch):
 
     monkeypatch.setattr(history.sqlite3, "connect", busy)
     assert failure(lambda: history.sessions(cwd=None, limit=5)).retryable
+
+
+def test_a_data_dir_with_question_mark_and_hash_still_reads(tmp_path, monkeypatch):
+    odd = tmp_path / "a?b#c"
+    monkeypatch.setenv("XDG_DATA_HOME", str(odd))
+    db = fake.create(odd)
+    fake.add_session(db, "ses_one", directory="/a", title="One", updated=fake.T0)
+    db.commit()
+    db.close()
+    assert [s.native_id for s in history.sessions(cwd=None, limit=10)] == ["ses_one"]
