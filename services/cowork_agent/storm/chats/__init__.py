@@ -690,6 +690,29 @@ class Chats:
             raise outcome
         return outcome
 
+    def warm_catalogs(self) -> asyncio.Task | None:
+        """Read every allowed, signed-in runtime's catalog in the background (at start), so the bounded reads of
+        the first coordinators and threads find it kept; failures are logged, the start never waits."""
+        return self.spawn(self._warm_catalogs(), "catalog-warm")
+
+    async def _warm_catalogs(self) -> None:
+        policy = await self.runtime_policy(None)
+        for agent in runtime_providers():
+            if policy.permits(agent) and self.engine.runtime(agent) is not None:
+                self.spawn(self._warm_catalog(agent), f"catalog-warm:{agent}")
+
+    async def _warm_catalog(self, agent: str) -> None:
+        purpose = "read its models"
+        try:
+            info = await self._runtime(agent, purpose).describe()
+            if info.cli_path and info.logged_in:
+                await self.catalog(agent, purpose, bounded=True)
+        except ChatRefused as exc:
+            if exc.code != "catalog_slow":                  # slow: the shared read runs on and is kept
+                log.info("storm chats: %s's catalog wasn't warmed (%s): %s", agent, exc.code, exc.message)
+        except (ServiceError, c.RuntimeFailure) as exc:
+            log.info("storm chats: %s's catalog wasn't warmed: %s", agent, exc)
+
     @staticmethod
     async def _catalog_outcome(runtime: c.Runtime) -> Catalog | ChatRefused:
         """The catalog, or why not, as a value: a shared read whose waiters

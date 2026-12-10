@@ -762,7 +762,9 @@ async def lifespan(app: FastAPI):
                                               notes=[Replacement(), PersonEdits(), SinceLastTurn()],
                                               conversation=Conversation())) is not None:
             await runtime_policy.load(engine)
-            storm_jobs.boot(storm_chats.boot(engine, storm_review.current()))
+            chats = storm_chats.boot(engine, storm_review.current())
+            storm_jobs.boot(chats)
+            chats.warm_catalogs()                       # in the background: every allowed runtime's models
             print("   Storm engine: running")
             storm_trees.start(engine)
             storm_made.start(engine)
