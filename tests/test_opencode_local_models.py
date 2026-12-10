@@ -15,7 +15,7 @@ from tests.fakes import install, scenario
 from tests.fakes.agy import acp as base
 from tests.fakes.host import ScriptedHost
 from tests.fakes.opencode import cases
-from tests.fakes.opencode.servers import OLLAMA, Servers, ollama, serve, tool_call
+from tests.fakes.opencode.servers import LMSTUDIO, OLLAMA, Servers, ollama, serve, tool_call
 
 KEY = "sekrit-key"
 LOCAL = "xo-home/qwen"
@@ -143,6 +143,37 @@ def test_down_server_marks_its_models(monkeypatch, home):
     with serve(up()):
         assert [m["status"] for m in asyncio.run(models_status.get_models_status())["models"]] == ["ok", "ok"]
         assert asyncio.run(providers_status.get_providers_status())["api_keys"]["xo-home"]["connected"] is True
+
+
+def test_several_servers_with_several_models(monkeypatch, home):
+    chat = {"POST /v1/chat/completions": tool_call}
+    home_windows, studio_windows = {"qwen": 70000, "shared": 131072}, {"llama": 100000, "shared": 65536}
+    ps = {"models": [{"model": m, "context_length": w} for m, w in home_windows.items()]}
+    listing = lambda windows: {"data": [{"id": m} for m in windows]}
+    both = Servers(p11434=ollama(**{"GET /v1/models": listing(home_windows), "GET /api/ps": ps}, **chat),
+                   p1234={"GET /api/v0/models": {"data": [{"id": m, "loaded_context_length": w} for m, w in studio_windows.items()]},
+                          "GET /v1/models": listing(studio_windows), **chat})
+    with serve(both):
+        asyncio.run(ms.save("home", OLLAMA, None, None))
+        asyncio.run(ms.save("studio", LMSTUDIO, None, None))
+    providers = config()["providers"]
+    assert {pid: {m: v["limit"]["context"] for m, v in p["models"].items()} for pid, p in providers.items()} == {
+        "xo-home": home_windows, "xo-studio": studio_windows}
+    ids = [f"xo-home/{m}" for m in home_windows] + [f"xo-studio/{m}" for m in studio_windows]
+    fake = install("opencode", home / "bin", catalog(cases.options(models=[(i, i) for i in ids], current=ids[0]), runs=2))
+    monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
+    rows = {row["id"]: row["metadata"] for row in models.list_models()}
+    assert {i: rows[f"opencode/{i}"]["via"] for i in ids} == {
+        "xo-home/qwen": "Ollama", "xo-home/shared": "Ollama", "xo-studio/llama": "LM Studio", "xo-studio/shared": "LM Studio"}
+    assert len(rows) == 4
+    fix = ms.UNREACHABLE.format(title="LM Studio", base_url=LMSTUDIO)
+    with serve(Servers(p11434=both.by_port[11434])):
+        status = asyncio.run(models_status.get_models_status())
+        tiles = asyncio.run(providers_status.get_providers_status())["api_keys"]
+    assert {m["id"]: (m["status"], m.get("fix")) for m in status["models"]} == {
+        "opencode/xo-home/qwen": ("ok", None), "opencode/xo-home/shared": ("ok", None),
+        "opencode/xo-studio/llama": ("error", fix), "opencode/xo-studio/shared": ("error", fix)}
+    assert tiles == {"xo-home": {"connected": True, "label": "home"}, "xo-studio": {"connected": False, "label": "studio"}}
 
 
 def test_session_on_a_down_server_is_retryable_with_the_fix(monkeypatch, home):

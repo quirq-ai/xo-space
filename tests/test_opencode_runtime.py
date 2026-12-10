@@ -118,7 +118,7 @@ def test_no_hello_refuses_with_the_version(monkeypatch, home):
             await OpencodeRuntime().open(spec(home), host, session_id="cse_oc")
         return refused.value
     failure = asyncio.run(main())
-    assert (failure.code, "opencode 2.5.0" in failure.message) == ("spec_refused", True)
+    assert (failure.code, failure.message.startswith("2.5.0 didn't load XO's plugin")) == ("spec_refused", True)
     for process in host.launcher.spawned:
         with pytest.raises(ProcessLookupError):
             os.kill(process.pid, 0)

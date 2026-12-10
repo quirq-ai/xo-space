@@ -113,7 +113,7 @@ class OpencodeRuntime(AcpRuntime):
         try:
             await session.start(self.version, {}, identity=self.identity)
             if not await gate.activated():
-                raise c.RuntimeFailure("spec_refused", f"opencode {self.version} didn't load XO's plugin, so its tool "
+                raise c.RuntimeFailure("spec_refused", f"{self.version} didn't load XO's plugin, so its tool "
                                        "calls can't be checked; the session was not opened")
             if not gate.alive:
                 raise c.RuntimeFailure("spec_refused", UNLOADED)
