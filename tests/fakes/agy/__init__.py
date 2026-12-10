@@ -54,8 +54,8 @@ def models() -> dict[str, Any]:
 
 def help_text() -> dict[str, Any]:
     """``agy --help``'s ``--effort`` line (agy 1.4.10): its efforts, lowest first."""
-    return answer(["--help"], "Usage: agy [options]\n  --effort                        Reasoning effort for the current CLI "
-                              "session (none|low|medium|high|xhigh|max)\n")
+    return answer(["--help"], stderr="Usage: agy [options]\n  --effort                        Reasoning effort for the "
+                                     "current CLI session (none|low|medium|high|xhigh|max)\n")   # agy prints help on stderr
 
 
 def usage(text: str = USAGE) -> dict[str, Any]:

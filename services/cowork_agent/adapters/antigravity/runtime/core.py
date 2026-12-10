@@ -189,8 +189,8 @@ class AgyRuntime:
                            probes=probes)
 
     async def _run(self, argv: list[str], *, label: str, stdin: bytes | None = None,
-                   timeout: float = PROBE_TIMEOUT_S) -> tuple[int, str]:
-        """One model-free agy call in an empty folder: its exit and stdout."""
+                   timeout: float = PROBE_TIMEOUT_S, with_stderr: bool = False) -> tuple[int, str]:
+        """One model-free agy call in an empty folder: its exit and stdout (then its stderr, when asked)."""
         env = await asyncio.to_thread(probe_env, label)
         with tempfile.TemporaryDirectory(prefix="xo-agy-probe-") as cwd:
             try:
@@ -204,9 +204,13 @@ class AgyRuntime:
                     await handle.write(stdin)
                 await handle.close_stdin()
 
+                async def read(stream) -> list[bytes]:
+                    return [line async for line in stream]
+
                 async def collect() -> tuple[int, str]:
-                    lines = [line async for line in handle.lines()]
-                    return await handle.wait(), b"\n".join(lines).decode(errors="replace")
+                    lines, errors = await asyncio.gather(read(handle.lines()),
+                                                         read(handle.stderr()) if with_stderr else asyncio.sleep(0, []))
+                    return await handle.wait(), b"\n".join([*lines, *errors]).decode(errors="replace")
                 return await asyncio.wait_for(collect(), timeout)
             except asyncio.TimeoutError as exc:
                 raise RuntimeFailure("timeout", f"agy {' '.join(argv[1:3])} didn't finish", retryable=True) from exc
@@ -233,7 +237,8 @@ class AgyRuntime:
         async def probe() -> list[ModelInfo]:
             code, out = await self._run([binary, *MODELS_ARGV], label="agy models probe")
             try:
-                _hc, help_text = await self._run([binary, "--help"], label="agy effort order probe")
+                _hc, help_text = await self._run([binary, "--help"], label="agy effort order probe",
+                                                 with_stderr=True)      # agy prints its help on stderr
             except RuntimeFailure:
                 help_text = ""                  # no order read: agy's listed order
             found = models_from(out, effort_scale(help_text))
