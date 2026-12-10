@@ -21,12 +21,11 @@ const stream = {
 const push = (event) => { events.push(event); wake?.(); };
 
 const ctx = {
-  version: "2.5.1",
   permission: { hook: (name, fn) => (hooks[name] = fn) },
   tool: { hook: (name, fn) => (hooks[name] = fn) },
   event: { subscribe: () => stream },
-  mcp: { list: async () => ({ xo_comms: { status: "connected" } }) },
-  session: { interrupt: async (args) => out({ interrupted: args }) },
+  mcp: { list: async () => ({ location: { directory: "/w" }, data: [{ name: "xo_comms", status: { status: "connected" } }] }) },
+  session: { interrupt: async (args) => { out({ interrupted: args }); if (args.sessionID === "bad") throw new Error("no such session"); } },
 };
 await plugin.setup(ctx);
 out({ ready: true, id: plugin.id, builtins: module.CODE_MODE_BUILTINS, hooked: Object.keys(hooks) });

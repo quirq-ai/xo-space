@@ -51,20 +51,24 @@ class Harness:
         await self.process.wait()
 
 
-def run(scenario_fn, *, socket_down=False, review="1"):
+async def deny_with_xo_message(message, gate):
+    if message["op"] == "evaluate":
+        return {"effect": "deny", "message": "XO denied: policy"}
+
+
+def run(scenario_fn, *, socket_down=False, review="1", handler=deny_with_xo_message):
     async def main():
         gate = OpencodeGate()
         harness = None
         try:
             seen = []
 
-            async def handler(message):
+            async def recording(message):
                 seen.append(message)
-                if message["op"] == "evaluate":
-                    return {"effect": "deny", "message": "XO denied: policy"}
+                return await handler(message, gate)
 
             if not socket_down:
-                await gate.listen(handler)
+                await gate.listen(recording)
             harness = await Harness.start(gate.socket, review)
             if not socket_down:
                 assert await gate.activated()
@@ -78,7 +82,7 @@ def run(scenario_fn, *, socket_down=False, review="1"):
 
 def test_hello_is_sent():
     async def scenario_fn(gate, harness, seen):
-        assert gate.hello == "2.5.1" and gate.mcp == {"xo_comms": {"status": "connected"}}
+        assert gate.hello == json.loads(PLUGIN.with_name("package.json").read_text())["version"] and gate.mcp == {"xo_comms": {"status": "connected"}}
     run(scenario_fn)
 
 
@@ -150,6 +154,27 @@ def test_interrupt_stops_the_child_session():
         await gate.send({"op": "interrupt", "session": "child-1"})
         assert await harness.next() == {"interrupted": {"sessionID": "child-1"}}
     run(scenario_fn)
+
+
+def test_a_rejected_interrupt_is_contained():
+    async def scenario_fn(gate, harness, seen):
+        await gate.send({"op": "interrupt", "session": "bad"})
+        assert await harness.next() == {"interrupted": {"sessionID": "bad"}}
+        ev = await harness.call("evaluate", dict(EVALUATE))
+        assert ev["effect"] == "deny" and ev["message"] == "XO denied: policy"
+    run(scenario_fn)
+
+
+def test_an_answer_without_a_valid_effect_is_unavailable():
+    async def bogus(message, gate):
+        if message["op"] == "evaluate":
+            await gate.send({"op": "answer", "id": 1, "effect": "bogus"})
+            await asyncio.sleep(0.2)
+
+    async def scenario_fn(gate, harness, seen):
+        ev = await harness.call("evaluate", dict(EVALUATE))
+        assert {"effect": ev["effect"], "message": ev["message"]} == UNAVAILABLE
+    run(scenario_fn, handler=bogus)
 
 
 def test_mcp_status_is_answered():

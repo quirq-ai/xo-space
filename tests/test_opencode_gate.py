@@ -12,6 +12,9 @@ from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
 from tests.fakes import expect, install, scenario
 
 LIMIT = 64 * 1024 * 1024
+OPENCODE_MCP = [{"name": "deadsrv", "status": {"status": "failed", "error": "ECONNREFUSED"}},
+                {"name": "xoprobe", "status": {"status": "connected"}}]
+NORMALIZED_MCP = {"deadsrv": {"status": "failed", "error": "ECONNREFUSED"}, "xoprobe": {"status": "connected"}}
 DENIED = {"effect": "deny", "message": "XO couldn't review this call"}
 
 
@@ -47,8 +50,8 @@ class Plugin:
     async def read(self):
         return json.loads(await self.reader.readline())
 
-    async def hello(self, version="2.5.0", mcp=None):
-        self.send(op="hello", version=version, mcp=mcp or {})
+    async def hello(self, version="1.0.0", mcp=None):
+        self.send(op="hello", version=version, mcp=mcp or [])
         return await self.read()
 
 
@@ -67,9 +70,9 @@ def test_hello_activates():
         assert stat.S_IMODE(gate.folder.stat().st_mode) == 0o700
         assert not gate.alive and gate.hello is None
         plugin = await Plugin.connect(gate)
-        assert await plugin.hello("2.5.1", {"xo_comms": {"status": "connected"}}) == {"op": "welcome"}
+        assert await plugin.hello("1.0.0", OPENCODE_MCP) == {"op": "welcome"}
         assert await gate.activated() is True
-        assert gate.alive and gate.hello == "2.5.1" and gate.mcp == {"xo_comms": {"status": "connected"}}
+        assert gate.alive and gate.hello == "1.0.0" and gate.mcp == NORMALIZED_MCP
     run(scenario_fn)
 
 
@@ -180,6 +183,20 @@ def test_handler_error_denies():
     run(scenario_fn)
 
 
+@pytest.mark.parametrize("reply", [{}, {"effect": "maybe"}, {"message": "x"}, "allow", None])
+def test_an_invalid_reply_denies(reply):
+    async def handler(message):
+        return reply
+
+    async def scenario_fn(gate):
+        await gate.listen(handler)
+        plugin = await Plugin.connect(gate)
+        await plugin.hello()
+        plugin.send(**evaluate(5))
+        assert await plugin.read() == {"op": "answer", "id": 5, **DENIED}
+    run(scenario_fn)
+
+
 def test_mcp_answer_updates_the_status():
     async def scenario_fn(gate):
         await gate.listen(allow_all)
@@ -187,10 +204,10 @@ def test_mcp_answer_updates_the_status():
         await plugin.hello()
         await gate.send({"op": "mcp_status"})
         assert await plugin.read() == {"op": "mcp_status"}
-        plugin.send(op="mcp", servers={"xo_comms": {"status": "failed"}})
+        plugin.send(op="mcp", servers=OPENCODE_MCP)
         while gate.mcp == {}:
             await asyncio.sleep(0.01)
-        assert gate.mcp == {"xo_comms": {"status": "failed"}}
+        assert gate.mcp == NORMALIZED_MCP
     run(scenario_fn)
 
 
@@ -223,7 +240,7 @@ def test_fake_cli_gate_steps(tmp_path):
         answers.append(message)
         return {"effect": "deny", "message": "no"}
 
-    steps = [{"gate_hello": {"version": "2.5.0", "mcp": {"xo_comms": {"status": "connected"}}}},
+    steps = [{"gate_hello": {"version": "2.5.0", "mcp": OPENCODE_MCP}},
              {"gate": {"send": evaluate(1)}},
              {"gate": {"expect": {"op": "answer", "id": 1}, "bind": {"effect": "effect"}}},
              {"gate": {"send": {"op": "asked", "call": "c1", "required": "$effect"}}},

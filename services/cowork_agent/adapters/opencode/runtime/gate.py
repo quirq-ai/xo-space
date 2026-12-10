@@ -20,7 +20,22 @@ LINE_LIMIT = 64 * 1024 * 1024
 SOCKET_PATH_LIMIT = 104
 DENIED = {"effect": "deny", "message": "XO couldn't review this call"}
 
+EFFECTS = ("allow", "deny", "ask")
+
 Handler = Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]]
+
+
+def _servers(listed: Any) -> dict[str, Any]:
+    if not isinstance(listed, list):
+        return {}
+    return {entry["name"]: {k: v for k, v in entry.get("status", {}).items() if k in ("status", "error")}
+            for entry in listed if isinstance(entry, dict) and "name" in entry}
+
+
+def _verdict(reply: Any) -> dict[str, Any]:
+    if not isinstance(reply, dict) or reply.get("effect") not in EFFECTS:
+        return DENIED
+    return {"effect": reply["effect"], "message": str(reply.get("message") or "")}
 
 
 class OpencodeGate:
@@ -109,7 +124,7 @@ class OpencodeGate:
         if op == "hello":
             await self._greet(message)
         elif op == "mcp":
-            self.mcp = message.get("servers") or {}
+            self.mcp = _servers(message.get("servers"))
         elif op == "gate_unloaded":
             self._lose()
         else:
@@ -117,7 +132,7 @@ class OpencodeGate:
 
     async def _greet(self, message: dict[str, Any]) -> None:
         self.hello = message.get("version")
-        self.mcp = message.get("mcp") or {}
+        self.mcp = _servers(message.get("mcp"))
         await self.send({"op": "welcome"})
         self._greeted.set()
 
@@ -136,8 +151,6 @@ class OpencodeGate:
             reply = await self._handler(message)
         except Exception:
             logger.warning("opencode gate: the handler failed on %s", message["op"], exc_info=True)
-            reply = DENIED
+            reply = None
         if message["op"] == "evaluate":
-            reply = reply or DENIED
-            await self.send({"op": "answer", "id": message["id"], "effect": reply["effect"],
-                             "message": reply.get("message", "")})
+            await self.send({"op": "answer", "id": message.get("id"), **_verdict(reply)})
