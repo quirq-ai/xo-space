@@ -94,6 +94,7 @@ that doesn't match writes ``mismatch`` there and on stderr, and exits 97.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -130,15 +131,18 @@ class Fake:
 
     def record(self, **entry: object) -> None:
         # Every line names its process, so runs that overlap never interleave
-        # in ``FakeCli.invocations()``; each line goes in one append, so two
-        # processes' lines never mix.
+        # in ``FakeCli.invocations()``. One append is not enough to keep two
+        # processes' lines apart (a short write lets another line in between:
+        # agy's background usage probe shares the fake), so each line is
+        # written under an exclusive lock on the file.
         data = (json.dumps({"pid": os.getpid(), **entry}) + "\n").encode("utf-8")
         fd = os.open(self.record_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
             while data:
                 data = data[os.write(fd, data):]
         finally:
-            os.close(fd)
+            os.close(fd)                # closing releases the lock
 
     def out(self, line: str) -> None:
         sys.stdout.write(line + "\n")
