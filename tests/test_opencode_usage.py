@@ -33,7 +33,7 @@ def test_usage_reads_the_db_and_its_wal(home):
     path = str(fake.path_in(home))
     assert usage.discover() == [path]
     before = usage.stamp(path)
-    assert len(before) == 2
+    assert [part[0] for part in before[:2]] == [path, path + "-wal"]
     db = sqlite3.connect(path)
     fake.add_session(db, "ses_more")
     db.commit()

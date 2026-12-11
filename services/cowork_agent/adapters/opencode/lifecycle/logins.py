@@ -7,6 +7,8 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from services.cowork_agent.adapters.kept_check import stamp as kept_stamp
+
 
 @dataclass(frozen=True)
 class Login:
@@ -26,16 +28,9 @@ def read_only_uri(path: Path) -> str:
     return Path(path).absolute().as_uri() + "?mode=ro"
 
 
-def stamp(path: str | Path) -> tuple:
+def stamp(path: Path) -> tuple:
     # what moves when OpenCode writes its database: the file, and its -wal, which takes new rows first
-    out = []
-    for name in (str(path), f"{path}-wal"):
-        try:
-            st = os.stat(name)
-            out.append((st.st_ino, st.st_size, st.st_mtime_ns))
-        except OSError:
-            out.append((0, 0, 0))
-    return tuple(out)
+    return kept_stamp([path, f"{path}-wal"])
 
 
 _kept: tuple[tuple, list[Login]] | None = None
