@@ -69,7 +69,7 @@ class Lab:
         self.model_server = await spawn_stream([sys.executable, str(FAKELLM), str(self.port), str(self.log)],
                                                cwd=str(self.root), env={"PATH": os.environ["PATH"]}, label="fakellm")
         for _ in range(100):
-            if await model_servers.listing_fix(self.base_url, None, "fake", 1) is None:
+            if (await model_servers.listing(self.base_url, None, "fake", 1))[0] is None:
                 return
             await asyncio.sleep(0.1)
         raise AssertionError("fakellm did not start")

@@ -232,10 +232,6 @@ async def listing(base_url: str, key: str | None, title: str, timeout: float) ->
     return fix, set() if fix else set(_listed(body))
 
 
-async def listing_fix(base_url: str, key: str | None, title: str, timeout: float) -> str | None:
-    return (await listing(base_url, key, title, timeout))[0]
-
-
 async def check(base_url: str, key: str | None) -> dict:
     base_url = normalize_base_url(base_url)
     _check_key(key)
