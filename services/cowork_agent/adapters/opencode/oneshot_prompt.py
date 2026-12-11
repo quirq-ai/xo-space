@@ -26,6 +26,7 @@ from services.cowork_agent.adapters.contract import (
     SupportReport,
     TokenUsage,
 )
+from services.cowork_agent.adapters.opencode import history
 from services.cowork_agent.adapters.opencode.lifecycle import find_binary
 from services.cowork_agent.adapters.opencode.runtime import OpencodeRuntime
 from services.cowork_agent.adapters.opencode.runtime.config import standalone_env
@@ -71,19 +72,30 @@ class OpencodeOneshot:
                 handle = await launcher.spawn(argv, cwd=str(work), env=env, label="opencode oneshot")
             except OSError as exc:
                 raise RuntimeFailure("cli_missing", f"OpenCode can't be started ({binary}: {exc.strerror or exc})") from exc
+            session = None
             try:
-                code, lines = await asyncio.wait_for(_run(handle, prompt), req.timeout_s)
-            except asyncio.TimeoutError as exc:
-                raise RuntimeFailure("timeout", f"OpenCode didn't answer within {req.timeout_s:g} s",
-                                     retryable=True) from exc
-            except (BrokenPipeError, ConnectionResetError) as exc:
-                raise RuntimeFailure("process_died", "OpenCode exited before reading the prompt") from exc
+                try:
+                    code, lines = await asyncio.wait_for(_run(handle, prompt), req.timeout_s)
+                except asyncio.TimeoutError as exc:
+                    raise RuntimeFailure("timeout", f"OpenCode didn't answer within {req.timeout_s:g} s",
+                                         retryable=True) from exc
+                except (BrokenPipeError, ConnectionResetError) as exc:
+                    raise RuntimeFailure("process_died", "OpenCode exited before reading the prompt") from exc
+                finally:
+                    await handle.terminate(KILL_GRACE_S)
+                session, answer = result(code, lines, structured=req.output_schema is not None)
             finally:
-                await handle.terminate(KILL_GRACE_S)
-            session, answer = result(code, lines, structured=req.output_schema is not None)
-            if session:
-                await _delete(launcher, binary, session, str(work), env)
+                # a failed or timed-out run still made a session holding the prompt: whatever happened, it goes
+                for made in await asyncio.to_thread(_made_in, work, session):
+                    await _delete(launcher, binary, made, str(work), env)
         return answer
+
+
+def _made_in(work: Path, session: str | None) -> set[str]:
+    found = {session} if session else set()
+    with contextlib.suppress(RuntimeFailure):
+        found |= {info.native_id for info in history.sessions(cwd=str(work), limit=10)}
+    return found
 
 
 async def _run(handle: Any, prompt: str) -> tuple[int, list[bytes]]:

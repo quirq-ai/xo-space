@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -117,6 +119,34 @@ class OpencodeOneshotTests(unittest.TestCase):
         with self.assertRaises(c.RuntimeFailure) as raised:
             self.complete(FREE_LIMIT, code=1)
         self.assertEqual(raised.exception.code, "rate_limited")
+
+    def test_a_failed_or_timed_out_run_still_deletes_its_session(self):
+        store = self.home / ".local" / "share" / "opencode"
+        store.mkdir(parents=True)
+
+        class Recording(Launcher):
+            async def spawn(self, argv, *, cwd, env, label):
+                if argv[1] == "run":        # OpenCode stores the session before its first answer
+                    with sqlite3.connect(store / "opencode.db") as db:
+                        db.execute("CREATE TABLE IF NOT EXISTS session_v2 (id TEXT, parent_id TEXT, directory TEXT,"
+                                   " title TEXT, time_updated INTEGER)")
+                        db.execute("INSERT INTO session_v2 VALUES ('ses_made', NULL, ?, 'XO summary', 1)", (cwd,))
+                return await super().spawn(argv, cwd=cwd, env=env, label=label)
+
+        class Silent(Handle):
+            async def lines(self):
+                await asyncio.sleep(5)
+                yield b""
+
+        for lines, timeout in ((FREE_LIMIT, 60), ([], 0.05)):
+            launcher = Recording(lines, 1)
+            req = c.OneshotRequest(prompt="summarize", timeout_s=timeout)
+            with mock.patch.object(Handle, "lines", Silent.lines) if timeout < 1 else contextlib.nullcontext():
+                with self.assertRaises(c.RuntimeFailure):
+                    asyncio.run(self.module.oneshot().complete(req, launcher))
+            self.assertEqual([run["argv"][1:] for run in launcher.runs[1:]],
+                             [["session", "delete", "--standalone", "ses_made"]], timeout)
+            (store / "opencode.db").unlink()
 
     def test_core_never_picks_it_until_a_live_run_proved_it(self):
         self.assertEqual(self.module.oneshot().check().weakest("isolation").support, "emulated")
