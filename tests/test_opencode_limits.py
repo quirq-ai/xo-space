@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -53,4 +54,37 @@ def test_no_opencode_account_is_auth_required_and_runs_nothing(monkeypatch):
     monkeypatch.setattr(limits, "run", lambda *a, **k: pytest.fail("OpenCode was started"))
     with pytest.raises(c.RuntimeFailure) as failed:
         asyncio.run(limits.read("/bin/false"))
+    assert failed.value.code == "auth_required"
+
+
+def fake_cli(tmp_path, monkeypatch, script):
+    binary = tmp_path / "fake-opencode"
+    binary.write_text("#!/bin/sh\n" + script)
+    binary.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(limits.lifecycle, "landed", lambda: True)
+    return str(binary)
+
+
+def test_a_read_asks_opencodes_usage_route_on_a_private_server(tmp_path, monkeypatch):
+    body = {"location": {"directory": "/x"}, "data": {"workspace": WORKSPACE, "go": {
+        "rolling": meter(50), "weekly": meter(1), "monthly": meter(2)}, "budgets": []}}
+    binary = fake_cli(tmp_path, monkeypatch, f'echo "$@" > "{tmp_path}/args"\necho "$XDG_CONFIG_HOME" >> "{tmp_path}/args"\n'
+                                             f"echo '{json.dumps(body)}'\n")
+    read = asyncio.run(limits.read(binary))
+    assert [(w.name, w.utilization) for w in read.windows] == [("rolling", 0.5), ("weekly", 0.01), ("monthly", 0.02)]
+    args, config_home = (tmp_path / "args").read_text().splitlines()
+    assert args == "--standalone api GET /api/experimental/usage/limits"
+    assert not config_home.startswith(str(tmp_path))       # a temp config, never the person's
+
+
+def test_a_failed_or_unreadable_read_is_retryable(tmp_path, monkeypatch):
+    for script in ("exit 3\n", "echo not json\n"):
+        binary = fake_cli(tmp_path, monkeypatch, script)
+        with pytest.raises(c.RuntimeFailure) as failed:
+            asyncio.run(limits.read(binary))
+        assert failed.value.code == "protocol" and failed.value.retryable, script
+    binary = fake_cli(tmp_path, monkeypatch, "echo '{\"location\": {}, \"data\": null}'\n")
+    with pytest.raises(c.RuntimeFailure) as failed:
+        asyncio.run(limits.read(binary))
     assert failed.value.code == "auth_required"

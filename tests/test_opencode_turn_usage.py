@@ -59,3 +59,12 @@ def test_no_session_or_no_finished_step_is_unknown(tmp_path, monkeypatch):
     module = try_load_capability("turn_usage", agent="opencode")
     assert module.usage_of(LINES) is None
     assert module.usage_of(LINES[:1]) is None
+
+
+def test_a_malformed_step_counts_what_it_can(tmp_path, monkeypatch):
+    database(tmp_path, monkeypatch, [(NATIVE, "user", {}), (NATIVE, "assistant", {"tokens": {"input": 7, "cache": "x"},
+                                                                                  "time": {"completed": 1}}),
+                                     (NATIVE, "assistant", {"tokens": {"input": 1}, "time": "soon"})])
+    module = try_load_capability("turn_usage", agent="opencode")
+    assert module.usage_of(LINES) == TokenUsage(input=7)
+

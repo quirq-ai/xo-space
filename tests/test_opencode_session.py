@@ -504,7 +504,8 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
         return cli, host, session
 
     async def test_a_turns_input_counts_what_opencode_read_from_cache(self):
-        # recorded from OpenCode 1.x: its inputTokens is only the fresh input, the cache is apart
+        # recorded from OpenCode: its inputTokens is only the fresh input; on 2.5.0 a live turn's 30336 cached
+        # tokens left XO's input at 0 before this fix, where opencode.db shows 15470 fresh
         recorded = {"inputTokens": 17418, "outputTokens": 102, "cachedReadTokens": 18432, "totalTokens": 35952}
         for where in ("usage", "_meta"):
             with self.subTest(where=where):
@@ -513,6 +514,13 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
                 await self.turn_done(session)
                 usage = self.seen(session, c.TurnFinished)[0].usage
                 self.assertEqual((usage.input, usage.cache_read, usage.output), (17418, 18432, 102))
+        for written in ("cachedWriteTokens", "cacheCreationTokens"):
+            with self.subTest(written=written):
+                cli, _host, session = await self.make("auto", cli=OpencodeCli())
+                cli.finish({"usage": {"inputTokens": 100, "outputTokens": 1, "cachedReadTokens": 50, written: 30}})
+                await self.turn_done(session)
+                usage = self.seen(session, c.TurnFinished)[0].usage
+                self.assertEqual((usage.input, usage.cache_read, usage.cache_write), (100, 50, 30))
 
     async def test_a_sub_agents_call_ending_after_its_run_still_drops_its_state(self):
         cli, _host, session = await self.make("auto", cli=OpencodeCli())

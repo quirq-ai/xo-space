@@ -86,16 +86,21 @@ def spent(native_id: str, after_seq: int) -> c.TokenUsage | None:
         rows = db.execute("SELECT data FROM session_message WHERE session_id = ? AND type = 'assistant' AND seq > ?"
                           " ORDER BY seq", (native_id, after_seq)).fetchall() if db else []
     steps = [data for (blob,) in rows if (data := decoded(blob)) and isinstance(data.get("tokens"), dict)
-             and (data.get("time") or {}).get("completed")]
+             and isinstance(data.get("time"), dict) and data["time"].get("completed")]
     if not steps:
         return None
-    def total(get):
-        return sum(max(0, value) for step in steps if isinstance(value := get(step), int) and not isinstance(value, bool))
+    def count(value):
+        return max(0, int(value)) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+    def total(*path):
+        def at(step):
+            value = step["tokens"]
+            for key in path:
+                value = value.get(key) if isinstance(value, dict) else None
+            return count(value)
+        return sum(at(step) for step in steps)
     costs = [step["cost"] for step in steps if isinstance(step.get("cost"), (int, float)) and not isinstance(step.get("cost"), bool)]
-    return c.TokenUsage(input=total(lambda s: s["tokens"].get("input")), output=total(lambda s: s["tokens"].get("output")),
-                        reasoning=total(lambda s: s["tokens"].get("reasoning")),
-                        cache_read=total(lambda s: (s["tokens"].get("cache") or {}).get("read")),
-                        cache_write=total(lambda s: (s["tokens"].get("cache") or {}).get("write")),
+    return c.TokenUsage(input=total("input"), output=total("output"), reasoning=total("reasoning"),
+                        cache_read=total("cache", "read"), cache_write=total("cache", "write"),
                         cost_usd=sum(costs) if costs else None)
 
 

@@ -107,7 +107,8 @@ class _Wire:
         outcome, message = turn.ended.result()
         if outcome == "failed":
             raise c.RuntimeFailure("protocol", message)
-        return {"stopReason": "cancelled" if outcome == "interrupted" else "end_turn", "usage": _stored(self._session, turn)}
+        usage = await asyncio.to_thread(_stored, self._session.native_id, turn.after)
+        return {"stopReason": "cancelled" if outcome == "interrupted" else "end_turn", "usage": usage}
 
 
 def acp_usage(result):
@@ -122,12 +123,12 @@ def acp_usage(result):
     return result
 
 
-def _stored(session, turn):
+def _stored(native_id, after):
     # no prompt result carries an injected turn's tokens: its steps in OpenCode's database do
-    if turn.after is None:
+    if after is None:
         return None
     with contextlib.suppress(c.RuntimeFailure):
-        spent = history.spent(session.native_id, turn.after)
+        spent = history.spent(native_id, after)
         return spent and {"inputTokens": spent.input + spent.cache_read + spent.cache_write, "outputTokens": spent.output,
                           "cachedReadTokens": spent.cache_read, "cachedWriteTokens": spent.cache_write,
                           "thoughtTokens": spent.reasoning}
