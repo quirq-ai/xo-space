@@ -544,7 +544,7 @@ def test_the_feature_list_says_what_opencode_does():
     listed = OpencodeRuntime().features().features
     assert {key: listed[key].support for key in ("env", "strict", "tools.deny", "oneshot", "permission_parking",
                                                  "permissions.sandbox")} == {
-        "env": "native", "strict": "native", "tools.deny": "emulated", "oneshot": "emulated",
+        "env": "native", "strict": "native", "tools.deny": "emulated", "oneshot": "native",
         "permission_parking": "native", "permissions.sandbox": "unsupported"}
 
 

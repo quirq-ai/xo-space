@@ -36,8 +36,8 @@ DELETE_TIMEOUT_S = 15
 TITLE = "XO summary"
 SCHEMA_NOTE = "\n\nReply with only a JSON object, no code fence, that matches this JSON schema:\n{schema}"
 _FENCE = re.compile(r"^```[a-zA-Z]*\s*\n(.*?)\n?```$", re.S)
-#: Set once a live run showed a tool call refused and one model call only; until then core never picks it.
-VERIFIED = False
+#: Live (tests/test_opencode_live.py): no tool offered, a call to one refused, no title or other call, the session deleted.
+VERIFIED = True
 
 
 def build_argv(binary: str, req: OneshotRequest, last_used: str | None = None) -> list[str]:

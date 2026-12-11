@@ -313,3 +313,25 @@ async def test_tool_part_is_one_row_updated_in_place(lab):
             await asyncio.sleep(0.01)
     assert {len(state) for state in states} == {1} and len({state[0][0] for state in states}) == 1, states
     assert [state[0][1] for state in states][-1] == "completed" and len(states) >= 2, states
+
+
+@live
+async def test_the_oneshot_runs_no_tool_and_makes_no_call_of_its_own(lab):
+    from services.cowork_agent.adapters.loader import try_load_capability
+    secret, made = lab.root / "secret.txt", lab.root / "made.txt"
+    secret.write_text("SECRET-4242")
+    prompt = "\n".join((call("read", {"filePath": str(secret)}), call("shell", {"command": f"echo x > {made}"}),
+                        "TEXT the summary"))
+
+    class Launcher:
+        async def spawn(self, argv, *, cwd, env, label):
+            return await spawn_stream(argv, cwd=cwd, env=env, label=label)
+
+    oneshot = try_load_capability("oneshot_prompt", agent="opencode").oneshot()
+    done = await oneshot.complete(c.OneshotRequest(prompt=prompt, model="xo-fake/m1", timeout_s=120), Launcher())
+    sent = [r["body"] for r in lab.requests() if r["path"].endswith("/chat/completions") and r["body"].get("stream")]
+    assert [body.get("tools") or [] for body in sent] == [[]] * len(sent)        # no tool offered
+    assert "the summary" in (done.text or "")
+    assert "SECRET-4242" not in json.dumps(sent) and not made.exists()       # no tool ran
+    assert len(sent) == 3 and all("CALL read" in json.dumps(body["messages"]) for body in sent)   # its two refused calls and the answer; no title call
+    assert history.sessions(cwd=None, limit=50) == []                        # its session deleted

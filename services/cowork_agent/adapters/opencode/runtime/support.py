@@ -69,8 +69,7 @@ def features(listed: c.FeatureList) -> c.FeatureList:
     native["strict"] = c.FeatureSupport(support="native", note="check() refuses what isn't enforced natively")
     native["tools.deny"] = c.FeatureSupport(support="emulated", note="a Try's denies: the read-only set by XO's "
                                             "review, shell, sub-agents, questions and MCP tools by XO's gate")
-    native["oneshot"] = c.FeatureSupport(support="emulated", note="opencode run with every tool denied; core uses it "
-                                         "once a live run proves the isolation")
+    native["oneshot"] = c.FeatureSupport(support="native", note="opencode run --standalone in an empty folder, no tool offered")
     native["permission_parking"] = c.FeatureSupport(support="native", note="XO's gate holds the call until the person "
                                                     "answers, with no XO timeout; unverified live whether OpenCode bounds it")
     native["usage_read"] = c.FeatureSupport(support="native", note="OpenCode's own usage API on a standalone server: the "

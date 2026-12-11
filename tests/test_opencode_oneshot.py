@@ -148,5 +148,5 @@ class OpencodeOneshotTests(unittest.TestCase):
                              [["session", "delete", "--standalone", "ses_made"]], timeout)
             (store / "opencode.db").unlink()
 
-    def test_core_never_picks_it_until_a_live_run_proved_it(self):
-        self.assertEqual(self.module.oneshot().check().weakest("isolation").support, "emulated")
+    def test_core_picks_it_since_a_live_run_proved_it(self):
+        self.assertEqual(self.module.oneshot().check().weakest("isolation").support, "native")
