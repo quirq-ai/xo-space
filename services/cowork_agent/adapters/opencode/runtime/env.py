@@ -9,12 +9,10 @@ from pathlib import Path
 
 from services.cowork_agent.adapters.contract import REVIEWED_BY_HOST, McpServer, RuntimeFailure, SessionSpec
 from services.cowork_agent.adapters.env_whitelist import stored_env
-from services.cowork_agent.adapters.kept_check import stamp
 
 FLAGS = {"OPENCODE_DISABLE_AUTOUPDATE": "1", "OPENCODE_FLAGS": "-console_watches,-artifacts"}
 OWN_ENV = ("OPENCODE_API_KEY", "OPENCODE_PASSWORD")
 FIXED_ENV = ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", *OWN_ENV)
-_listed: tuple[tuple, frozenset[str] | None] | None = None
 _names: tuple[str, ...] | None = None
 
 
@@ -36,14 +34,9 @@ def _env_names(path: Path) -> frozenset[str] | None:
 
 def provider_env() -> tuple[str, ...]:
     # file IO: the variables OpenCode's provider list takes keys from, else the secrets store's
-    global _listed
-    path = provider_list()
-    key = stamp([path])
-    listed = _listed
-    if listed is None or listed[0] != key:
-        listed = _listed = key, _env_names(path)
+    listed = _env_names(provider_list())
     try:
-        found = stored_env() if listed[1] is None else listed[1]
+        found = stored_env() if listed is None else listed
     except Exception:
         found = ()          # an unreadable store leaves the fixed names
     return tuple(sorted({*FIXED_ENV, *found}))

@@ -416,7 +416,7 @@ def test_auth_env_reads_nothing_and_a_store_error_leaves_the_fixed_names(monkeyp
         raise ValueError("store unreadable")
     monkeypatch.setattr(env_module, "stored_env", broken)
     assert set(OpencodeRuntime().auth_env) == set(env_module.FIXED_ENV)
-    monkeypatch.setattr(env_module, "stamp", lambda paths: pytest.fail("auth_env read a file again"))
+    monkeypatch.setattr(env_module, "_env_names", lambda path: pytest.fail("auth_env read a file again"))
     assert set(OpencodeRuntime().auth_env) == set(env_module.FIXED_ENV)
 
 
