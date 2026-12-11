@@ -48,6 +48,9 @@ def check(base_check, spec: c.SessionSpec) -> c.SupportReport:
     tools = replace(spec.tools, deny=tuple(ref for ref in spec.tools.deny if ref not in own))
     report = base_check(replace(spec, add_dirs=(), isolation="user", persist=True, system_prompt=None, tools=tools))
     handled = _handled(spec)
+    if own:
+        handled.append(_item("tools.deny", f"XO's gate refuses {', '.join(sorted(own))}", support="emulated",
+                             enforced_by="host"))
     weak = [i.feature for i in handled if spec.strict and i.support != "native"]
     result = c.SupportReport(items=(*report.items, *handled))
     if weak:
@@ -62,4 +65,13 @@ def features(listed: c.FeatureList) -> c.FeatureList:
                                         note="OpenCode's default is the model it used last")
     native["persist"] = c.FeatureSupport(support="emulated", note="A session that isn't kept is deleted when it closes")
     native["permissions.auto"] = c.FeatureSupport(support="native", note="approves all not denied; no classifier")
+    native["env"] = c.FeatureSupport(support="native", note="the spec's env is set on the OpenCode process")
+    native["strict"] = c.FeatureSupport(support="native", note="check() refuses what isn't enforced natively")
+    native["tools.deny"] = c.FeatureSupport(support="emulated", note="a Try's denies: the read-only set by XO's "
+                                            "review, shell, sub-agents, questions and MCP tools by XO's gate")
+    native["oneshot"] = c.FeatureSupport(support="emulated", note="opencode run with every tool denied; core uses it "
+                                         "once a live run proves the isolation")
+    native["permission_parking"] = c.FeatureSupport(support="native", note="XO's gate holds the call until the person "
+                                                    "answers, with no XO timeout; unverified live whether OpenCode bounds it")
+    native["permissions.sandbox"] = c.FeatureSupport(support="unsupported", note="OpenCode has no sandbox")
     return replace(listed, features={**listed.features, **native})

@@ -538,3 +538,17 @@ def test_default_without_model_json(monkeypatch, home):
 def test_models_feature_says_default_is_last_used():
     feature = OpencodeRuntime().features().features["models"]
     assert (feature.support, feature.behaviour) == ("native", "default_is_last_used")
+
+
+def test_the_feature_list_says_what_opencode_does():
+    listed = OpencodeRuntime().features().features
+    assert {key: listed[key].support for key in ("env", "strict", "tools.deny", "oneshot", "permission_parking",
+                                                 "permissions.sandbox")} == {
+        "env": "native", "strict": "native", "tools.deny": "emulated", "oneshot": "emulated",
+        "permission_parking": "native", "permissions.sandbox": "unsupported"}
+
+
+def test_a_trys_report_names_the_denies_xos_gate_keeps():
+    items = [i for i in OpencodeRuntime().check(try_spec("shell", "mcp:github/*")).items if i.enforced_by == "host"]
+    assert [(i.feature, i.support, i.mechanism) for i in items] == [
+        ("tools.deny", "emulated", "XO's gate refuses mcp:github/*, shell")]
