@@ -70,6 +70,34 @@ def runs(native_id: str) -> list[c.RunInfo]:
                 for id, parent, title, agent, depth in rows]
 
 
+def last_seq(native_id: str, kinds: tuple[str, ...] = ()) -> int:
+    # the session's latest message, or its latest of these kinds; -1 for none
+    only = f" AND type IN ({', '.join('?' * len(kinds))})" if kinds else ""
+    with connect() as db:
+        found = db and db.execute(f"SELECT max(seq) FROM session_message WHERE session_id = ?{only}",
+                                  (native_id, *kinds)).fetchone()[0]
+    return found if isinstance(found, int) else -1
+
+
+def spent(native_id: str, after_seq: int) -> c.TokenUsage | None:
+    # the tokens of the session's finished steps after a message: each step is one assistant message
+    with connect() as db:
+        rows = db.execute("SELECT data FROM session_message WHERE session_id = ? AND type = 'assistant' AND seq > ?"
+                          " ORDER BY seq", (native_id, after_seq)).fetchall() if db else []
+    steps = [data for (blob,) in rows if (data := decoded(blob)) and isinstance(data.get("tokens"), dict)
+             and (data.get("time") or {}).get("completed")]
+    if not steps:
+        return None
+    def total(get):
+        return sum(max(0, value) for step in steps if isinstance(value := get(step), int) and not isinstance(value, bool))
+    costs = [step["cost"] for step in steps if isinstance(step.get("cost"), (int, float)) and not isinstance(step.get("cost"), bool)]
+    return c.TokenUsage(input=total(lambda s: s["tokens"].get("input")), output=total(lambda s: s["tokens"].get("output")),
+                        reasoning=total(lambda s: s["tokens"].get("reasoning")),
+                        cache_read=total(lambda s: (s["tokens"].get("cache") or {}).get("read")),
+                        cache_write=total(lambda s: (s["tokens"].get("cache") or {}).get("write")),
+                        cost_usd=sum(costs) if costs else None)
+
+
 def _seq_after(native_id: str, after: str | None) -> int:
     if after is None:
         return 0
