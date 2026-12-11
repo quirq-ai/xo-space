@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import os
 import re
 import tempfile
 from pathlib import Path
@@ -27,17 +26,13 @@ from services.cowork_agent.adapters.contract import (
     SupportReport,
     TokenUsage,
 )
-from services.cowork_agent.adapters.env_whitelist import base_env
-from services.cowork_agent.adapters.opencode import local_models, model_servers
 from services.cowork_agent.adapters.opencode.lifecycle import find_binary
 from services.cowork_agent.adapters.opencode.runtime import OpencodeRuntime
-from services.cowork_agent.adapters.opencode.runtime.config import write_config
-from services.cowork_agent.adapters.opencode.runtime.env import FLAGS, known_env
+from services.cowork_agent.adapters.opencode.runtime.config import standalone_env
 
 KILL_GRACE_S = 2.0
 DELETE_TIMEOUT_S = 15
 TITLE = "XO summary"
-DENY_ALL = [{"action": "*", "resource": "*", "effect": "deny"}]
 SCHEMA_NOTE = "\n\nReply with only a JSON object, no code fence, that matches this JSON schema:\n{schema}"
 _FENCE = re.compile(r"^```[a-zA-Z]*\s*\n(.*?)\n?```$", re.S)
 #: Set once a live run showed a tool call refused and one model call only; until then core never picks it.
@@ -53,27 +48,6 @@ def build_argv(binary: str, req: OneshotRequest, last_used: str | None = None) -
     return argv
 
 
-def oneshot_config() -> dict[str, Any]:
-    config: dict[str, Any] = {"update": "disable", "share": "disabled", "permissions": DENY_ALL,
-                              "mcp": {"servers": {}}}
-    servers = model_servers.saved()
-    if servers:
-        config["providers"] = {s["provider_id"]: local_models.provider(s) for s in servers}
-    return config
-
-
-def oneshot_env(folder: Path) -> dict[str, str]:
-    home = Path.home()
-    real = {"XDG_DATA_HOME": os.environ.get("XDG_DATA_HOME") or str(home / ".local" / "share"),
-            "XDG_CACHE_HOME": os.environ.get("XDG_CACHE_HOME") or str(home / ".cache")}
-    for name in ("home", "state"):
-        (folder / name).mkdir()
-    write_config(folder / "config" / "opencode", oneshot_config(), isolated=False)     # $XDG_CONFIG_HOME/opencode
-    return {**base_env(names=known_env()), **model_servers.keys(), **FLAGS, **real, "HOME": str(folder / "home"),
-            "XDG_CONFIG_HOME": str(folder / "config"), "XDG_STATE_HOME": str(folder / "state"),
-            "OPENCODE_DISABLE_PROJECT_CONFIG": "1"}
-
-
 class OpencodeOneshot:
     def check(self) -> SupportReport:
         return SupportReport(items=(
@@ -87,7 +61,7 @@ class OpencodeOneshot:
     async def complete(self, req: OneshotRequest, launcher: Launcher) -> OneshotResult:
         binary = find_binary()
         with tempfile.TemporaryDirectory(prefix="xo-opencode-oneshot-") as root:
-            env = await asyncio.to_thread(oneshot_env, Path(root))
+            env = await asyncio.to_thread(standalone_env, Path(root))
             work = Path(root) / "work"
             work.mkdir()
             prompt = req.prompt + (SCHEMA_NOTE.format(schema=json.dumps(req.output_schema))

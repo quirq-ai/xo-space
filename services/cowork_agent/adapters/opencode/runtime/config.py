@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from services.cowork_agent.adapters.contract import McpServer, SessionSpec
-from services.cowork_agent.adapters.opencode import local_models
+from services.cowork_agent.adapters.env_whitelist import base_env
+from services.cowork_agent.adapters.opencode import local_models, model_servers
 from services.cowork_agent.adapters.opencode.runtime import permissions
-from services.cowork_agent.adapters.opencode.runtime.env import server_token, stdio_secret
+from services.cowork_agent.adapters.opencode.runtime.env import FLAGS, known_env, server_token, stdio_secret
 
 AGENT_NAME = "xo"
 GLOBAL_FILES = ("config.json", "opencode.json", "opencode.jsonc")
@@ -90,3 +91,28 @@ def write_config(folder: Path, config: dict[str, Any], *, isolated: bool) -> Pat
                    encoding="utf-8") as handle:
         handle.write(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
     return path
+
+
+DENY_ALL = [{"action": "*", "resource": "*", "effect": "deny"}]
+
+
+def standalone_config() -> dict[str, Any]:
+    config: dict[str, Any] = {"update": "disable", "share": "disabled", "permissions": DENY_ALL,
+                              "mcp": {"servers": {}}}
+    servers = model_servers.saved()
+    if servers:
+        config["providers"] = {s["provider_id"]: local_models.provider(s) for s in servers}
+    return config
+
+
+def standalone_env(folder: Path) -> dict[str, str]:
+    # a --standalone OpenCode that reads only XO's deny-all config in `folder`; logins and models from the real data and cache
+    home = Path.home()
+    real = {"XDG_DATA_HOME": os.environ.get("XDG_DATA_HOME") or str(home / ".local" / "share"),
+            "XDG_CACHE_HOME": os.environ.get("XDG_CACHE_HOME") or str(home / ".cache")}
+    for name in ("home", "state"):
+        (folder / name).mkdir()
+    write_config(folder / "config" / "opencode", standalone_config(), isolated=False)     # $XDG_CONFIG_HOME/opencode
+    return {**base_env(names=known_env()), **model_servers.keys(), **FLAGS, **real, "HOME": str(folder / "home"),
+            "XDG_CONFIG_HOME": str(folder / "config"), "XDG_STATE_HOME": str(folder / "state"),
+            "OPENCODE_DISABLE_PROJECT_CONFIG": "1"}

@@ -17,7 +17,7 @@ from services.cowork_agent.registry.agent_registry import get_agent
 from services.cowork_agent.adapters.opencode import history, lifecycle, local_models, model_servers
 from services.cowork_agent.adapters.opencode.lifecycle import BINARIES, PATH_ENV
 from services.cowork_agent.adapters.opencode.lifecycle.logins import active_logins
-from services.cowork_agent.adapters.opencode.runtime import probe, support, tools
+from services.cowork_agent.adapters.opencode.runtime import limits, probe, support, tools
 from services.cowork_agent.adapters.opencode.runtime.config import global_files, role_text, session_config, write_config
 from services.cowork_agent.adapters.opencode.runtime.env import known_env, session_env
 from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
@@ -68,6 +68,9 @@ class OpencodeRuntime(AcpRuntime):
     async def _current(self):
         await self.describe()
         support.require_version(self.version)
+
+    async def read_usage(self):
+        return await limits.read(self.binary())
 
     async def models(self):
         binary = self.binary()

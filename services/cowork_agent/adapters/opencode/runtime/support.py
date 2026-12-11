@@ -73,5 +73,7 @@ def features(listed: c.FeatureList) -> c.FeatureList:
                                          "once a live run proves the isolation")
     native["permission_parking"] = c.FeatureSupport(support="native", note="XO's gate holds the call until the person "
                                                     "answers, with no XO timeout; unverified live whether OpenCode bounds it")
+    native["usage_read"] = c.FeatureSupport(support="native", note="OpenCode's own usage API on a standalone server: the "
+                                            "Go allowance and Console budgets; no model call")
     native["permissions.sandbox"] = c.FeatureSupport(support="unsupported", note="OpenCode has no sandbox")
     return replace(listed, features={**listed.features, **native})
