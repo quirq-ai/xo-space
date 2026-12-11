@@ -85,13 +85,13 @@ class OpencodeRuntime(AcpRuntime):
                 return await probe.models(binary, cwd=folder)
         listed = [replace(m, source=server["title"]) if (server := local_models.owner(m.id, servers)) else m
                   for m in await self._models.get(key, read)]          # a local model says who serves it
-        last = await asyncio.to_thread(self._last_used)
+        last = await asyncio.to_thread(self.last_used)
         if not last or not any(m.id == last for m in listed):     # unlisted (a provider gone): the probe's default
             return listed
         return [replace(m, is_default=m.id == last) for m in listed]
 
     @staticmethod
-    def _last_used():
+    def last_used():
         state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / MODEL_STATE
         try:
             recent = json.loads(state.read_text(encoding="utf-8"))["recent"][0]
