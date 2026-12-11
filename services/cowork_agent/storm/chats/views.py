@@ -32,7 +32,7 @@ log = logging.getLogger(__name__)
 PERSON = "person"
 UNSET = object()
 #: The permission modes as the person sees them.
-PERMISSION_LABELS = {"auto": "Auto", "auto_xo": "Auto + XO", "skip": "Dangerously Skip"}
+PERMISSION_LABELS = {"auto": "Auto", "skip": "Dangerously Skip"}
 PIN_KEYS = ("agent", "model", "effort")
 
 

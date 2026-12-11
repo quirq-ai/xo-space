@@ -25,7 +25,7 @@ def _answered(result):
 
 class AcpRuntime:
     contract_version = c.CONTRACT_VERSION
-    modes = ("ask", "accept_edits", "deny_unasked", "auto", "auto_reviewed", "bypass")
+    modes = ("ask", "accept_edits", "deny_unasked", "auto", "bypass")
     takes_effort = False    # True: the CLI takes an effort; each model lists its own (the catalog)
     extra_env = ()
     auth_env = ()
@@ -162,8 +162,7 @@ class AcpRuntime:
                                        mechanism="ACP session metadata", note=native_mode_note))
         else:
             items.append(c.SupportItem(feature="permissions.mode", support="emulated", enforced_by="hook",
-                                       mechanism="Session tool hook",
-                                       note=native_mode_note if mode == "auto_reviewed" else ""))
+                                       mechanism="Session tool hook"))
         if spec.mcp_servers:
             report("mcp_servers", True, "ACP session MCP servers")
         if coordinator:
@@ -200,18 +199,21 @@ class AcpRuntime:
         binary = self.binary()
         env = await asyncio.to_thread(base_env, names=self.extra_env + self.auth_env)
         env.update(spec.env)
-        guard = ToolGuard(plugin=self.plugin)
+        # Auto and Skip: the CLI's own permissions decide, so no XO hook runs
+        guard = ToolGuard(plugin=self.plugin) if spec.permissions.mode in c.REVIEWED_BY_HOST else None
         try:
             argv = [binary, *self.arguments(spec, guard)]
             process = await host.launcher.spawn(argv, cwd=spec.cwd, env=env, label=self.name)
         except BaseException:
-            await guard.close()
+            if guard:
+                await guard.close()
             raise
         session = AcpSession(session_id, spec, host, report, process, guard=guard, dialect=self)
         try:
-            await guard.listen(session.tool_hook)
+            if guard:
+                await guard.listen(session.tool_hook)
             await session.start(self.version, self.session_meta(spec), identity=self.identity)
-            if not await guard.activated():
+            if guard and not await guard.activated():
                 cli = f"{self.name} {self.version}" if self.version else self.name
                 raise c.RuntimeFailure("spec_refused", f"{cli} didn't run XO's tool-guard hook, so its tool calls "
                                        "can't be checked; the session was not opened")

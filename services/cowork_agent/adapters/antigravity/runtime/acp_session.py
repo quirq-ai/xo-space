@@ -348,7 +348,7 @@ class AcpSession(AgySession):
         return super()._hook_call_id(payload, call_obj, conv)
 
     def _agy_auto(self) -> bool:
-        return self._mode in ("auto", "auto_reviewed") and not self._coordinator
+        return self._mode == "auto" and not self._coordinator
 
     async def on_hook(self, event: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         conv = payload.get("conversationId")

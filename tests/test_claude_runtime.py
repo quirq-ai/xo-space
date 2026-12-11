@@ -76,7 +76,7 @@ class CommandLineTests(unittest.TestCase):
 
     def test_claude_mode_argv(self) -> None:
         expected = {"ask": "default", "accept_edits": "acceptEdits", "plan": "plan", "deny_unasked": "dontAsk",
-                    "auto": "auto", "auto_reviewed": "auto", "bypass": "bypassPermissions"}
+                    "auto": "auto", "bypass": "bypassPermissions"}
         for mode, name in expected.items():
             with self.subTest(mode):
                 argv = argv_for(c.SessionSpec(cwd="/w", permissions=c.PermissionPolicy(mode=mode)))
@@ -270,7 +270,7 @@ class CheckAndFeaturesTests(unittest.TestCase):
         self.assertEqual(listed.features["update.effort"].support, "emulated")
         self.assertEqual(listed.features["send_while_running"].behaviour, "steered")
         self.assertEqual(set(listed.features["permissions.mode"].values),
-                         {"ask", "accept_edits", "plan", "deny_unasked", "auto", "auto_reviewed", "bypass"})
+                         {"ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass"})
 
 
 class BinaryTests(unittest.TestCase):
@@ -454,14 +454,14 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         return [*claude.initialize(), claude.user_message(), claude.init(SID), *after]
 
     async def test_claude_credential_rules_only_when_reviewed(self) -> None:
-        for mode in ("auto", "auto_reviewed", "bypass"):
+        for mode in ("auto", "ask", "bypass"):
             with self.subTest(mode=mode):
                 cli = FakeClaude(claude.initialize())
                 try:
                     await cli.open(permissions=c.PermissionPolicy(mode=mode))
                     settings_path = cli.root / "state" / "run" / "cse_test" / "settings.json"
                     rules = json.loads(settings_path.read_text())["permissions"]["ask"]
-                    if mode == "auto_reviewed":
+                    if mode == "ask":
                         self.assertIn("Read(~/.ssh/**)", rules)
                     else:
                         self.assertEqual(rules, [])
@@ -799,7 +799,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_coordinator_cant_open_in_a_mode_that_acts_unasked(self) -> None:
         self.cli = FakeClaude([])
-        for mode in ("accept_edits", "auto", "auto_reviewed", "bypass"):
+        for mode in ("accept_edits", "auto", "bypass"):
             with self.subTest(mode), self.assertRaises(c.SpecRefused):
                 await self.cli.open(orchestration="coordinator", permissions=c.PermissionPolicy(mode=mode))
         self.assertEqual(self.cli.fake.invocations(), [])

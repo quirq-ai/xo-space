@@ -33,7 +33,7 @@ class SupportTests(unittest.TestCase):
         self.assertEqual(features.features["permissions.auto"].support, "native")
         self.assertEqual(features.features["send_while_running"].behaviour, "queued")
         self.assertEqual(features.features["project_config_paths"].values, (".agents/**",))
-        for mode in ("auto", "auto_reviewed", "bypass"):
+        for mode in ("auto", "bypass"):
             with self.subTest(mode):
                 report = support.check(c.SessionSpec(cwd="/", permissions=c.PermissionPolicy(mode=mode)))
                 item = report.weakest("permissions.mode")
@@ -276,7 +276,8 @@ class RunningTests(SessionCase):
 
 class ModeTests(SessionCase):
     async def test_agy_hook_native_in_auto_and_bypass(self) -> None:
-        for mode, decision in (("auto", "ask"), ("bypass", "auto_approve")):
+        # agy 1.5.29: "allow" is no objection, so its own Auto asks only what it asks with no hook at all
+        for mode, decision in (("auto", "allow"), ("bypass", "auto_approve")):
             with self.subTest(mode):
                 events, host, _ = await self.run_session([
                     *START,
@@ -289,7 +290,7 @@ class ModeTests(SessionCase):
 
     async def test_agys_own_auto_and_bypass_decide_sub_agents_and_permission_asks(self) -> None:
         # XO's own rules for these are for the modes XO reviews; agy's Auto and Skip decide them itself
-        for mode, decision in (("auto", "ask"), ("bypass", "auto_approve")):
+        for mode, decision in (("auto", "allow"), ("bypass", "auto_approve")):
             with self.subTest(mode):
                 events, host, _ = await self.run_session([
                     *START,
@@ -307,39 +308,27 @@ class ModeTests(SessionCase):
         server = c.McpServer(name="files", transport="http", url="http://127.0.0.1:9/mcp")
         _, host, _ = await self.run_session([
             *START, agy.pre_tool(2, "call_mcp_tool", {"ServerName": "xo_files", "ToolName": "lookup", "Arguments": {}},
-                                 decision="ask"),
+                                 decision="allow"),
             *agy.text(3, "done"), *agy.end("done")],
             spec={"permissions": c.PermissionPolicy(mode="auto"), "mcp_servers": (server,)})
         self.assertEqual(host.permission_requests, [])
 
-    async def test_auto_reviewed_guards_protected_paths_and_comms(self) -> None:
+    async def test_in_auto_only_xos_own_comms_are_checked(self) -> None:
         comms = c.McpServer(name="xo_comms", transport="http", url="http://127.0.0.1:9/mcp", auto_approve=True,
                             terminal_tools=("reply",))
-        command = agy.tool(2, "run_command", {"CommandLine": "curl -sI https://example.com"}, output="200")
-        write = agy.tool(3, "write_file", {"Path": str(self.work / "a.txt")},
-                         args={"Path": str(self.work / "a.txt"), "Content": "hi"})
-        # agy's Auto accepts these deferred calls and reports their success.
-        for steps in (command, write):
-            steps[1]["expect_decision"] = "ask"
         events, host, _ = await self.run_session([
-            *START, *command, *write,
-            *agy.tool(4, "write_file", {"Path": str(self.work / ".agents/hooks.json")}, decision="deny",
-                      args={"Path": str(self.work / ".agents/hooks.json"), "Content": "{}"}),
-            agy.pre_tool(5, "write_file", {"Path": f"/nowhere/brain/{agy.CONV}/plan.md", "Content": "p"}),
-            agy.pre_tool(6, "call_mcp_tool", {"ServerName": "xo_xo_comms", "ToolName": "reply", "Arguments": {}}),
+            *START,
+            agy.pre_tool(2, "run_command", {"CommandLine": "curl -sI https://example.com"}, decision="allow"),
+            agy.pre_tool(3, "write_file", {"Path": str(self.work / ".agents/hooks.json"), "Content": "{}"},
+                         decision="allow"),
+            agy.pre_tool(4, "call_mcp_tool", {"ServerName": "xo_xo_comms", "ToolName": "reply", "Arguments": {}},
+                         decision="auto_approve"),
             agy.pre_tool(2, "call_mcp_tool", {"ServerName": "xo_xo_comms", "ToolName": "reply", "Arguments": {}},
                          conv=CHILD, decision="deny"),
-            agy.pre_tool(7, "define_subagent", {"definition": "{}"}, decision="deny"),
-            agy.pre_tool(8, "send_message", {"Message": "x"}),
-            agy.pre_tool(9, "ask_permission", {"Reason": "x"}, decision="deny"),
-            *agy.text(10, "done"), *agy.end("done")],
-            spec={"permissions": c.PermissionPolicy(mode="auto_reviewed"), "mcp_servers": (comms,)})
-        self.assertEqual(host.permission_requests, [])            # nobody asked
-        refused = [e for e in events if isinstance(e, c.PermissionResolved)]
-        self.assertEqual([(e.request_id, e.decision.allow) for e in refused], [(f"agy-{agy.CONV}:4", False)])
-        self.assertIn(".agents/**", refused[0].decision.message)
-        finished = {e.call_id: e.status for e in events if isinstance(e, c.ToolFinished)}
-        self.assertEqual(finished, {f"{agy.CONV}:2": "ok", f"{agy.CONV}:3": "ok", f"{agy.CONV}:4": "denied"})
+            *agy.text(5, "done"), *agy.end("done")],
+            spec={"permissions": c.PermissionPolicy(mode="auto"), "mcp_servers": (comms,)})
+        self.assertEqual(host.permission_requests, [])
+        self.assertFalse([e for e in events if isinstance(e, c.PermissionRequested)])
 
     async def test_accept_edits_takes_own_edits_and_asks_about_commands(self) -> None:
         events, host, _ = await self.run_session([
@@ -644,16 +633,19 @@ class ReviewFixTests(SessionCase):
     async def test_only_sub_agents_xo_can_see_are_started_and_agys_setup_is_never_written(self) -> None:
         events, host, _ = await self.run_session([
             *START,
-            agy.pre_tool(2, "invoke_subagent", {"Role": "R", "TypeName": "self", "Prompt": "x"}, decision="ask"),
+            agy.pre_tool(2, "invoke_subagent", {"Role": "R", "TypeName": "self", "Prompt": "x"},
+                         decision="auto_approve"),
             agy.pre_tool(3, "invoke_subagent", {"Role": "R", "TypeName": "my_custom", "Prompt": "x"}, decision="deny"),
             agy.pre_tool(4, "browser_subagent", {"Task": "x"}, decision="deny"),
             agy.pre_tool(5, "write_file", {"Path": str(self.home / ".gemini/config/plugins/xo/hooks.json"),
                                            "Content": "{}"}, decision="deny"),
             agy.pre_tool(6, "write_file", {"Content": "where?"}, decision="deny"),
             *agy.text(7, "ok"), *agy.end("ok")],
-            spec={"permissions": c.PermissionPolicy(mode="auto_reviewed")})
-        self.assertEqual(host.permission_requests, [])
-        reasons = [e.decision.message for e in events if isinstance(e, c.PermissionResolved)]
+            spec={"permissions": c.PermissionPolicy(mode="ask")},
+            host=ScriptedHost(decide=lambda req: c.PermissionDecision(allow=True)))
+        self.assertEqual([r.kind for r in host.permission_requests], ["subagent"])
+        reasons = [e.decision.message for e in events
+                   if isinstance(e, c.PermissionResolved) and not e.decision.allow]
         self.assertTrue(any("~/.gemini/**" in r for r in reasons), reasons)
         self.assertTrue(any("can't tell which file" in r for r in reasons), reasons)
 

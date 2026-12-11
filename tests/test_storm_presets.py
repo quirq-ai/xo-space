@@ -185,7 +185,7 @@ class PresetSpecTests(unittest.TestCase):
                 self.assertEqual(build(name, NO_AUTO).spec.permissions.mode, "auto")
 
     def test_thread_mode_from_setting(self) -> None:
-        for setting, mode in ((None, "auto"), ("auto", "auto"), ("auto_xo", "auto_reviewed"), ("skip", "bypass")):
+        for setting, mode in ((None, "auto"), ("auto", "auto"), ("skip", "bypass")):
             with self.subTest(setting=setting):
                 self.assertEqual(thread_mode(setting), mode)
                 self.assertEqual(build("thread", permissions=setting).spec.permissions.mode, mode)
@@ -358,25 +358,19 @@ class TryAndPersonaTests(unittest.TestCase):
                                              "files."))
         self.assertEqual(build("thread", persona=_Persona(body="  ")).spec.system_prompt, role)
 
-    def test_an_agents_tools_only_narrow(self) -> None:
-        self.assertEqual(build("thread", persona=_Persona()).spec.tools, build("thread").spec.tools)
-        narrowed = build("thread", persona=_Persona(tools=("read", "search", "edit"),
-                                                    disallowed_tools=("web_fetch", "delete"))).spec.tools
-        self.assertEqual(narrowed.preset, "standard")
-        self.assertEqual(narrowed.deny, ("web_fetch", "delete", "create", "shell", "web_search"))
-        self.assertEqual(narrowed.allow, ())
+    def test_an_agents_tools_narrow_only_where_xo_reviews(self) -> None:
+        narrowing = _Persona(tools=("read", "search", "edit"), disallowed_tools=("web_fetch", "delete"))
+        for setting in (None, "auto", "skip"):      # Auto and Skip: the CLI's own permissions decide
+            with self.subTest(setting=setting):
+                self.assertEqual(build("thread", permissions=setting, persona=narrowing).spec.tools,
+                                 build("thread", permissions=setting).spec.tools)
         # A try keeps its own deny set and adds the agent's; nothing widens it.
-        tried = build("try", persona=_Persona(tools=("read", "edit", "shell"))).spec.tools
+        tried = build("try", persona=_Persona(tools=("read", "edit"), disallowed_tools=("delete",))).spec.tools
         self.assertEqual(tried.allow, build("try").spec.tools.allow)
-        self.assertEqual(tried.deny, build("try").spec.tools.deny)     # already denied: each listed once
+        self.assertEqual(tried.deny, (*build("try").spec.tools.deny, "shell"))     # already denied: listed once
 
-    def test_a_narrowed_agent_runs_where_the_runtime_can_deny_and_is_refused_elsewhere(self) -> None:
+    def test_a_narrowed_agent_runs_on_every_runtime_in_auto(self) -> None:
         reader = _Persona(tools=("read", "search", "list"))
         for name, runtime in RUNTIMES.items():
             with self.subTest(name):
-                result = presets.build(ctx("thread", agent=name, persona=reader), runtime.features())
-                if name == "grok_build":    # no deny it can enforce: refused, never run wider
-                    with self.assertRaises(c.SpecRefused):
-                        runtime.check(result.spec)
-                else:
-                    runtime.check(result.spec)
+                runtime.check(presets.build(ctx("thread", agent=name, persona=reader), runtime.features()).spec)

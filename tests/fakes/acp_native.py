@@ -26,6 +26,8 @@ def cases():
         steps += acp.call("session/new", {"sessionId": acp.SID})
         if case == "no_guard":
             return scenario(steps, argv=catalog())
+        if case == "own_mode":       # Auto or Skip: no XO hook runs
+            return scenario([*steps, acp.prompt(), *acp.say("done"), acp.done()], argv=catalog())
         steps.append({"plugin_hook": "SessionStart"})
         if case == "close":
             return scenario(steps, argv=catalog())
@@ -53,7 +55,7 @@ def cases():
         steps.extend([*acp.say("done"), acp.done()])
         return scenario(steps, argv=catalog())
     return {name: (lambda case=name: build(case)) for name in
-            ("turn", "close", "coordinator_write", "held_permission", "interrupt", "unknown_wire", "no_guard")}
+            ("turn", "close", "coordinator_write", "held_permission", "interrupt", "unknown_wire", "no_guard", "own_mode")}
 
 
 def transcript(home):

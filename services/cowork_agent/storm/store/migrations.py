@@ -353,6 +353,32 @@ INSERT INTO intelligence (scope, scope_id, agent, model, effort, routing, set_by
     SELECT scope, scope_id, agent, model, effort, routing, set_by, set_at, permissions FROM intelligence_v11;
 DROP TABLE intelligence_v11;
 """,
+    # Auto + XO is gone: a saved Auto + XO is Auto, and a thread's or job's session in Auto or Skip
+    # keeps no agent's denies, since the CLI's own permissions decide there.
+    13: """
+ALTER TABLE intelligence RENAME TO intelligence_v12;
+CREATE TABLE intelligence (
+    scope    TEXT NOT NULL CHECK (scope IN ('chat', 'thread', 'session')),
+    scope_id TEXT NOT NULL,
+    agent    TEXT,
+    model    TEXT,
+    effort   TEXT CHECK (effort IS NULL OR (length(effort) BETWEEN 1 AND 32 AND effort GLOB '[a-z0-9]*'
+                                         AND effort NOT GLOB '*[^a-z0-9_-]*')),
+    routing  TEXT CHECK (routing IS NULL OR json_valid(routing)),
+    set_by   TEXT NOT NULL,
+    set_at   TEXT NOT NULL,
+    permissions TEXT CHECK (permissions IS NULL OR permissions IN ('auto', 'skip')),
+    PRIMARY KEY (scope, scope_id)
+);
+INSERT INTO intelligence (scope, scope_id, agent, model, effort, routing, set_by, set_at, permissions)
+    SELECT scope, scope_id, agent, model, effort, routing, set_by, set_at,
+           CASE permissions WHEN 'auto_xo' THEN 'auto' ELSE permissions END FROM intelligence_v12;
+DROP TABLE intelligence_v12;
+UPDATE sessions SET spec = json_set(spec, '$.permissions.mode', 'auto')
+    WHERE json_extract(spec, '$.permissions.mode') = 'auto_reviewed';
+UPDATE sessions SET spec = json_set(spec, '$.tools.deny', json('[]'))
+    WHERE preset IN ('thread', 'job') AND json_extract(spec, '$.permissions.mode') IN ('auto', 'bypass');
+""",
 }
 
 

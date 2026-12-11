@@ -142,7 +142,8 @@ STDERR_KEEP_LINES = 40
 
 HOST_ERROR = "host error"
 DEFAULT_DENY = "Denied by XO."
-DEFER = {"decision": "ask"}
+# agy: "allow" is no objection, so agy's own permission engine decides; "ask" would force a prompt
+AGY_DECIDES = {"decision": "allow"}
 PROTECTED = ("XO refuses this write: {pattern} is a protected path (XO's own state, git's, or an agent's project "
              "config, which runs code). Leave it alone, or ask the person.")
 UNPLACED = "XO can't tell which file this write changes, so it is refused. Name the file's path."
@@ -884,8 +885,6 @@ class AgySession:
             return await self._ask(call_id, run, call, args)
         if self._mode == "plan" and call.kind in WRITES:
             return self._deny(call_id, PLAN_ONLY)
-        if self._mode == "auto_reviewed":
-            return dict(DEFER)
         if self._mode == "accept_edits" and call.kind in WRITES and \
                 await asyncio.to_thread(own_edit, call.paths, self._spec.cwd):
             return approve
@@ -901,7 +900,7 @@ class AgySession:
         if self._coordinator or self._mode in REVIEWED_BY_HOST:
             return None
         if self._mode == "auto":
-            return dict(DEFER)
+            return dict(AGY_DECIDES)
         if self._mode == "bypass":
             return {"decision": "auto_approve"}
         return None

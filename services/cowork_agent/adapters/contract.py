@@ -77,8 +77,8 @@ def merged_efforts(lists: Iterable[Iterable[str]]) -> tuple[str, ...]:
 #: hatch.
 ToolRef = str
 
-PermissionMode = Literal["ask", "accept_edits", "plan", "deny_unasked", "auto", "auto_reviewed", "bypass"]
-REVIEWED_BY_HOST = frozenset({"ask", "accept_edits", "plan", "deny_unasked", "auto_reviewed"})
+PermissionMode = Literal["ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass"]
+REVIEWED_BY_HOST = frozenset({"ask", "accept_edits", "plan", "deny_unasked"})
 SandboxLevel = Literal["none", "read_only", "workspace_write", "full_access"]
 
 ToolKind = Literal["create_file", "edit_file", "delete_file", "read", "search", "list", "command",
@@ -117,7 +117,6 @@ class ToolPolicy:
 @dataclass(frozen=True, kw_only=True)
 class PermissionPolicy:
     """``auto``: the CLI's own Auto decides; only the CLI's own requests reach the host.
-    ``auto_reviewed``: the CLI's own Auto, then XO's policy on what reaches the host.
     ``bypass``: the CLI's own skip."""
 
     mode: PermissionMode = "ask"

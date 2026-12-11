@@ -33,7 +33,7 @@ PROJECT_CONFIG_PATHS = (".claude/**", ".mcp.json")
 #: its ``settings.local.json`` (2.1.306, live S16-1, ch 16 §11.8).
 MAIN_CHECKOUT_CONFIG_PATHS = (".claude/settings.local.json",)
 
-MODES = ("ask", "accept_edits", "plan", "deny_unasked", "auto", "auto_reviewed", "bypass")
+MODES = ("ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass")
 #: At what context size a coordinator on claude is replaced (storm W7), as
 #: (the window its turns report, tokens, basis). claude compacts a context
 #: on its own about 33k under the model's window: on 1M windows its 22
@@ -193,8 +193,8 @@ def features(cli_version: str | None) -> FeatureList:
         "system_prompt": f(values=("append", "replace")),
         "tools": f(note="--tools, --allowedTools, --disallowedTools, permissions.ask"),
         "permissions": f(note="every mode; no sandbox"),
-        "permissions.mode": f(values=MODES, note="auto uses claude's classifier; auto_reviewed also uses XO "
-                                                 "policy on requests; bypass uses bypassPermissions"),
+        "permissions.mode": f(values=MODES, note="auto uses claude's classifier; bypass uses "
+                                                 "bypassPermissions"),
         "permissions.auto": f(note="--permission-mode auto uses claude's own classifier"),
         "permissions.sandbox": f(unsupported, "claude's sandbox needs bubblewrap; this runtime doesn't run it"),
         "tools.deny": f(note="--disallowedTools"),

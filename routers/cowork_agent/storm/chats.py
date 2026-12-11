@@ -21,7 +21,7 @@ from services.errors import ServiceError
 
 router = APIRouter()
 
-PermissionSetting = Literal["auto", "auto_xo", "skip"]
+PermissionSetting = Literal["auto", "skip"]
 
 
 class Routing(ForbidExtra):

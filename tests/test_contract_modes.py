@@ -5,8 +5,8 @@ from services.cowork_agent.adapters import contract
 
 
 def test_modes():
-    assert "auto_reviewed" in get_args(contract.PermissionMode)
-    assert contract.REVIEWED_BY_HOST == {"ask", "accept_edits", "plan", "deny_unasked", "auto_reviewed"}
+    assert set(get_args(contract.PermissionMode)) == {"ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass"}
+    assert contract.REVIEWED_BY_HOST == {"ask", "accept_edits", "plan", "deny_unasked"}
     assert contract.CONTRACT_VERSION == "1.4"
 
 

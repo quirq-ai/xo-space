@@ -65,11 +65,9 @@ def test_modes_enforced_by_cli_or_hook():
         assert report.weakest("permissions.mode").enforced_by in ("cli", "hook"), mode
 
 
-def test_auto_xo_is_not_offered_and_is_refused_in_words():
+def test_the_modes_offered():
     assert OpencodeRuntime().features().features["permissions.mode"].values == (
         "ask", "accept_edits", "deny_unasked", "auto", "bypass")
-    with pytest.raises(c.SpecRefused, match="OpenCode has no Auto \\+ XO; set this thread to Auto or Dangerously Skip"):
-        OpencodeRuntime().check(c.SessionSpec(cwd="/", permissions=c.PermissionPolicy(mode="auto_reviewed")))
 
 
 def test_coordinators_stay_in_deny_unasked():

@@ -17,9 +17,9 @@ from typing import Any
 from services.cowork_agent.adapters.contract import McpServer, RuntimeFailure, SessionSpec, UserInput
 
 #: The modes this runtime offers (contract ``PermissionMode``).
-MODES = ("ask", "accept_edits", "plan", "deny_unasked", "auto", "auto_reviewed", "bypass")
+MODES = ("ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass")
 #: Modes in which a coordinator's workers would act unasked: refused for one.
-COORDINATOR_REFUSED = frozenset({"accept_edits", "auto", "auto_reviewed", "bypass"})
+COORDINATOR_REFUSED = frozenset({"accept_edits", "auto", "bypass"})
 #: codex's coordinator addendum (storm ch 10 §7.2), reported as ``system_prompt.addendum``.
 #: A coordinator's read-only shell commands pass XO's read-only check
 #: (``presets/coordinators.py``), so it reads code itself.
@@ -69,7 +69,7 @@ COMPACT_AT = 250_000
 
 def thread_permissions(mode: str) -> dict[str, str]:
     """Set the approval policy, sandbox and reviewer together on start and resume."""
-    if mode in ("auto", "auto_reviewed"):
+    if mode == "auto":
         return {"approvalPolicy": "on-request", "sandbox": "workspace-write", "approvalsReviewer": "auto_review"}
     policy = "never" if mode == "bypass" else "untrusted"
     return {"approvalPolicy": policy, "sandbox": "danger-full-access", "approvalsReviewer": "user"}

@@ -140,9 +140,8 @@ def _permission_mode(spec: SessionSpec) -> SupportItem:
                          note=f"in {mode}, a coordinator's workers would act unasked, so it can't be read-only")
         return _item("permissions.mode", mechanism, enforced_by="host",
                      note="every call but comms reaches the host, which answers with core's read-only policy")
-    if mode in ("auto", "auto_reviewed"):
-        return _item("permissions.mode", "session/set_mode auto or --mode auto", enforced_by="cli",
-                     note="XO checks calls before deferring to agy" if mode == "auto_reviewed" else "")
+    if mode == "auto":
+        return _item("permissions.mode", "session/set_mode auto or --mode auto", enforced_by="cli")
     if mode == "bypass":
         return _item("permissions.mode", "--dangerously-skip-permissions", enforced_by="cli")
     if mode == "plan":
@@ -176,8 +175,7 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...], transport: s
         "system_prompt": f(emulated, "a system message XO's hook adds at the conversation's start", values=("append",)),
         "tools": f(note="agy's own tools; XO's hook answers every call"),
         "permissions": f(note="agy's permission mode and XO's hook"),
-        "permissions.mode": f(values=a.MODES, note="auto defers to agy; auto_reviewed applies XO checks first; "
-                                                   "bypass uses agy's Skip"),
+        "permissions.mode": f(values=a.MODES, note="auto defers to agy; bypass uses agy's Skip"),
         "permissions.auto": f(note="agy's own Auto mode"),
         "permissions.sandbox": f(unsupported, "agy takes no sandbox overrides"),
         "tools.deny": f(note="calls refused by XO's hook"),

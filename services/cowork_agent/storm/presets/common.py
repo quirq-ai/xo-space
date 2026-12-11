@@ -21,6 +21,7 @@ from services.cowork_agent.adapters.contract import (
     FeatureList,
     FeatureSupport,
     McpServer,
+    REVIEWED_BY_HOST,
     PermissionMode,
     SessionSpec,
     SystemPrompt,
@@ -47,7 +48,7 @@ SHARED: Mapping[str, Any] = {"isolation": "user", "thinking": "summary", "runs_d
                              "fork": False, "strict": False}
 
 DEFAULT_SETTING = "auto"
-SETTING_TO_MODE: Mapping[str, PermissionMode] = {"auto": "auto", "auto_xo": "auto_reviewed", "skip": "bypass"}
+SETTING_TO_MODE: Mapping[str, PermissionMode] = {"auto": "auto", "skip": "bypass"}
 
 
 @dataclass(frozen=True)
@@ -162,17 +163,20 @@ NARROWED = ("edit", "create", "shell", "web_fetch", "web_search")
 
 def with_persona(spec: SessionSpec, persona: Persona | None) -> SessionSpec:
     """``spec`` working as ``persona``: its instructions follow the
-    role's prompt, and its tools only narrow the preset's: what
-    ``disallowed_tools`` names, and with a ``tools`` list every word of
-    ``NARROWED`` it leaves out, is denied. A runtime that can't enforce a
-    deny refuses the session through its check, never runs wider. Its
-    runtime, model and effort are the caller's defaults, not set here."""
+    role's prompt. In a mode XO reviews, its tools only narrow the
+    preset's: what ``disallowed_tools`` names, and with a ``tools`` list
+    every word of ``NARROWED`` it leaves out, is denied. A runtime that
+    can't enforce a deny refuses the session through its check, never
+    runs wider. Its runtime, model and effort are the caller's defaults,
+    not set here."""
     if persona is None:
         return spec
     role = spec.system_prompt.text if spec.system_prompt else ""
     section = f"# You work as the agent “{persona.name}”\n\n{persona.body.strip()}" if persona.body.strip() else ""
     prompt = SystemPrompt(text="\n\n".join(p for p in (role, section) if p), mode="append") if section else \
         spec.system_prompt
+    if spec.permissions.mode not in REVIEWED_BY_HOST:   # Auto and Skip: the CLI's own permissions decide
+        return dataclasses.replace(spec, system_prompt=prompt)
     listed = tuple(persona.tools or ())
     left_out = tuple(w for w in NARROWED if w not in listed) if persona.tools is not None else ()   # []: none
     deny = tuple(dict.fromkeys((*spec.tools.deny, *(persona.disallowed_tools or ()), *left_out)))

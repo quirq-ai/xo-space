@@ -7,7 +7,7 @@ import pytest
 from services.cowork_agent.adapters.contract import McpServer, PermissionPolicy, RuntimeFailure, SessionSpec, SystemPrompt
 from services.cowork_agent.adapters.opencode.runtime import config, env, permissions
 
-REVIEWED = ("ask", "accept_edits", "plan", "deny_unasked", "auto_reviewed")
+REVIEWED = ("ask", "accept_edits", "plan", "deny_unasked")
 HTTP = McpServer(name="xo-comms", transport="http", url="http://127.0.0.1:9/mcp", bearer_env="TOK",
                  env={"TOK": "s3cret-token"}, terminal_tools=("ask",))
 STDIO = McpServer(name="my.tool", transport="stdio", command=("node", "srv.js"), env={"API_KEY": "k-123"})
@@ -23,6 +23,7 @@ def build(s, prompt_file=None):
 
 @pytest.mark.parametrize("mode", ["auto", "bypass"])
 def test_auto_and_bypass_write_no_rules(mode):
+    # OpenCode 2.5.0's --dangerously-skip-permissions is its --auto: the person's own denies still hold
     assert permissions.rules(mode) == []
     assert "permissions" not in build(spec(mode))
 

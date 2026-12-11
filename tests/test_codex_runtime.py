@@ -62,7 +62,6 @@ def app_server_for(spec: c.SessionSpec) -> list[str]:
 
 PERMISSIONS_BY_MODE = {
     "auto": ("on-request", "workspace-write", "workspaceWrite", "auto_review"),
-    "auto_reviewed": ("on-request", "workspace-write", "workspaceWrite", "auto_review"),
     "bypass": ("never", "danger-full-access", "dangerFullAccess", "user"),
     "ask": ("untrusted", "danger-full-access", "dangerFullAccess", "user"),
     "accept_edits": ("untrusted", "danger-full-access", "dangerFullAccess", "user"),
@@ -178,7 +177,7 @@ class CheckAndFeaturesTests(unittest.TestCase):
         for feature in ("orchestration", "permissions.mode", "tools.deny"):
             self.assertIn(report.weakest(feature).enforced_by, ("cli", "host"), feature)
         support.check(c.SessionSpec(cwd="/w", permissions=c.PermissionPolicy(mode="accept_edits")))
-        for mode in ("auto", "auto_reviewed", "bypass"):
+        for mode in ("auto", "bypass"):
             plain = support.check(c.SessionSpec(cwd="/w", strict=True, permissions=c.PermissionPolicy(mode=mode)))
             item = plain.weakest("permissions.mode")
             self.assertEqual((item.support, item.enforced_by), ("native", "cli"))

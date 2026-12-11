@@ -114,14 +114,14 @@ class ContinueTests(CommsTestCase):
 
     async def test_continuation_keeps_thread_override(self) -> None:
         response = await self.http.patch(f"/api/chat/chats/{self.chat['id']}/threads/{self.root['id']}",
-                                         json={"permission_mode": "auto_xo"})
+                                         json={"permission_mode": "skip"})
         self.assertEqual(response.status_code, 200, response.text)
         moved = await self.call(self.pc_token, "continue_thread", thread_id=self.root["id"], agent=AGENT,
                                 reason="the owner asked", context_message_ids=[self.asked["id"]])
         thread = (await self.http.get(f"/api/chat/chats/{self.chat['id']}/threads/{moved['thread_id']}")).json()
-        self.assertEqual(thread["permission_mode"], "auto_xo")
+        self.assertEqual(thread["permission_mode"], "skip")
         self.assertEqual(self.rows("SELECT json_extract(spec, '$.permissions.mode') FROM sessions WHERE id = ?",
-                                   (moved["session_id"],)), [("auto_reviewed",)])
+                                   (moved["session_id"],)), [("bypass",)])
 
     async def test_a_runtime_the_project_doesnt_allow_is_refused_before_anything_changes(self) -> None:
         self.assertIn("has no storm runtime", await self.refused(

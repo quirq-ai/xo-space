@@ -10,9 +10,10 @@ JSON-RPC call costs codex nothing, K5). Events go to one bounded queue in
 ``seq`` order; the last ones (cancelled calls, ``SessionClosed``) are kept
 apart, so a consumer that stopped reading can never block ``close``.
 
-Every session runs with no sandbox. Trusted ``auto`` and ``bypass`` sessions
-use ``never`` approvals; explicit review modes use ``untrusted``, so codex
-asks about commands and file changes. For those requests, the runtime answers
+``auto`` runs codex's own Auto (``on-request`` approvals answered by its
+reviewer, ``workspace-write`` sandbox); ``bypass`` runs ``never`` approvals
+with no sandbox; explicit review modes use ``untrusted`` with no sandbox, so
+codex asks about commands and file changes. For those requests, the runtime answers
 the way claude's modes do (§0.70, §0.80): a thread's (``accept_edits``) own
 edits in its folder are accepted here, as claude's ``acceptEdits`` does; the
 rest goes to ``Host.decide_permission``. It never answers

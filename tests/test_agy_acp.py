@@ -272,8 +272,7 @@ class AutoTests(AcpCase):
             await wait_for(events, c.SessionIdle)
             self.assertEqual(session._agy["mode"], wanted)
 
-        for mode, prior, wanted in (("auto", "default", "auto"), ("auto_reviewed", "default", "auto"),
-                                    ("bypass", "auto", "default")):
+        for mode, prior, wanted in (("auto", "default", "auto"), ("bypass", "auto", "default")):
             with self.subTest(mode):
                 _, _, fake = await self.run_session([
                     *acp.started(mode=prior), *acp.set_mode(wanted, {}, sessionId=SID), acp.prompt(),
@@ -303,36 +302,17 @@ class AutoTests(AcpCase):
         self.assertIn("default", caught.exception.message)
         self.assertIn("auto", caught.exception.message)
 
-    async def test_agy_hook_reviews_in_auto_reviewed(self) -> None:
-        events, host, _ = await self.run_session([
-            *acp.started(), *acp.set_mode("auto", sessionId=SID),
-            acp.prompt(),
-            *acp.tool("call-1", "write_file", {"Path": str(self.work / "a.txt"), "Content": "x"},
-                      decision="ask"),
-            *acp.tool("call-2", "write_file", {"Path": str(self.work / ".agents/hooks.json"),
-                                                  "Content": "{}"}, decision="deny"),
-            acp.pre_tool("call-3", "write_file", {"Path": str(self.home / ".gemini/settings.json"),
-                                                     "Content": "{}"}, decision="deny"),
-            *acp.say("done"), acp.stop(), acp.done()],
-            spec={"permissions": c.PermissionPolicy(mode="auto_reviewed")})
-        self.assertEqual(host.permission_requests, [])
-        self.assertEqual({e.call_id: e.status for e in of(events, c.ToolFinished)},
-                         {"call-1": "ok", "call-2": "denied"})
-        refused = [e.decision.message for e in of(events, c.PermissionResolved)]
-        self.assertTrue(any(".agents/**" in r for r in refused), refused)
-        self.assertTrue(any("~/.gemini/**" in r for r in refused), refused)
-
     async def test_what_agy_asks_is_decided_by_xos_host(self) -> None:
         def decide(req: c.PermissionRequest) -> c.PermissionDecision:
             return c.PermissionDecision(allow=req.command != "rm -rf build", message="not that")
         events, host, _ = await self.run_session([
             *acp.started(), *acp.set_mode("auto"), acp.prompt(),
             acp.tool_call("call-1", "run_command", {"CommandLine": "ls /etc"}, kind="execute"),
-            acp.pre_tool("call-1", "run_command", {"CommandLine": "ls /etc"}, decision="ask"),
+            acp.pre_tool("call-1", "run_command", {"CommandLine": "ls /etc"}, decision="allow"),
             *acp.ask("call-1", "run_command", {"CommandLine": "ls /etc"}, rid="perm-1", chosen="allow"),
             acp.tool_done("call-1", "run_command", {"CommandLine": "ls /etc"}, output="hosts", kind="execute"),
             acp.tool_call("call-2", "run_command", {"CommandLine": "rm -rf build"}, kind="execute"),
-            acp.pre_tool("call-2", "run_command", {"CommandLine": "rm -rf build"}, decision="ask"),
+            acp.pre_tool("call-2", "run_command", {"CommandLine": "rm -rf build"}, decision="allow"),
             *acp.ask("call-2", "run_command", {"CommandLine": "rm -rf build"}, rid="perm-2", chosen="deny"),
             acp.tool_done("call-2", "run_command", {"CommandLine": "rm -rf build"}, status="failed",
                           output="permission denied by the user", kind="execute"),

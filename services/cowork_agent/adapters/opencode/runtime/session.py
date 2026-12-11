@@ -21,7 +21,7 @@ from . import tools
 from .probe import DELETE_TIMEOUT_S, EFFORT_OPTION
 
 STOPPED = "The turn was stopped"
-UNLOADED = "OpenCode unloaded XO's plugin, so XO can no longer review its calls. Start a new session."
+UNLOADED = "OpenCode unloaded XO's plugin, so XO can no longer follow or answer its calls. Start a new session."
 CLOSE_GRACE_S = 5
 OWN_MODES = ("auto", "bypass")
 TURN_FLUSH_S = 2.0     # a bound only: OpenCode's ACP writes a turn's last chunks after its bus reports the end

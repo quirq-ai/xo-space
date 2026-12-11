@@ -62,7 +62,7 @@ class RunTests(PersonaRunsTestCase):
         spec = self.spec_of(started["session_id"])
         self.assertTrue(spec.system_prompt.text.endswith("# You work as the agent “reviewer”\n\n"
                                                          "Review the diff. Never change files."))
-        self.assertEqual(spec.tools.deny, ("edit", "create", "shell", "web_fetch", "web_search"))
+        self.assertEqual((spec.permissions.mode, spec.tools.deny), ("auto", ()))     # Auto: the CLI's own permissions decide
 
     async def test_a_task_without_an_agent_is_unchanged(self) -> None:
         root = await self.owner_message(self.chat, "Fix the login page")

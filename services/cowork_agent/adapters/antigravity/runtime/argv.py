@@ -20,9 +20,9 @@ from typing import Any, Mapping
 from services.cowork_agent.adapters.contract import SessionSpec
 
 #: The contract's modes.
-MODES = ("ask", "accept_edits", "plan", "deny_unasked", "auto", "auto_reviewed", "bypass")
+MODES = ("ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass")
 #: Modes in which a coordinator's workers would act unasked: refused for one.
-COORDINATOR_REFUSED = frozenset({"accept_edits", "auto", "auto_reviewed", "bypass"})
+COORDINATOR_REFUSED = frozenset({"accept_edits", "auto", "bypass"})
 
 
 def argv(binary: str, spec: SessionSpec, *, mode: str, resume: str | None, model: str | None,
@@ -40,7 +40,7 @@ def argv(binary: str, spec: SessionSpec, *, mode: str, resume: str | None, model
         out += ["--effort", effort]
     if mode == "plan":
         out += ["--mode", "plan"]
-    elif mode in ("auto", "auto_reviewed"):
+    elif mode == "auto":
         out += ["--mode", "auto"]
     elif mode == "bypass":
         out.append("--dangerously-skip-permissions")

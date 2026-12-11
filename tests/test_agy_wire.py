@@ -297,7 +297,7 @@ class ArgvTests(unittest.TestCase):
                 argv = argv_for(spec)
                 self.assertEqual("--dangerously-skip-permissions" in argv, mode == "bypass")
                 self.assertEqual("--dangerously-skip-permissions" in a.acp_argv("agy", spec), mode == "bypass")
-                if mode in ("auto", "auto_reviewed"):
+                if mode == "auto":
                     self.assertEqual(argv[argv.index("--mode") + 1], "auto")
                 self.assertEqual(argv[-1], "--print=")
 
