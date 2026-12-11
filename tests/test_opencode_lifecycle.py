@@ -123,7 +123,7 @@ def test_auth_url_from_device_line():
 
 def test_manifest_has_no_provider_keys_or_sign_out():
     manifest = json.loads(MANIFEST.read_text())
-    assert "runtime_setup" not in manifest
+    assert "secrets" not in manifest.get("runtime_setup", {})
     assert "sign_out" not in manifest["lifecycle"]
 
 

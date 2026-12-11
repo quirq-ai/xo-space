@@ -277,6 +277,9 @@ No core file changes. To add agent `foo`:
 1. **`config/agents/foo/manifest.json`**: `name`, `binary`, `home_dir`,
    `env_file`, `config_file`, `agents_dir`, `api` block, `commands` templates,
    `providers`/`channels` recipes. (Copy an existing manifest and adjust.)
+   A CLI that keeps its files beside the person's (XDG folders such as
+   `~/.config/<cli>`) lists them in `own_dirs`; otherwise the top folder of
+   `home_dir` is protected as the CLI's own.
 2. **`config/agents/foo/capabilities.json`**: the Models/Data/Channels/Secrets
    UI flags that drive `xo.json`.
 3. **`services/cowork_agent/adapters/foo/adapter.py`**: `class FooAdapter(BaseAgentAdapter)`

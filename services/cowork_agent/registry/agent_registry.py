@@ -88,6 +88,8 @@ class AgentManifest:
     project_config_paths: tuple[str, ...] = ()
     #: Where this runtime comes in the first-boot order; None for an exception.
     boot_rank: int | None = None
+    #: The CLI's own folders, for a CLI that keeps them beside the person's (XDG); empty means home_dir's top folder.
+    own_dirs: tuple[Path, ...] = ()
 
     # ── Command rendering ────────────────────────────────────────────────
 
@@ -157,6 +159,7 @@ def _build_manifest(path: Path) -> AgentManifest:
         raw=raw,
         project_config_paths=_globs(raw.get("project_config_paths"), path, "project_config_paths"),
         boot_rank=raw.get("boot_rank"),
+        own_dirs=tuple(Path(os.path.expanduser(d)) for d in _globs(raw.get("own_dirs"), path, "own_dirs")),
     )
 
 
@@ -164,7 +167,7 @@ def _globs(value: Any, path: Path, key: str) -> tuple[str, ...]:
     if value is None:
         return ()
     if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
-        raise ValueError(f"manifest {path} field '{key}' must be a list of path globs (strings)")
+        raise ValueError(f"manifest {path} field '{key}' must be a list of non-empty strings")
     return tuple(value)
 
 
