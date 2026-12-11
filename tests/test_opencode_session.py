@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import sqlite3
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from services.cowork_agent.adapters import contract as c
@@ -583,6 +586,32 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[0].origin, "injected")
         self.assertEqual((events[3].status, events[3].text), ("completed", "child-done"))
         self.assertEqual(session.state, "idle")
+
+    async def test_an_injected_turn_has_the_tokens_of_its_steps_in_opencodes_database(self):
+        with tempfile.TemporaryDirectory() as data, mock.patch.dict("os.environ", {"XDG_DATA_HOME": data}):
+            store = Path(data) / "opencode"
+            store.mkdir()
+            db = sqlite3.connect(store / "opencode.db")
+            db.execute("CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, data TEXT)")
+            def stored(seq, kind, tokens=None):
+                data = {"tokens": tokens, "time": {"completed": 1}} if tokens else {}
+                db.execute("INSERT INTO session_message VALUES (?, ?, ?, ?, ?)",
+                           (f"msg_{seq}", session.native_id, kind, seq, json.dumps(data)))
+                db.commit()
+            _cli, _host, session = await self.idle_session()
+            stored(0, "user")
+            stored(1, "assistant", {"input": 9, "output": 9, "reasoning": 9, "cache": {"read": 9, "write": 9}})
+            stored(2, "idle")
+            await session.tool_hook(execution("started"))
+            stored(3, "assistant", {"input": 264, "output": 453, "reasoning": 195, "cache": {"read": 14848, "write": 0}})
+            stored(4, "assistant", {"input": 708, "output": 50, "reasoning": 0, "cache": {"read": 15104, "write": 2}})
+            stored(5, "idle")
+            await session.tool_hook(execution("succeeded"))
+            await self.turn_done(session)
+            db.close()
+            finished = self.seen(session, c.TurnFinished)
+            self.assertEqual(finished[0].usage, c.TokenUsage(input=972, output=503, reasoning=195, cache_read=29952,
+                                                              cache_write=2))
 
     async def test_injected_turn_ends_failed_or_interrupted(self):
         for ending, extra, status in (("failed", {"error": {"message": "boom"}}, "failed"), ("interrupted", {}, "interrupted")):

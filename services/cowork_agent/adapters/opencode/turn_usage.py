@@ -10,7 +10,6 @@ from services.cowork_agent.adapters.contract import TokenUsage
 from services.cowork_agent.adapters.opencode import history
 
 OWN_LINE = '{"xo.raw"'
-TURN_STARTS = ("user", "idle")      # a turn's steps follow its prompt, or the previous turn's end
 
 
 def _session(msg: dict) -> str | None:
@@ -33,4 +32,4 @@ def usage_of(lines: Iterable[str]) -> TokenUsage | None:
             native = native or found      # the root session's lines come first; a sub-agent's name it as a child
     if native is None:
         return None
-    return history.spent(native, history.last_seq(native, TURN_STARTS))
+    return history.spent(native, history.last_seq(native, history.TURN_STARTS))

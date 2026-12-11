@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from services.cowork_agent.acp.session import CANCELLED, AcpSession
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters.opencode import local_models
+from services.cowork_agent.adapters.opencode import history, local_models
 from services.cowork_agent.adapters.questions import native_answer, options as question_options
 
 from . import tools
@@ -50,6 +50,7 @@ class _Run:
 class _Injected:
     # a turn OpenCode started itself: its end from the bus, and its text as the bus reported it and as ACP streamed it
     ended: asyncio.Future
+    after: int | None = None        # its steps come after this: the session's last prompt or turn end
     reported: int = 0
     streamed: int = 0
     caught_up: asyncio.Event = field(default_factory=asyncio.Event)
@@ -106,7 +107,7 @@ class _Wire:
         outcome, message = turn.ended.result()
         if outcome == "failed":
             raise c.RuntimeFailure("protocol", message)
-        return {"stopReason": "cancelled" if outcome == "interrupted" else "end_turn"}
+        return {"stopReason": "cancelled" if outcome == "interrupted" else "end_turn", "usage": _stored(self._session, turn)}
 
 
 def acp_usage(result):
@@ -119,6 +120,18 @@ def acp_usage(result):
     if isinstance(meta, dict) and isinstance(meta.get("usage"), dict):
         return {**result, "_meta": {**meta, "usage": _with_cache(meta["usage"])}}
     return result
+
+
+def _stored(session, turn):
+    # no prompt result carries an injected turn's tokens: its steps in OpenCode's database do
+    if turn.after is None:
+        return None
+    with contextlib.suppress(c.RuntimeFailure):
+        spent = history.spent(session.native_id, turn.after)
+        return spent and {"inputTokens": spent.input + spent.cache_read + spent.cache_write, "outputTokens": spent.output,
+                          "cachedReadTokens": spent.cache_read, "cachedWriteTokens": spent.cache_write,
+                          "thoughtTokens": spent.reasoning}
+    return None
 
 
 def _with_cache(usage):
@@ -227,7 +240,10 @@ class OpencodeSession(AcpSession):
         self._text, self._thinking = [], False
         self._denied.clear()
         self._calls.clear()
-        self._injected = _Injected(ended=asyncio.get_running_loop().create_future())
+        after = None
+        with contextlib.suppress(c.RuntimeFailure):
+            after = history.last_seq(self.native_id, history.TURN_STARTS)
+        self._injected = _Injected(ended=asyncio.get_running_loop().create_future(), after=after)
         self._emit(c.TurnStarted, origin="injected")
         self._task = asyncio.create_task(self._prompt(INJECTED))
 

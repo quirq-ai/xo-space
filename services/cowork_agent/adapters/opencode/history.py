@@ -16,6 +16,7 @@ from services.timestamps import iso
 
 TITLE_MAX = 80
 RESULT_STATUS = {"completed": "ok", "error": "error"}
+TURN_STARTS = ("user", "idle")      # a turn's steps follow its prompt, or the previous turn's end
 
 
 @contextmanager
