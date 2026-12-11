@@ -479,6 +479,17 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
         self.seen(session)
         return cli, host, session
 
+    async def test_a_turns_input_counts_what_opencode_read_from_cache(self):
+        # recorded from OpenCode 1.x: its inputTokens is only the fresh input, the cache is apart
+        recorded = {"inputTokens": 17418, "outputTokens": 102, "cachedReadTokens": 18432, "totalTokens": 35952}
+        for where in ("usage", "_meta"):
+            with self.subTest(where=where):
+                cli, _host, session = await self.make("auto", cli=OpencodeCli())
+                cli.finish({"usage": recorded} if where == "usage" else {"_meta": {"usage": recorded}})
+                await self.turn_done(session)
+                usage = self.seen(session, c.TurnFinished)[0].usage
+                self.assertEqual((usage.input, usage.cache_read, usage.output), (17418, 18432, 102))
+
     async def test_a_sub_agents_call_ending_after_its_run_still_drops_its_state(self):
         cli, _host, session = await self.make("auto", cli=OpencodeCli())
         await self.child(cli)

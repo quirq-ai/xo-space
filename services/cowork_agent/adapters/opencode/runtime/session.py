@@ -93,7 +93,7 @@ class _Wire:
                 if fix:
                     raise c.RuntimeFailure("protocol", fix, retryable=True) from error
                 raise
-            return result
+            return acp_usage(result) if method == "session/prompt" else result
         turn = self._session._injected
         exited = asyncio.ensure_future(self._inner.process.wait())
         try:
@@ -107,6 +107,26 @@ class _Wire:
         if outcome == "failed":
             raise c.RuntimeFailure("protocol", message)
         return {"stopReason": "cancelled" if outcome == "interrupted" else "end_turn"}
+
+
+def acp_usage(result):
+    # OpenCode's inputTokens leaves out the cache that core's usage_of takes off, so the cache is added back
+    if not isinstance(result, dict):
+        return result
+    meta = result.get("_meta")
+    if isinstance(result.get("usage"), dict):
+        return {**result, "usage": _with_cache(result["usage"])}
+    if isinstance(meta, dict) and isinstance(meta.get("usage"), dict):
+        return {**result, "_meta": {**meta, "usage": _with_cache(meta["usage"])}}
+    return result
+
+
+def _with_cache(usage):
+    if not isinstance(usage.get("inputTokens"), int):
+        return usage
+    keys = ("cachedReadTokens",), ("cachedWriteTokens", "cacheCreationTokens")
+    cache = sum(next((usage[k] for k in group if isinstance(usage.get(k), int)), 0) for group in keys)
+    return {**usage, "inputTokens": usage["inputTokens"] + cache}
 
 
 def _allow() -> dict[str, Any]:
