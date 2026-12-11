@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from services.cowork_agent.adapters.contract import RuntimeFailure
-from services.cowork_agent.adapters.opencode.runtime import permissions, session
+from services.cowork_agent.adapters.opencode.runtime import config, session
 from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
 from tests.fakes import expect, install, scenario
 
@@ -79,7 +79,7 @@ def test_hello_activates_and_the_welcome_carries_xos_lists():
         assert not gate.alive
         plugin = await Plugin.connect(gate)
         assert await plugin.hello() == {"op": "welcome", "events": list(session.EVENTS),
-                                               "blocked": list(permissions.CODE_MODE_BUILTINS)}
+                                               "blocked": list(config.CODE_MODE_BUILTINS)}
         assert await gate.activated() is True
         assert gate.alive and gate.mcp == {}
     run(scenario_fn)

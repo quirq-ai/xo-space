@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from services.cowork_agent.adapters.contract import McpServer, PermissionPolicy, RuntimeFailure, SessionSpec, SystemPrompt
-from services.cowork_agent.adapters.opencode.runtime import config, env, permissions
+from services.cowork_agent.adapters.opencode.runtime import config, env
 
 REVIEWED = ("ask", "accept_edits", "plan", "deny_unasked")
 HTTP = McpServer(name="xo-comms", transport="http", url="http://127.0.0.1:9/mcp", bearer_env="TOK",
@@ -24,15 +24,15 @@ def build(s, prompt_file=None):
 @pytest.mark.parametrize("mode", ["auto", "bypass"])
 def test_auto_and_bypass_write_no_rules(mode):
     # OpenCode 2.5.0's --dangerously-skip-permissions is its --auto: the person's own denies still hold
-    assert permissions.rules(mode) == []
+    assert config.permission_rules(mode) == []
     assert "permissions" not in build(spec(mode))
 
 
 @pytest.mark.parametrize("mode", REVIEWED)
 def test_reviewed_modes_ask_first_and_deny_builtins(mode):
-    rules = permissions.rules(mode)
+    rules = config.permission_rules(mode)
     assert rules[0] == {"action": "*", "resource": "*", "effect": "ask"}
-    assert [r["action"] for r in rules[1:]] == list(permissions.CODE_MODE_BUILTINS)
+    assert [r["action"] for r in rules[1:]] == list(config.CODE_MODE_BUILTINS)
     assert {r["effect"] for r in rules[1:]} == {"deny"}
     assert build(spec(mode))["permissions"] == rules
 

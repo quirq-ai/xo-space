@@ -7,10 +7,9 @@ import os
 from pathlib import Path
 from typing import Any
 
-from services.cowork_agent.adapters.contract import McpServer, SessionSpec
+from services.cowork_agent.adapters.contract import REVIEWED_BY_HOST, McpServer, SessionSpec
 from services.cowork_agent.adapters.env_whitelist import base_env
 from services.cowork_agent.adapters.opencode import local_models, model_servers
-from services.cowork_agent.adapters.opencode.runtime import permissions
 from services.cowork_agent.adapters.opencode.runtime.env import FLAGS, known_env, server_token, stdio_secret
 
 AGENT_NAME = "xo"
@@ -61,6 +60,17 @@ def global_files() -> list[Path]:
     return [folder / name for name in GLOBAL_FILES]
 
 
+CODE_MODE_BUILTINS = ("automation_*", "opencode_session_move", "opencode_worktree_*", "generate_image",
+                      "generate_video", "classify")
+
+
+def permission_rules(mode: str) -> list[dict[str, str]]:
+    if mode not in REVIEWED_BY_HOST:
+        return []
+    ask = {"action": "*", "resource": "*", "effect": "ask"}
+    return [ask] + [{"action": name, "resource": "*", "effect": "deny"} for name in CODE_MODE_BUILTINS]
+
+
 def _prompt(spec: SessionSpec, role: str, prompt_file: Path | None) -> dict[str, Any]:
     if not role:
         return {}
@@ -74,7 +84,7 @@ def session_config(spec: SessionSpec, *, plugin: Path | None, prompt_file: Path 
     config: dict[str, Any] = {"update": "disable", "share": "disabled"}
     if plugin:
         config["plugins"] = [str(plugin)]
-    rules = permissions.rules(spec.permissions.mode)
+    rules = permission_rules(spec.permissions.mode)
     if rules:
         config["permissions"] = rules
     config["mcp"] = {"servers": {s.name: _mcp_entry(s) for s in spec.mcp_servers}}

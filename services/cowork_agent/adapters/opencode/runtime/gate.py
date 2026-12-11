@@ -14,7 +14,7 @@ from typing import Any, Awaitable, Callable
 from services.cowork_agent.adapters.contract import RuntimeFailure
 from services.storage.layout import run_dir
 
-from .permissions import CODE_MODE_BUILTINS
+from .config import CODE_MODE_BUILTINS
 from .session import EVENTS
 
 logger = logging.getLogger(__name__)

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from services.cowork_agent.adapters.opencode.runtime import permissions
+from services.cowork_agent.adapters.opencode.runtime import config
 from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
@@ -135,7 +135,7 @@ def test_review_off_leaves_evaluate_untouched():
 
 def test_the_tools_xo_blocks_are_its_own_list():
     async def scenario_fn(gate, harness, seen):
-        for name in permissions.CODE_MODE_BUILTINS:
+        for name in config.CODE_MODE_BUILTINS:
             tool = name.replace("*", "create")
             assert await harness.call("before", {"id": tool, "tool": tool}) == f"XO blocked {tool}"
         assert await harness.call("before", {"id": "c3", "tool": "shell", "input": {}}) == "ok"
