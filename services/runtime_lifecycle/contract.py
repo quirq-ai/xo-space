@@ -5,7 +5,7 @@ old URLs are data in its manifest; this is the behaviour only code can give."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import AsyncIterator, Callable, Literal, Mapping
+from typing import Any, AsyncIterator, Callable, Literal, Mapping
 
 from services.errors import ServiceError
 
@@ -65,6 +65,7 @@ class LifecycleSpec:
     update_note: Callable[[str | None], str | None] = lambda version: None
     credential: Callable[[], Credential | None] = lambda: None
     legacy: Legacy = Legacy()
+    command: Callable[[str], Mapping[str, Any] | None] = lambda action: None   # an action's entry when it depends on the CLI's state
 
 
 class LifecycleError(ServiceError):

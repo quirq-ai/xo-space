@@ -9,13 +9,15 @@ from services.cowork_agent.adapters.cli_status import locate
 from services.cowork_agent.adapters.opencode import model_servers
 from services.runtime_lifecycle.contract import LifecycleSpec, SignIn
 
-from .logins import active_logins
+from .logins import active_logins, saved_logins
 
 PATH_ENV = "OPENCODE_CLI_PATH"
 BINARIES = ("~/.opencode/bin/opencode", "~/.bun/bin/opencode", "opencode")
 _LINK = re.compile(r"https://[^\s\"'<>\x00-\x1f]+")
 _OFF = {"", "0", "false", "no", "off"}
 _OWN_NAME = re.compile(r"opencode(?: \d+)?", re.IGNORECASE)
+#: OpenCode's logout takes one login by id (a picker otherwise): each saved login is removed in turn
+SIGN_OUT = 'while [ "$#" -gt 1 ]; do "$0" --standalone auth logout "$1" "$2" || exit 1; shift 2; done'
 
 
 def find_binary() -> str:
@@ -49,12 +51,21 @@ def logged_in() -> bool:
     return not _free_models_off() or bool(active_logins()) or bool(model_servers.saved())
 
 
+def command(action: str) -> dict | None:
+    # sign out: every saved login (local model servers are XO's own and stay); none saved, no action
+    logins = saved_logins() if action == "sign_out" else []
+    if not logins:
+        return None
+    return {"command": ["sh", "-c", SIGN_OUT, "{binary}", *(part for login in logins for part in (login.integration, login.id))]}
+
+
 def auth_url(line: str) -> str | None:
     found = _LINK.search(line)
     return found.group(0) if found else None
 
 
 SPEC = LifecycleSpec(title="OpenCode", binary=find_binary, logged_in=logged_in, account=account, workspace=workspace,
+                     command=command,
                      sign_in=SignIn(style="device_code",
                                     argv=("--standalone", "auth", "login", "opencode", "--method", "device"),
                                     auth_url=auth_url, landed=landed, relogin=True))

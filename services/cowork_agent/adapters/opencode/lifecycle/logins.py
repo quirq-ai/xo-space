@@ -55,12 +55,18 @@ def active_logins(path: Path | None = None) -> list[Login]:
     return list(kept[1])
 
 
-def _read(path: Path) -> list[Login] | None:
+def saved_logins(path: Path | None = None) -> list[Login]:
+    # every saved login, active or not: signing out removes them all, so OpenCode can't fall back to another
+    return _read(path or db_path(), active_only=False) or []
+
+
+def _read(path: Path, *, active_only: bool = True) -> list[Login] | None:
     uri = read_only_uri(path)
+    query = "SELECT id, integration_id, method_id, label FROM credential" + (" WHERE active = 1" if active_only else "")
     try:
         db = sqlite3.connect(uri, uri=True, timeout=0.2)
         try:
-            rows = db.execute("SELECT id, integration_id, method_id, label FROM credential WHERE active = 1")
+            rows = db.execute(query)
             return [Login(*row) for row in rows.fetchall()]
         finally:
             db.close()

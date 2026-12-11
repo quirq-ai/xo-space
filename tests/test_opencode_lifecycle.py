@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -122,9 +123,25 @@ def test_auth_url_from_device_line():
 
 
 def test_manifest_has_no_provider_keys_or_sign_out():
+    # sign-out names each login by id, so the lifecycle supplies it (lifecycle.command), not the manifest
     manifest = json.loads(MANIFEST.read_text())
     assert "secrets" not in manifest.get("runtime_setup", {})
     assert "sign_out" not in manifest["lifecycle"]
+
+
+def test_sign_out_removes_every_saved_login_by_id(data_home, tmp_path):
+    from services.runtime_lifecycle import registry
+    assert registry.get("opencode").command("sign_out") is None          # nothing saved: no action
+    make_db(data_home, [("c1", "opencode", "Team", "device", 1), ("c2", "openrouter", "Old", "key", 0)])
+    entry = registry.get("opencode").command("sign_out")
+    assert entry is not None
+    calls, cli = tmp_path / "calls", tmp_path / "fake-opencode"
+    cli.write_text(f'#!/bin/sh\necho "$*" >> {calls}\n')
+    cli.chmod(0o755)
+    argv = [str(cli) if part == "{binary}" else part for part in entry["command"]]
+    assert subprocess.run(argv, timeout=10).returncode == 0
+    assert calls.read_text().splitlines() == ["--standalone auth logout opencode c1",
+                                              "--standalone auth logout openrouter c2"]
 
 
 def test_a_data_dir_with_question_mark_and_hash_still_reads(tmp_path, monkeypatch):

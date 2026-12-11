@@ -299,6 +299,19 @@ class JobTest(Fake):
         self.assertEqual(events[-1], {"type": "done", "returncode": 0, "version_before": "1.2.3",
                                       "version": "1.2.3", "update": "old"})
 
+    async def test_a_lifecycle_can_supply_an_action_its_manifest_cannot_hold(self) -> None:
+        # a command that depends on the CLI's state (which logins to sign out); the manifest's entry still wins
+        supplied = {"command": ["{binary}", "update"]}
+        rt = self.runtime()
+        rt = Runtime("fake", dataclasses.replace(rt.spec, command=lambda action: supplied if action == "sign_out" else None),
+                     rt.manifest)
+        self.assertEqual((rt.command("sign_out"), rt.command("update")), (supplied, None))
+        self.assertIn("sign_out", (await state(rt))["actions"])
+        events = await self.finish(await jobs.start(rt, "sign_out", by="founder"))
+        self.assertEqual(events[-1]["type"], "done")
+        manifest = Runtime("fake", rt.spec, {**rt.manifest, "lifecycle": {"sign_out": {"command": ["{binary}", "x"]}}})
+        self.assertEqual(manifest.command("sign_out"), {"command": ["{binary}", "x"]})
+
     async def test_one_job_at_a_time_and_heartbeats_while_quiet(self) -> None:
         os.environ["SLOW"] = "0.4"
         rt = self.runtime({"update": {"command": ["{binary}", "update"]}})
