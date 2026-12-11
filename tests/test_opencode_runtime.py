@@ -76,6 +76,28 @@ def test_coordinators_stay_in_deny_unasked():
                                               permissions=c.PermissionPolicy(mode="auto")))
 
 
+COORDINATOR_DENY = ("edit", "create", "delete", "web_fetch", "web_search", "worktree", "schedule")
+
+
+def try_spec(*extra):
+    return c.SessionSpec(cwd="/", orchestration="coordinator", permissions=c.PermissionPolicy(mode="deny_unasked"),
+                         tools=c.ToolPolicy(preset="read_only", deny=(*COORDINATOR_DENY, *extra)))
+
+
+def test_a_try_opens_with_an_agent_that_denies_more():
+    for extra in (("shell",), ("subagents", "ask_user"), ("shell:git push",), ("mcp:github/*",)):
+        report = OpencodeRuntime().check(try_spec(*extra))
+        assert report.weakest("tools.deny").enforced_by == "hook", extra
+
+
+def test_a_try_still_refuses_a_deny_xo_cannot_keep():
+    with pytest.raises(c.SpecRefused):
+        OpencodeRuntime().check(try_spec("native:lsp"))
+    with pytest.raises(c.SpecRefused):      # outside a Try, a deny is still OpenCode's to keep, which it can't
+        OpencodeRuntime().check(c.SessionSpec(cwd="/", permissions=c.PermissionPolicy(mode="ask"),
+                                              tools=c.ToolPolicy(deny=("shell",))))
+
+
 def test_handled_spec_fields_are_native():
     report = OpencodeRuntime().check(c.SessionSpec(
         cwd="/", add_dirs=("/extra",), isolation="isolated", system_prompt=c.SystemPrompt(text="x", mode="replace")))

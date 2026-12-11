@@ -232,6 +232,27 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
         self.assertEqual((session._asked, session._gate_allowed), ({}, set()))
 
+    async def test_a_try_refuses_what_its_agent_denies_before_any_person_or_shortcut(self):
+        deny = ("edit", "shell:git push", "subagents", "ask_user", "mcp:xo_comms/post")
+        tools = c.ToolPolicy(preset="read_only", deny=deny)
+        cli, host, session = await self.make("deny_unasked", spec_args={"tools": tools, "orchestration": "coordinator"})
+        for tool, args in (("shell", {"command": "git push --force"}), ("subagent", {"prompt": "x"}),
+                           ("question", {"questions": []}), ("xo_comms_post", {"text": "hi"}),
+                           ("execute", {"code": "x"})):
+            with self.subTest(tool=tool):
+                verdict = await session.tool_hook(evaluate(tool, args))
+                self.assertEqual(verdict["effect"], "deny")
+        self.assertEqual(host.permission_requests, [])
+        self.assertEqual((await session.tool_hook(evaluate("shell", {"command": "git status"})))["effect"], "allow")
+        self.assertEqual((await session.tool_hook(evaluate("xo_comms_read", {})))["effect"], "allow")
+        self.assertEqual(len(host.permission_requests), 1)     # git status went to the person; comms is trusted
+
+    async def test_a_try_without_extra_denies_keeps_code_mode(self):
+        tools = c.ToolPolicy(preset="read_only", deny=("edit", "create"))
+        _cli, host, session = await self.make("deny_unasked", spec_args={"tools": tools, "orchestration": "coordinator"})
+        self.assertEqual((await session.tool_hook(evaluate("execute", {"code": "x"})))["effect"], "allow")
+        self.assertEqual(len(host.permission_requests), 1)
+
     async def test_auto_never_reviews_evaluate(self):
         _cli, host, session = await self.make("auto")
         self.assertEqual(await session.tool_hook(evaluate("shell", {"command": "git push --force"})), {"effect": "allow"})

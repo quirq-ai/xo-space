@@ -17,6 +17,8 @@ PATH_KEYS = ("filePath", "path", "file_path")
 CONTENT_KEYS = ("content", "oldString", "newString", "replaceAll", "patch")
 FILE_KINDS = ("create_file", "edit_file", "read")
 SUMMARY_MAX = 200
+#: The tool refs a Try's agent may deny beyond the read-only set, which XO's gate refuses itself (with shell:, mcp:)
+OWN_DENIES = {"shell": "command", "subagents": "subagent", "ask_user": "ask"}
 
 
 def mcp_of(name: str, servers: Iterable[str]) -> tuple[str, str] | None:
@@ -30,6 +32,30 @@ def kind_of(name: str, servers: Iterable[str] = ()) -> c.ToolKind:
     if mcp_of(name, servers):
         return "mcp"
     return TOOL_KINDS.get(name) or "other"
+
+
+def own_deny(ref: str) -> bool:
+    return ref in OWN_DENIES or ref.startswith(("shell:", "mcp:"))
+
+
+def denied_by(name: str, args: dict[str, Any], deny: Iterable[str], servers: Iterable[str]) -> str | None:
+    """The spec's deny ref, of those XO refuses itself, that a call falls under; OpenCode names an MCP tool <server>_<tool>."""
+    refs = [ref for ref in deny if own_deny(ref)]
+    if not refs:
+        return None
+    if name == "execute":
+        return "execute"     # code mode runs tools inside this one call, so XO can't check each against the deny
+    servers = (*servers, *(ref[4:].partition("/")[0] for ref in refs if ref.startswith("mcp:")))
+    kind, mcp, command = kind_of(name, servers), mcp_of(name, servers), args.get("command")
+    for ref in refs:
+        if OWN_DENIES.get(ref) == kind:
+            return ref
+        if ref.startswith("shell:") and kind == "command" and isinstance(command, str) and \
+                command.strip().startswith(ref[6:].strip()):
+            return ref
+        if ref.startswith("mcp:") and mcp and ref[4:].partition("/")[::2] in ((mcp[0], "*"), mcp):
+            return ref
+    return None
 
 
 def first(args: dict[str, Any], keys: Iterable[str]) -> str | None:

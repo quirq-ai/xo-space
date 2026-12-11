@@ -440,6 +440,9 @@ class OpencodeSession(AcpSession):
         if self.spec.permissions.mode not in c.REVIEWED_BY_HOST:
             return _allow()
         req = tools.request(msg, root=self.native_id, cwd=self.spec.cwd, servers=self._servers())
+        ref = tools.denied_by(req.tool, req.input, self.spec.tools.deny, self._servers())
+        if ref:
+            return self._refused(req, ref)
         if self._trusted(req):
             return _allow()
         REVIEWED_RUN.set(req.run)
@@ -449,6 +452,16 @@ class OpencodeSession(AcpSession):
         if decision.allow and not decision.updated_input and not decision.stop_turn:
             return _allow()
         return {"effect": "deny", **({"message": decision.message} if decision.message else {})}
+
+    def _refused(self, req, ref):
+        # a deny the spec itself makes, before any shortcut or person: reported like any answer
+        message = f"this session may not use {ref}"
+        decision = c.PermissionDecision(allow=False, message=message)
+        self._emit(c.PermissionRequested, run=req.run, request=req)
+        self._emit(c.PermissionResolved, run=req.run, request_id=req.request_id, decision=decision)
+        if req.call_id:
+            self._denied.add(req.call_id)
+        return {"effect": "deny", "message": message}
 
     def _trusted(self, req):
         if req.kind == "ask":

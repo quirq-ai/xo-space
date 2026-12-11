@@ -7,6 +7,8 @@ from dataclasses import replace
 
 from services.cowork_agent.adapters import contract as c
 
+from .tools import own_deny
+
 MIN_VERSION = (2, 5, 0)
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 MODES = ("ask", "accept_edits", "deny_unasked", "auto", "bypass")
@@ -41,7 +43,10 @@ def _handled(spec: c.SessionSpec) -> list[c.SupportItem]:
 
 
 def check(base_check, spec: c.SessionSpec) -> c.SupportReport:
-    report = base_check(replace(spec, add_dirs=(), isolation="user", persist=True, system_prompt=None))
+    # a Try's agent may deny more than the read-only set: XO's gate refuses those calls (session._refused)
+    own = {ref for ref in spec.tools.deny if own_deny(ref)} if spec.orchestration == "coordinator" else set()
+    tools = replace(spec.tools, deny=tuple(ref for ref in spec.tools.deny if ref not in own))
+    report = base_check(replace(spec, add_dirs=(), isolation="user", persist=True, system_prompt=None, tools=tools))
     handled = _handled(spec)
     weak = [i.feature for i in handled if spec.strict and i.support != "native"]
     result = c.SupportReport(items=(*report.items, *handled))
