@@ -16,7 +16,9 @@
   "env_file": "~/.quirq/secrets/secrets.env",
   "agents_dir": "~/.local/share/opencode",
   "workspace_dir": "~",
+  "precreate_home_for_skills": true,
   "project_config_paths": [".opencode/**", "opencode.json", "opencode.jsonc", ".claude/**", ".agents/**"],
   "runtime_setup": {"extra_mounts": ["~/.local/share/opencode", "~/.local/state/opencode"]},
-  "inherited_env": {"names": ["OPENCODE_SESSION_ID", "OPENCODE_CLIENT"], "prefixes": ["OPENCODE_"]}
+  "inherited_env": {"names": ["OPENCODE_SESSION_ID", "OPENCODE_CLIENT"], "prefixes": ["OPENCODE_"]},
+  "model_capabilities": {"function_calling": true}
 }

@@ -6954,6 +6954,21 @@
     "channels": {
      "enabled": false
     },
+    "data": {
+     "enabled": true,
+     "github": {
+      "enabled": true
+     },
+     "google_drive": {
+      "enabled": true
+     },
+     "one_drive": {
+      "enabled": true
+     },
+     "vercel": {
+      "enabled": true
+     }
+    },
     "models": {
      "enabled": true,
      "oauth": {
@@ -6973,6 +6988,9 @@
     },
     "remote_control": {
      "enabled": false
+    },
+    "secrets": {
+     "enabled": true
     }
    }
   }

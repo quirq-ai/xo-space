@@ -5,9 +5,17 @@
       "opencode": { "enabled": true }
     }
   },
+  "data": {
+    "enabled": true,
+    "google_drive": { "enabled": true },
+    "one_drive": { "enabled": true },
+    "github": { "enabled": true },
+    "vercel": { "enabled": true }
+  },
   "channels": {
     "enabled": false
   },
+  "secrets": { "enabled": true },
   "remote_control": {
     "enabled": false
   }

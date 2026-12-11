@@ -150,3 +150,12 @@ def test_a_data_dir_with_question_mark_and_hash_still_reads(tmp_path, monkeypatc
     monkeypatch.setenv("XDG_DATA_HOME", str(odd))
     make_db(odd, [("c1", "opencode", "Team", "device", 1)])
     assert logins.active_logins() == [logins.Login("c1", "opencode", "device", "Team")]
+
+
+def test_opencode_as_the_space_agent_keeps_data_secrets_and_its_skills_home():
+    from services.cowork_agent.registry.agent_registry import get_agent
+    from services.xo_manifest import build_static_manifest
+    built = build_static_manifest("opencode")
+    assert built["data"]["enabled"] and built["secrets"]["enabled"]
+    manifest = get_agent("opencode")
+    assert manifest.raw["precreate_home_for_skills"] and manifest.model_capabilities == {"function_calling": True}
