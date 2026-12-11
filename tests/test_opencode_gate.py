@@ -221,6 +221,17 @@ def test_an_mcp_push_wakes_whoever_waits_on_it():
     run(scenario_fn)
 
 
+def test_a_server_without_a_status_object_keeps_the_gate():
+    async def scenario_fn(gate):
+        await gate.listen(allow_all)
+        plugin = await Plugin.connect(gate)
+        await plugin.hello()
+        plugin.send(op="mcp", servers=[{"name": "odd", "status": None}, *OPENCODE_MCP])
+        await asyncio.wait_for(gate.mcp_until(lambda listed: "xoprobe" in listed), 5)
+        assert gate.alive and gate.mcp == {"odd": {}, **NORMALIZED_MCP}
+    run(scenario_fn)
+
+
 def test_socket_path_too_long(state_root, monkeypatch):
     long_root = state_root / ("d" * 90)
     monkeypatch.setenv("QUIRQ_STATE_ROOT", str(long_root))

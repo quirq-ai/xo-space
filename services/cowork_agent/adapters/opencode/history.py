@@ -74,7 +74,7 @@ def _seq_after(native_id: str, after: str | None) -> int:
     if after is None:
         return 0
     owner, _, row = after.rpartition(":")
-    if owner != native_id or not row.isdigit():
+    if owner != native_id or not (row.isascii() and row.isdigit()):
         raise c.RuntimeFailure("protocol", "Invalid transcript cursor")
     return int(row)
 

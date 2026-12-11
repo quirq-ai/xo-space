@@ -74,7 +74,7 @@ def test_pages_resume_at_the_cursor(home):
 
 def test_bad_cursor_and_unknown_id(home):
     native, _ = fake.write_session(home, with_child=False)
-    for after in ("garbage", f"{native}:x", "ses_other:1"):
+    for after in ("garbage", f"{native}:x", f"{native}:²", "ses_other:1"):
         error = failure(lambda: history.page(native, after=after, limit=5))
         assert (error.code, error.message) == ("protocol", "Invalid transcript cursor")
     assert failure(lambda: history.page("ses_none", after=None, limit=5)).code == "session_not_found"

@@ -32,8 +32,9 @@ Handler = Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]]
 def _servers(listed: Any) -> dict[str, Any]:
     if not isinstance(listed, list):
         return {}
-    return {entry["name"]: {k: v for k, v in entry.get("status", {}).items() if k in ("status", "error")}
-            for entry in listed if isinstance(entry, dict) and "name" in entry}
+    return {entry["name"]: {k: v for k, v in status.items() if k in ("status", "error")}
+            for entry in listed if isinstance(entry, dict) and "name" in entry
+            for status in [entry.get("status") if isinstance(entry.get("status"), dict) else {}]}
 
 
 def _verdict(reply: Any) -> dict[str, Any]:
