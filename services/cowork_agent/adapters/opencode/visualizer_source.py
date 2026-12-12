@@ -56,22 +56,26 @@ class Source(ActivitySource):
     def stamp(self):
         return stamp(db_path())
 
-    def changes(self, native, cursor):
-        updated, part, message = cursor if _valid(cursor) else (0, 0, 0)
+    def changes(self, cursors):
         with history.connect() as db:
-            row = db and db.execute("SELECT directory FROM session_v2 WHERE id = ?", (native,)).fetchone()
-            if row is None:
-                return None
-            cwd = row[0]
-            parts = db.execute(PARTS, (native, updated, part, BATCH)).fetchall()
-            messages = db.execute(USER_MESSAGES, (native, message, BATCH)).fetchall()
-            entries = []
-            for _, _, id, ordinal, kind, blob, created in parts:
-                items = history.row_items(id, ordinal, kind, blob, cwd, history.stamp(created))
-                finished = any(item.type == "tool_result" for item in items)
-                entries += [(created, item) for item in items if item.type != "tool_call" or finished]
-            for _, id, kind, created, blob in messages:
-                entries += [(created, item) for item in history.message_items(db, (id, kind, created, blob), cwd)]
+            if db is None:
+                return
+            for native, cursor in cursors.items():
+                row = db.execute("SELECT directory FROM session_v2 WHERE id = ?", (native,)).fetchone()
+                if row:
+                    yield native, self._page(db, native, row[0], cursor)
+
+    def _page(self, db, native, cwd, cursor):
+        updated, part, message = cursor if _valid(cursor) else (0, 0, 0)
+        parts = db.execute(PARTS, (native, updated, part, BATCH)).fetchall()
+        messages = db.execute(USER_MESSAGES, (native, message, BATCH)).fetchall()
+        entries = []
+        for _, _, id, ordinal, kind, blob, created in parts:
+            items = history.row_items(id, ordinal, kind, blob, cwd, history.stamp(created))
+            finished = any(item.type == "tool_result" for item in items)
+            entries += [(created, item) for item in items if item.type != "tool_call" or finished]
+        for _, id, kind, created, blob in messages:
+            entries += [(created, item) for item in history.message_items(db, (id, kind, created, blob), cwd)]
         moved = [parts[-1][1], parts[-1][0]] if parts else [updated, part]
         moved.append(messages[-1][0] if messages else message)
         more = len(parts) == BATCH or len(messages) == BATCH

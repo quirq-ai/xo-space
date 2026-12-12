@@ -33,7 +33,11 @@ class Rows(ActivitySource):
     def stamp(self):
         return self.version
 
-    def changes(self, native, cursor):
+    def changes(self, cursors):
+        for native, cursor in cursors.items():
+            yield native, self.read(native, cursor)
+
+    def read(self, native, cursor):
         self.asked.append(cursor)
         start = cursor[0] if cursor else 0
         end = min(start + self.batch, len(self.rows))
@@ -69,11 +73,11 @@ def test_the_cursor_is_written_only_when_it_moved(tmp_path, indexed):
 def test_an_item_read_again_is_reported_once_and_the_memory_is_bounded(tmp_path, indexed, monkeypatch):
     monkeypatch.setattr(history, "EMITTED_PER_SESSION", 2)
     source = Rows(OffsetStore(tmp_path / "offsets.json"))
-    source.changes = lambda native, cursor: ("/work", [item("t1", "tool_call", tool="shell")], [1], False)
+    source.read = lambda native, cursor: ("/work", [item("t1", "tool_call", tool="shell")], [1], False)
     assert [type(e) for e in source.poll_events()] == [events.SessionFirstSeen, events.ToolUseObserved]
     source.version += 1
     assert list(source.poll_events()) == []
-    source.changes = lambda native, cursor: ("/work", [item(f"t{n}", "tool_call", tool="shell") for n in (2, 3)], [3], False)
+    source.read = lambda native, cursor: ("/work", [item(f"t{n}", "tool_call", tool="shell") for n in (2, 3)], [3], False)
     source.version += 1
     assert len(list(source.poll_events())) == 2
     assert list(source._emitted["s1"]) == ["t2", "t3"]
@@ -102,12 +106,12 @@ def test_a_session_indexed_after_the_last_write_is_read(tmp_path, monkeypatch):
 def test_a_busy_store_is_tried_again_next_tick(tmp_path, indexed):
     source = Rows(OffsetStore(tmp_path / "offsets.json"))
     source.rows = [item("u1", "input")]
-    real = source.changes
+    real = source.read
     def busy(native, cursor):
         raise c.RuntimeFailure("protocol", "locked", retryable=True)
-    source.changes = busy
+    source.read = busy
     assert list(source.poll_events()) == []
-    source.changes = real
+    source.read = real
     assert [type(e) for e in source.poll_events()] == [events.SessionFirstSeen, events.MessageObserved]
 
 

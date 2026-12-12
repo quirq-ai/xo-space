@@ -60,6 +60,7 @@ def indexed(monkeypatch):
     rows = [("work", "k", {"nativeSessionId": fake.ROOT})]
     monkeypatch.setattr(acp_history, "iter_sessionslist_rows", lambda backend: iter(rows))
     monkeypatch.setattr(acp_history, "xo_projects_root", lambda: Path("/"))
+    return rows
 
 
 def test_visualizer_sees_a_new_part(home, indexed):
@@ -113,11 +114,18 @@ def test_a_backlog_past_one_batch_is_read_on_without_a_new_write(home, indexed, 
     for n in (1, 2, 3):
         fake.add_message(db, fake.ROOT, f"msg_{n}", "user", n, {"text": "go"})
     db.commit()
+    from unittest.mock import patch
+
+    indexed.append(("work", "k2", {"nativeSessionId": "quiet"}))
+    fake.add_session(db, "quiet")
+    db.commit()
     feed = source(home)
     read = []
-    for _ in range(4):
-        list(feed.poll_events())
-        read.append(feed.offsets.cursor(f"opencode/{fake.ROOT}")[2])
+    with patch.object(visualizer_source.history, "connect", wraps=visualizer_source.history.connect) as connects:
+        for _ in range(4):
+            list(feed.poll_events())
+            read.append(feed.offsets.cursor(f"opencode/{fake.ROOT}")[2])
+        assert connects.call_count == 4
     assert read == [1, 2, 3, 3]
     db.close()
 
