@@ -19,8 +19,16 @@ def _session(msg: dict) -> str | None:
     return None
 
 
+def _message(msg: dict, native: str) -> str | None:
+    # a streamed chunk names the OpenCode message it belongs to ("<id>" or "<id>:reasoning:<n>")
+    params = msg.get("params")
+    update = params.get("update") if isinstance(params, dict) and params.get("sessionId") == native else None
+    found = update.get("messageId") if isinstance(update, dict) else None
+    return found.split(":", 1)[0] if isinstance(found, str) and found else None
+
+
 def usage_of(lines: Iterable[str]) -> TokenUsage | None:
-    native = None
+    native = first = None
     for line in lines:
         if not line.strip() or line.startswith(OWN_LINE):
             continue
@@ -28,8 +36,12 @@ def usage_of(lines: Iterable[str]) -> TokenUsage | None:
             msg = json.loads(line)
         except ValueError:
             continue                      # a line cut by the crash
-        if isinstance(msg, dict) and (found := _session(msg)):
-            native = native or found      # the root session's lines come first; a sub-agent's name it as a child
+        if not isinstance(msg, dict):
+            continue
+        native = native or _session(msg)  # the root session's lines come first
+        first = first or (native and _message(msg, native))
     if native is None:
         return None
-    return history.spent(native, history.last_seq(native, history.TURN_STARTS))
+    # the turn starts at the last prompt or turn end before its first message: a SIGTERM writes a turn end after it
+    start = history.seq_of(native, first) if first else None
+    return history.spent(native, history.last_seq(native, history.TURN_STARTS, before=start))

@@ -71,13 +71,21 @@ def runs(native_id: str) -> list[c.RunInfo]:
                 for id, parent, title, agent, depth in rows]
 
 
-def last_seq(native_id: str, kinds: tuple[str, ...] = ()) -> int:
-    # the session's latest message, or its latest of these kinds; -1 for none
+def last_seq(native_id: str, kinds: tuple[str, ...] = (), before: int | None = None) -> int:
+    # the session's latest message, or its latest of these kinds (before a seq); -1 for none
     only = f" AND type IN ({', '.join('?' * len(kinds))})" if kinds else ""
+    upto = " AND seq < ?" if before is not None else ""
     with connect() as db:
-        found = db and db.execute(f"SELECT max(seq) FROM session_message WHERE session_id = ?{only}",
-                                  (native_id, *kinds)).fetchone()[0]
+        found = db and db.execute(f"SELECT max(seq) FROM session_message WHERE session_id = ?{only}{upto}",
+                                  (native_id, *kinds, *(() if before is None else (before,)))).fetchone()[0]
     return found if isinstance(found, int) else -1
+
+
+def seq_of(native_id: str, message_id: str) -> int | None:
+    with connect() as db:
+        row = db and db.execute("SELECT seq FROM session_message WHERE session_id = ? AND id = ?",
+                                (native_id, message_id)).fetchone()
+    return row[0] if row and isinstance(row[0], int) else None
 
 
 def spent(native_id: str, after_seq: int) -> c.TokenUsage | None:

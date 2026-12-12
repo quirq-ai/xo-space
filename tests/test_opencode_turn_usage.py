@@ -68,3 +68,31 @@ def test_a_malformed_step_counts_what_it_can(tmp_path, monkeypatch):
     module = try_load_capability("turn_usage", agent="opencode")
     assert module.usage_of(LINES) == TokenUsage(input=7)
 
+
+
+def chunk(session, message, kind="agent_message_chunk"):
+    return ('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"%s",'
+            '"messageId":"%s","content":{"type":"text","text":"x"}}}}' % (session, kind, message))
+
+
+def cut(tokens):
+    # SIGTERM: OpenCode ends the running step without tokens, then marks the turn interrupted
+    return [(NATIVE, "assistant", tokens), (NATIVE, "assistant", {"finish": "error", "time": {"created": 3, "completed": 4}}),
+            (NATIVE, "idle", {"outcome": "interrupted"})]
+
+
+def test_a_turn_cut_by_sigterm_after_its_prompt_keeps_its_finished_steps(tmp_path, monkeypatch):
+    database(tmp_path, monkeypatch, [(NATIVE, "user", {}), (NATIVE, "assistant", step(9, 9, 9, 9)),
+                                     (NATIVE, "idle", {"outcome": "succeeded"}), (NATIVE, "user", {}),
+                                     *cut(step(14498, 59, 135, 384))])
+    lines = [*LINES[:2], chunk(NATIVE, "msg_4:reasoning:0", "agent_thought_chunk"), chunk(NATIVE, "msg_5")]
+    module = try_load_capability("turn_usage", agent="opencode")
+    assert module.usage_of(lines) == TokenUsage(input=14498, output=59, reasoning=135, cache_read=384, cost_usd=0)
+
+
+def test_a_cut_turn_opencode_started_counts_only_its_own_steps(tmp_path, monkeypatch):
+    database(tmp_path, monkeypatch, [(NATIVE, "user", {}), (NATIVE, "assistant", step(9, 9, 9, 9)),
+                                     (NATIVE, "idle", {"outcome": "succeeded"}), *cut(step(1, 2, 3, 4))])
+    lines = [*LINES[:2], chunk("ses_child", "msg_1"), chunk(NATIVE, "msg_3")]
+    module = try_load_capability("turn_usage", agent="opencode")
+    assert module.usage_of(lines) == TokenUsage(input=1, output=2, reasoning=3, cache_read=4, cost_usd=0)
