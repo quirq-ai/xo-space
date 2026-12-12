@@ -308,10 +308,12 @@ class Unavailable(ClaudeRuntime):
 
 
 class RuntimeUnavailableTests(Case):
-    async def wait_then_start(self, runtime: Unavailable) -> None:
+    async def wait_then_start(self, runtime: Unavailable, *, polled=False) -> None:
         kit = self.kit
         kit.scenario(started(*claude.text_turn(SID, "ok"), claude.idle(SID)))
         engine = await kit.boot_with(runtime)
+        if polled:
+            self.enterContext(unittest.mock.patch.object(engine.advisory, "polls_runtime", return_value=True))
         first, second = await kit.session(), await kit.session()
         await engine.deliver(first, message(1))
         await kit.until(lambda: getattr(engine._queued.get(first), "kind", None) == "runtime")
@@ -321,10 +323,12 @@ class RuntimeUnavailableTests(Case):
         for _ in range(12):
             kit.clock.advance(5)
             await asyncio.sleep(0.01)
-        self.assertLessEqual(runtime.reads - reads, 12)
+        self.assertLessEqual(runtime.reads - reads, 0 if polled else 12)
         self.assertEqual(runtime.opens, [first])                   # the second never tried
         self.assertNotIn(first, engine._backoff)                   # no hold: nothing waits for the person
         runtime.lacks = None
+        if polled:
+            await engine.advisory.read_runtime(AGENT, 5)
         async with kit.pacing():
             await kit.recorder.seen("turn.started", session_id=first)
             await kit.recorder.seen("turn.started", session_id=second)
@@ -337,7 +341,7 @@ class RuntimeUnavailableTests(Case):
                                                fail=OSError(errno.ENOENT, "No such file or directory", "claude")))
 
     async def test_a_signed_out_runtime_pauses_its_agent_until_it_is_signed_in(self) -> None:
-        await self.wait_then_start(Unavailable(claude_home=self.kit.home / ".claude", lacks="signed_in"))
+        await self.wait_then_start(Unavailable(claude_home=self.kit.home / ".claude", lacks="signed_in"), polled=True)
 
     async def test_a_missing_cli_the_advisory_finds_installed_is_retried(self) -> None:
         """A CLI replaced mid-update: gone at the spawn, back by the read."""
