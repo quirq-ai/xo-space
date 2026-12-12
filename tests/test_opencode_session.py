@@ -609,7 +609,7 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
             db = sqlite3.connect(store / "opencode.db")
             db.execute("CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, data TEXT)")
             def stored(seq, kind, tokens=None):
-                data = {"tokens": tokens, "time": {"completed": 1}} if tokens else {}
+                data = {"tokens": tokens, "time": {"completed": 1}, "cost": 0.30} if tokens else {}
                 db.execute("INSERT INTO session_message VALUES (?, ?, ?, ?, ?)",
                            (f"msg_{seq}", session.native_id, kind, seq, json.dumps(data)))
                 db.commit()
@@ -617,7 +617,15 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
             stored(0, "user")
             stored(1, "assistant", {"input": 9, "output": 9, "reasoning": 9, "cache": {"read": 9, "write": 9}})
             stored(2, "idle")
-            await session.tool_hook(execution("started"))
+            last_seq = session_module.history.last_seq
+
+            def boundary(*args):
+                with self.assertRaises(RuntimeError):
+                    asyncio.get_running_loop()
+                return last_seq(*args)
+
+            with mock.patch.object(session_module.history, "last_seq", boundary):
+                await session.tool_hook(execution("started"))
             stored(3, "assistant", {"input": 264, "output": 453, "reasoning": 195, "cache": {"read": 14848, "write": 0}})
             stored(4, "assistant", {"input": 708, "output": 50, "reasoning": 0, "cache": {"read": 15104, "write": 2}})
             stored(5, "idle")
@@ -626,7 +634,7 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
             db.close()
             finished = self.seen(session, c.TurnFinished)
             self.assertEqual(finished[0].usage, c.TokenUsage(input=972, output=503, reasoning=195, cache_read=29952,
-                                                              cache_write=2))
+                                                              cache_write=2, cost_usd=0.60))
 
     async def test_injected_turn_ends_failed_or_interrupted(self):
         for ending, extra, status in (("failed", {"error": {"message": "boom"}}, "failed"), ("interrupted", {}, "interrupted")):

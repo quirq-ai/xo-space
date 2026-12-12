@@ -50,7 +50,7 @@ class _Run:
 class _Injected:
     # a turn OpenCode started itself: its end from the bus, and its text as the bus reported it and as ACP streamed it
     ended: asyncio.Future
-    after: int | None = None        # its steps come after this: the session's last prompt or turn end
+    after: asyncio.Future
     reported: int = 0
     streamed: int = 0
     caught_up: asyncio.Event = field(default_factory=asyncio.Event)
@@ -107,7 +107,9 @@ class _Wire:
         outcome, message = turn.ended.result()
         if outcome == "failed":
             raise c.RuntimeFailure("protocol", message)
-        usage = await asyncio.to_thread(_stored, self._session.native_id, turn.after)
+        usage = None
+        with contextlib.suppress(c.RuntimeFailure):
+            usage = await asyncio.to_thread(history.spent, self._session.native_id, await turn.after)
         return {"stopReason": "cancelled" if outcome == "interrupted" else "end_turn", "usage": usage}
 
 
@@ -121,18 +123,6 @@ def acp_usage(result):
     if isinstance(meta, dict) and isinstance(meta.get("usage"), dict):
         return {**result, "_meta": {**meta, "usage": _with_cache(meta["usage"])}}
     return result
-
-
-def _stored(native_id, after):
-    # no prompt result carries an injected turn's tokens: its steps in OpenCode's database do
-    if after is None:
-        return None
-    with contextlib.suppress(c.RuntimeFailure):
-        spent = history.spent(native_id, after)
-        return spent and {"inputTokens": spent.input + spent.cache_read + spent.cache_write, "outputTokens": spent.output,
-                          "cachedReadTokens": spent.cache_read, "cachedWriteTokens": spent.cache_write,
-                          "thoughtTokens": spent.reasoning}
-    return None
 
 
 def _with_cache(usage):
@@ -214,10 +204,10 @@ class OpencodeSession(AcpSession):
         if op == "gate_lost":
             await self._gate_lost()
         elif op == "event":
-            self._plugin_event(msg.get("type"), msg.get("properties"))
+            await self._plugin_event(msg.get("type"), msg.get("properties"))
         return None
 
-    def _plugin_event(self, kind, properties):
+    async def _plugin_event(self, kind, properties):
         if not isinstance(properties, dict):
             return
         if kind == "experimental.job.updated":
@@ -226,7 +216,7 @@ class OpencodeSession(AcpSession):
             self._note_asked(properties)
         elif properties.get("sessionID") == self.native_id:
             if kind == "session.execution.started" and self._turn is None and self.state == "idle":
-                self._inject()
+                await self._inject()
             elif kind in EXECUTION_ENDS:
                 self._end_injected(kind.rsplit(".", 1)[1], properties)
             elif kind in TEXT_ENDS and isinstance(properties.get("text"), str) and self._injecting():
@@ -235,18 +225,19 @@ class OpencodeSession(AcpSession):
     def _injecting(self):
         return self._injected is not None and not self._injected.ended.done()
 
-    def _inject(self):
+    async def _inject(self):
         self.state = "running"
         self._turn = str(uuid4())
         self._text, self._thinking = [], False
         self._denied.clear()
         self._calls.clear()
-        after = None
-        with contextlib.suppress(c.RuntimeFailure):
-            after = history.last_seq(self.native_id, history.TURN_STARTS)
-        self._injected = _Injected(ended=asyncio.get_running_loop().create_future(), after=after)
+        loop = asyncio.get_running_loop()
+        after = loop.run_in_executor(None, history.last_seq, self.native_id, history.TURN_STARTS)
+        self._injected = _Injected(ended=loop.create_future(), after=after)
         self._emit(c.TurnStarted, origin="injected")
         self._task = asyncio.create_task(self._prompt(INJECTED))
+        with contextlib.suppress(c.RuntimeFailure):
+            await asyncio.shield(after)
 
     def _end_injected(self, outcome, properties):
         if not self._injecting():

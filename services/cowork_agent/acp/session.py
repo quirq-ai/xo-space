@@ -68,8 +68,9 @@ def _target(kind, args):
 
 
 def usage_of(usage):
-    """A turn's ``TokenUsage`` from an ACP prompt result's usage, or None.
-    Both spellings CLIs use for cache writes and reasoning are read."""
+    """Accept normalized turn usage or decode an ACP usage dictionary."""
+    if isinstance(usage, c.TokenUsage):
+        return usage
     if not isinstance(usage, dict) or not ("inputTokens" in usage or "outputTokens" in usage):
         return None
     def count(*keys):
