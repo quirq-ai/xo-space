@@ -47,7 +47,6 @@ class Gate {
 
   async open(path) {
     this.socket = path ? await connect(path, (message) => this.receive(message), () => this.lose()) : null;
-    return this.socket !== null;
   }
 
   get alive() {
@@ -126,26 +125,43 @@ function reviewCalls(ctx, gate, inputs) {
   ctx.permission.hook("evaluate", async (ev) => {
     const call = ev.source?.id;
     const { tool, input } = inputs.get(call) ?? {};
-    const answer = await gate.evaluate({ session: ev.sessionID, call, action: ev.action, resources: ev.resources, tool, input, effect: ev.effect });
+    const answer = await gate.evaluate({ session: ev.sessionID, call, action: ev.action, resources: ev.resources, tool, input });
     ev.effect = answer.effect;
     if (answer.message) ev.message = answer.message;
   });
 }
 
-// MCP status goes to XO on each change, one list at a time so an older one never lands last
-function reportMcp(ctx, gate) {
+function reportMcp(ctx, gate, required) {
   let last = Promise.resolve();
-  return () => (last = last.then(async () => gate.send({ op: "mcp", servers: await mcpServers(ctx) })));
+  let pending = required.length > 0;
+  return () => {
+    if (!pending) return;
+    last = last.then(async () => {
+      if (!pending) return;
+      const servers = await mcpServers(ctx);
+      gate.send({ op: "mcp", servers });
+      pending = required.some(name => (servers.find(s => s.name === name)?.status?.status ?? "pending") === "pending");
+    });
+  };
 }
 
-async function watchEvents(ctx, gate, listed) {
-  const mcpChanged = reportMcp(ctx, gate);
+async function watchEvents(ctx, gate, welcome) {
+  const listed = new Set(welcome?.events ?? []);
+  const mcpChanged = reportMcp(ctx, gate, welcome?.required ?? []);
   try {
     const stream = ctx.event.subscribe(undefined);
-    mcpChanged();     // the list as the stream opens: a change before it is in this one
+    mcpChanged();
     for await (const { type, data } of stream) {
       if (type === "mcp.status.changed") mcpChanged();
-      else if (listed.has(type)) gate.send({ op: "event", type, properties: data });
+      else if (listed.has(type)) {
+        let properties = data;
+        if ((type === "session.text.ended" || type === "session.reasoning.ended") && typeof data?.text === "string") {
+          let length = 0;
+          for (const _ of data.text) length++;
+          properties = { sessionID: data.sessionID, length };
+        }
+        gate.send({ op: "event", type, properties });
+      }
     }
   } catch {
     // a failed stream is treated as an ended one: XO is told the plugin is gone
@@ -166,6 +182,6 @@ export default {
     const welcome = await gate.hello();
     guardTools(ctx, inputs, reviewed, welcome?.blocked ?? EVERY_TOOL);
     if (reviewed) reviewCalls(ctx, gate, inputs);
-    watchEvents(ctx, gate, new Set(welcome?.events ?? []));
+    watchEvents(ctx, gate, welcome);
   },
 };

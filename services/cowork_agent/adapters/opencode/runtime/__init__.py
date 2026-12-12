@@ -126,7 +126,7 @@ class OpencodeRuntime(AcpRuntime):
         names = await asyncio.to_thread(known_env)
         env = await asyncio.to_thread(base_env, names=self.extra_env + names)
         env.update(spec.env)
-        gate = OpencodeGate()
+        gate = OpencodeGate(tuple(s.name for s in spec.mcp_servers if s.terminal_tools))
         session = None
 
         async def review(message):
@@ -148,7 +148,7 @@ class OpencodeRuntime(AcpRuntime):
                                        "calls can't be checked; the session was not opened")
             if not gate.alive:
                 raise c.RuntimeFailure("spec_refused", UNLOADED)
-            await self._require_comms(spec, gate)
+            await self._require_comms(gate)
             if spec.model or spec.effort:
                 report = await session.update(model=spec.model, effort=spec.effort)
                 refused = next((i for i in report.items if i.support == "refused"), None)
@@ -165,8 +165,10 @@ class OpencodeRuntime(AcpRuntime):
         return session
 
     @staticmethod
-    async def _require_comms(spec, gate):
-        names = [server.name for server in spec.mcp_servers if server.terminal_tools]
+    async def _require_comms(gate):
+        names = gate.required
+        if not names:
+            return
 
         def status(listed, name):
             return listed.get(name, {}).get("status", "pending")

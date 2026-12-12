@@ -44,7 +44,8 @@ def _verdict(reply: Any) -> dict[str, Any]:
 
 
 class OpencodeGate:
-    def __init__(self) -> None:
+    def __init__(self, required: tuple[str, ...] = ()) -> None:
+        self.required = required
         root = run_dir()
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.resources = contextlib.ExitStack()
@@ -142,7 +143,7 @@ class OpencodeGate:
             self._track(asyncio.create_task(self._handle(message)))
 
     async def _greet(self) -> None:
-        await self.send(WELCOME)
+        await self.send({**WELCOME, "required": self.required})
         self._greeted.set()
 
     def _lose(self) -> None:

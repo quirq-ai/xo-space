@@ -24,17 +24,19 @@ const stream = {
 };
 const push = (event) => { events.push(event); wake?.(); };
 
+let listings = 0;
 const ctx = {
   permission: { hook: (name, fn) => (hooks[name] = fn) },
   tool: { hook: (name, fn) => (hooks[name] = fn) },
   event: { subscribe: () => stream },
-  mcp: { list: async () => ({ location: { directory: "/w" }, data: [{ name: "xo_comms", status: { status: "connected" } }] }) },
+  mcp: { list: async () => (++listings, { location: { directory: "/w" }, data: [{ name: "xo_comms", status: { status: "connected" } }] }) },
   session: { interrupt: async (args) => { out({ interrupted: args }); if (args.sessionID === "bad") throw new Error("no such session"); } },
 };
 await plugin.setup(ctx);
 out({ ready: true, id: plugin.id, hooked: Object.keys(hooks) });
 
 const commands = {
+  listings: () => listings,
   evaluate: async (ev) => { await hooks.evaluate(ev); return ev; },
   before: async (ev) => hooks["execute.before"](ev).then(() => "ok", (error) => String(error.message)),
   event: async (event) => push(event),

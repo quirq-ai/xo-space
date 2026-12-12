@@ -102,7 +102,7 @@ def asked(call, required, *, session="native-1", id="per_1"):
 
 
 def text_ended(text, kind="text"):
-    return {"op": "event", "type": f"session.{kind}.ended", "properties": {"sessionID": "native-1", "text": text}}
+    return {"op": "event", "type": f"session.{kind}.ended", "properties": {"sessionID": "native-1", "length": len(text)}}
 
 
 def selected(reply):

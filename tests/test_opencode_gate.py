@@ -79,7 +79,7 @@ def test_hello_activates_and_the_welcome_carries_xos_lists():
         assert not gate.alive
         plugin = await Plugin.connect(gate)
         assert await plugin.hello() == {"op": "welcome", "events": list(session.EVENTS),
-                                               "blocked": list(config.CODE_MODE_BUILTINS)}
+                                               "blocked": list(config.CODE_MODE_BUILTINS), "required": []}
         assert await gate.activated() is True
         assert gate.alive and gate.mcp == {}
     run(scenario_fn)

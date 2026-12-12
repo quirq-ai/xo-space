@@ -219,8 +219,8 @@ class OpencodeSession(AcpSession):
                 await self._inject()
             elif kind in EXECUTION_ENDS:
                 self._end_injected(kind.rsplit(".", 1)[1], properties)
-            elif kind in TEXT_ENDS and isinstance(properties.get("text"), str) and self._injecting():
-                self._injected.reported += len(properties["text"])
+            elif kind in TEXT_ENDS and self._injecting() and type(properties.get("length")) is int:
+                self._injected.reported += properties["length"]
 
     def _injecting(self):
         return self._injected is not None and not self._injected.ended.done()

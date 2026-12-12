@@ -56,9 +56,9 @@ async def deny_with_xo_message(message, gate):
         return {"effect": "deny", "message": "XO denied: policy"}
 
 
-def run(scenario_fn, *, socket_down=False, review="1", handler=deny_with_xo_message):
+def run(scenario_fn, *, required=(), socket_down=False, review="1", handler=deny_with_xo_message):
     async def main():
-        gate = OpencodeGate()
+        gate = OpencodeGate(required)
         harness = None
         try:
             seen = []
@@ -85,7 +85,7 @@ def test_hello_is_sent_and_mcp_status_follows():
         assert gate.alive
         await asyncio.wait_for(gate.mcp_until(bool), 5)
         assert gate.mcp == {"xo_comms": {"status": "connected"}}
-    run(scenario_fn)
+    run(scenario_fn, required=("xo_comms",))
 
 
 def test_evaluate_round_trip_applies_xos_answer():
@@ -95,7 +95,7 @@ def test_evaluate_round_trip_applies_xos_answer():
         assert (ev["effect"], ev["message"]) == ("deny", "XO denied: policy")
         sent = seen[0]
         assert (sent["op"], sent["session"], sent["call"], sent["action"]) == ("evaluate", "s1", "c1", "shell")
-        assert (sent["tool"], sent["input"], sent["effect"]) == ("shell", {"command": "ls"}, "ask")
+        assert (sent["tool"], sent["input"]) == ("shell", {"command": "ls"})
     run(scenario_fn)
 
 
@@ -170,12 +170,12 @@ def test_only_the_events_xo_lists_are_forwarded():
         await harness.call("event", {"type": "session.text.delta", "data": {"delta": "x"}})
         await harness.call("event", {"type": "permission.asked", "data": asked})
         await harness.call("event", {"type": "session.usage.updated", "data": {"tokens": 3}})
-        await harness.call("event", {"type": "session.text.ended", "data": {"text": "xy"}})
+        await harness.call("event", {"type": "session.text.ended", "data": {"sessionID": "s1", "text": "x🐈"}})
         while len(seen) < 2:
             await asyncio.sleep(0.01)
         await asyncio.sleep(0.05)
         assert seen == [{"op": "event", "type": "permission.asked", "properties": asked},
-                        {"op": "event", "type": "session.text.ended", "properties": {"text": "xy"}}]
+                        {"op": "event", "type": "session.text.ended", "properties": {"sessionID": "s1", "length": 2}}]
     run(scenario_fn)
 
 
@@ -216,14 +216,14 @@ def test_an_answer_without_a_valid_effect_is_unavailable():
     run(scenario_fn, handler=bogus)
 
 
-def test_mcp_status_is_pushed_on_each_change():
+@pytest.mark.parametrize("required, calls", [((), 0), (("xo_comms",), 1)])
+def test_no_more_listings_after_setup(required, calls):
     async def scenario_fn(gate, harness, seen):
-        await asyncio.wait_for(gate.mcp_until(bool), 5)
-        gate.mcp = {}
+        if required:
+            await asyncio.wait_for(gate.mcp_until(bool), 5)
         await harness.call("event", {"type": "mcp.status.changed", "data": {"server": "xo_comms"}})
-        await asyncio.wait_for(gate.mcp_until(bool), 5)
-        assert gate.mcp == {"xo_comms": {"status": "connected"}} and seen == []
-    run(scenario_fn)
+        assert await harness.call("listings") == calls
+    run(scenario_fn, required=required)
 
 
 def test_package_json_names_the_entry():
