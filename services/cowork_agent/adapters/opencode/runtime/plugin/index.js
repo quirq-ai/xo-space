@@ -102,7 +102,8 @@ class Gate {
 
 async function mcpServers(ctx) {
   try {
-    return (await ctx.mcp.list()).data ?? [];
+    const servers = (await ctx.mcp.list()).data;
+    return Array.isArray(servers) ? servers : [];
   } catch {
     return [];
   }
@@ -140,7 +141,7 @@ function reportMcp(ctx, gate, required) {
       if (!pending) return;
       const servers = await mcpServers(ctx);
       gate.send({ op: "mcp", servers });
-      pending = required.some(name => (servers.find(s => s.name === name)?.status?.status ?? "pending") === "pending");
+      pending = required.some(name => (servers.find(s => s?.name === name)?.status?.status ?? "pending") === "pending");
     });
   };
 }
