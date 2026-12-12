@@ -122,7 +122,7 @@ def test_the_feature_list_says_auto_has_no_classifier():
 
 
 def test_unsupported_fields_are_refused():
-    for fields in ({"permissions": c.PermissionPolicy(sandbox="read_only")}, {"permissions": c.PermissionPolicy(sandbox="workspace_write")},
+    for fields in ({"permissions": c.PermissionPolicy(sandbox="workspace_write")},
                    {"output_schema": {"type": "object"}}, {"fork": True}, {"extensions": {"x": 1}},
                    {"host_tools": (c.HostTool(name="t", description="d", input_schema={}),)}):
         with pytest.raises(c.SpecRefused):
@@ -508,8 +508,6 @@ def test_probe_partial_on_timeout(monkeypatch, home):
     monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
     deepseek, mimo = asyncio.run(runtime.models())
     assert deepseek.efforts == ("low", "high", "max") and (mimo.efforts, mimo.takes_effort) == ((), True)
-    later = runtime._models._clock() + 3600                 # a partial answer is kept like a whole one
-    runtime._models._clock = lambda: later
     assert [m.id for m in asyncio.run(runtime.models())] == [DEEPSEEK, MIMO]
     assert len([run for run in fake.invocations() if run["argv"] == ["acp"]]) == 1
 

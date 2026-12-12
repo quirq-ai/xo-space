@@ -577,32 +577,17 @@ class EventTests(Case, unittest.IsolatedAsyncioTestCase):
         self.assertEqual({d["id"] for d in sent}, {self.records("a.md")[0].id}, "one record through its window")
 
 
-def _free_inotify_watches() -> int | None:
-    """Watches this user can still add (Linux), or None when it can't tell. The limit is per user, so
-    another process (a live server watching big projects) can use it up and the watch never starts."""
-    try:
-        limit = int(Path("/proc/sys/fs/inotify/max_user_watches").read_text())
-    except (OSError, ValueError):
-        return None
-    used = 0
-    for info in Path("/proc").glob("[0-9]*/fdinfo/*"):
-        try:
-            used += info.read_text().count("inotify wd:")
-        except OSError:
-            continue                    # another user's process, or one that just ended
-    return limit - used
-
-
-#: About what the worktree test needs (its folders, .git's object fan-out, the new worktree), with room.
-WATCHES_NEEDED = 1000
-
-
 class WatcherLiveTests(Case, unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        free = _free_inotify_watches()
-        if free is not None and free < WATCHES_NEEDED:
-            self.skipTest(f"only {free} inotify watches are free (fs.inotify.max_user_watches); "
-                          f"these tests need about {WATCHES_NEEDED}")
+        from watchfiles import watch as changes
+
+        # The live watcher ignores permission errors, which can also hide inotify exhaustion.
+        try:
+            next(changes(self.root, rust_timeout=1, yield_on_timeout=True, ignore_permission_denied=False))
+        except OSError as exc:
+            if "watch limit" in str(exc).lower() or exc.errno == 28:
+                self.skipTest(str(exc))
+            raise
         self.got: list[events.Event] = []
 
         async def collect(batch):

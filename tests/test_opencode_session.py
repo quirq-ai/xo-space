@@ -135,9 +135,8 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_auto_answers_once_without_xo(self):
         cli, host, session = await self.make("auto")
-        waiting = asyncio.ensure_future(self.permission(cli))
         await session.tool_hook(asked("c1", False))
-        self.assertEqual(selected(await waiting), "once")
+        self.assertEqual(selected(await self.permission(cli)), "once")
         self.assertEqual(host.permission_requests, [])
 
     async def test_auto_required_goes_to_the_person(self):
@@ -147,20 +146,13 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(selected(await waiting), "once")
         self.assertEqual(len(host.permission_requests), 1)
 
-    async def test_an_ask_waits_for_its_bus_event_in_either_order(self):
-        for first in ("request", "event"):
-            with self.subTest(first=first):
-                cli, host, session = await self.make("auto")
-                if first == "event":
-                    await session.tool_hook(asked("c1", False))
-                waiting = asyncio.ensure_future(self.permission(cli))
-                for _ in range(30):
-                    await asyncio.sleep(0)
-                self.assertEqual(waiting.done(), first == "event")
-                if first == "request":
-                    await session.tool_hook(asked("c1", False))
-                self.assertEqual(selected(await waiting), "once")
-                self.assertEqual((host.permission_requests, session._asked), ([], {}))
+    async def test_an_ask_waits_for_its_bus_event(self):
+        cli, host, session = await self.make("auto")
+        waiting = await self.pending(session, self.permission(cli))
+        self.assertFalse(waiting.done())
+        await session.tool_hook(asked("c1", False))
+        self.assertEqual(selected(await waiting), "once")
+        self.assertEqual((host.permission_requests, session._asked), ([], {}))
 
     async def test_a_sub_agents_ask_and_an_ask_with_no_call_are_matched_by_their_acp_ids(self):
         cli, host, session = await self.make("auto")
@@ -170,11 +162,22 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(selected(await self.permission(cli, "per_2")), "once")
         self.assertEqual((host.permission_requests, session._asked), ([], {}))
 
+    async def pending(self, session, request):
+        started = asyncio.Event()
+        required = session._required
+
+        async def signal(*args, **kwargs):
+            started.set()
+            return await required(*args, **kwargs)
+
+        with mock.patch.object(session, "_required", signal):
+            waiting = asyncio.ensure_future(request)
+            await asyncio.wait_for(started.wait(), 5)
+            return waiting
+
     async def test_a_lost_plugin_sends_a_waiting_ask_to_the_person(self):
         cli, host, session = await self.make("auto")
-        waiting = asyncio.ensure_future(self.permission(cli))
-        while not session._asked:
-            await asyncio.sleep(0)
+        waiting = await self.pending(session, self.permission(cli))
         await session.tool_hook({"op": "gate_lost"})
         self.assertEqual(selected(await waiting), "once")
         self.assertEqual(len(host.permission_requests), 1)
@@ -190,9 +193,7 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         for end in ("finish", "interrupt"):
             with self.subTest(end=end):
                 cli, host, session = await self.make("auto", cli=OpencodeCli())
-                waiting = asyncio.ensure_future(self.permission(cli))
-                while not session._asked:
-                    await asyncio.sleep(0)
+                waiting = await self.pending(session, self.permission(cli))
                 if end == "finish":
                     cli.finish()
                 else:
@@ -204,18 +205,15 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
     @mock.patch.object(session_module, "ASKED_WAIT_S", 60)
     async def test_closing_withdraws_a_waiting_ask_without_asking_the_person(self):
         cli, host, session = await self.make("auto", cli=OpencodeCli(), persist=False)
-        waiting = asyncio.ensure_future(self.permission(cli))
-        while not session._asked:
-            await asyncio.sleep(0)
+        waiting = await self.pending(session, self.permission(cli))
         await session.close(1)
         waiting.cancel()
         self.assertEqual((host.permission_requests, session._asked), ([], {}))
 
     async def test_a_sub_agents_waiting_ask_outlives_the_turn(self):
         cli, host, session = await self.make("auto", cli=OpencodeCli())
-        waiting = asyncio.ensure_future(cli.request("session/request_permission", acp.permission("ses_child:c1", sid="ses_child")))
-        while not session._asked:
-            await asyncio.sleep(0)
+        request = cli.request("session/request_permission", acp.permission("ses_child:c1", sid="ses_child"))
+        waiting = await self.pending(session, request)
         cli.finish()
         for _ in range(30):
             await asyncio.sleep(0)

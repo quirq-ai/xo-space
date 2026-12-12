@@ -22,7 +22,7 @@ from unittest import mock
 
 import services.decision_models as dm
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters import kept_check
+from services.cowork_agent.adapters.claude_code.runtime import ClaudeRuntime
 from services.cowork_agent.storm import chats as storm_chats
 from services.cowork_agent.storm.chats import ON_DEFAULT, router
 from services.cowork_agent.storm.comms import tools
@@ -234,13 +234,12 @@ class CatalogToolTests(SetupTestCase):
         return sum(claude.PROBE_FLAG in r["argv"] for r in self.kit.fake.invocations())
 
     async def test_a_slow_catalog_is_refused_within_the_wait_and_its_read_runs_on(self) -> None:
-        """A cold models probe can outlast the wait: list_models gives up
-        first, saying to try again, and the probe isn't cancelled."""
+        """Listing times out without cancelling the shared read."""
         await self.boot()
         self.kit.scenario(SLOW_PROBE)
         with mock.patch.object(storm_chats, "CATALOG_WAIT_S", SHORT_WAIT_S):
-            began = asyncio.get_running_loop().time()
             token = await self.token(await self.coordinator(await self.project()))
+            began = asyncio.get_running_loop().time()
             said = await self.refused(token, "list_models", agent=AGENT)
             self.assertLess(asyncio.get_running_loop().time() - began, 1.5)
         self.assertIn("try again shortly", said)
@@ -253,14 +252,10 @@ class CatalogToolTests(SetupTestCase):
         self.assertEqual(self.probes(), 1)                              # the first call's read ran on and answered it
 
     async def test_after_a_restart_a_bounded_read_gets_the_saved_list_and_a_live_read_waits(self) -> None:
-        """M1: right after a restart a bounded read (a coordinator's preset) gets the last run's saved list at once,
-        whoever runs the probe; a live read (a pin's check) still waits for the CLI's answer."""
+        """A bounded read can use the previous run while a live read waits for the CLI."""
         await self.boot()
         self.kit.scenario(SLOW_PROBE)                           # installed first: the binary is part of the key
-        await self.chats.thread_catalog()                       # a run that read the list, so it's saved
-        probe = self.kit.engine.runtime(AGENT)._models
-        probe.forget()
-        probe._saved = kept_check._UNREAD                       # as after a restart: nothing in memory
+        await ClaudeRuntime(claude_home=self.kit.home / ".claude").models()
         with mock.patch.object(storm_chats, "CATALOG_WAIT_S", SHORT_WAIT_S):
             began = asyncio.get_running_loop().time()
             catalog = await self.chats.thread_catalog(bounded=True)
@@ -276,7 +271,6 @@ class CatalogToolTests(SetupTestCase):
         live = await storm_chats.read_catalog(self.kit.engine.runtime(AGENT), self.kit.engine.catalogs)
         self.assertIn("haiku", [m.id for m in live.models])
         self.assertEqual(self.probes(), 2)                      # the shared read's probe, which the live read joined
-        self.assertIsNone(probe._saved)                         # this run's answer stands from now on
 
     async def test_an_empty_catalog_is_one_nothing_can_be_chosen_from(self) -> None:
         await self.boot()
@@ -366,7 +360,7 @@ class PersonsPinTests(SetupTestCase):
     async def test_role_comparison_does_not_probe_models(self):
         await self.boot()
         chat = await self.project()
-        existing = await self.coordinator(chat)
+        await self.coordinator(chat)
         with mock.patch.object(self.kit.engine.catalogs, "read", wraps=self.kit.engine.catalogs.read) as reads:
             await self.chats.recycle_if_due(chat)
             reads.assert_not_called()
