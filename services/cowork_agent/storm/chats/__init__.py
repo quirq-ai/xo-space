@@ -183,10 +183,8 @@ ON_DEFAULT = "so this thread runs on the default model and effort"
 
 
 async def routed_intelligence(runtime: c.Runtime, chosen: Intelligence, *, refuse_wrong: bool,
-                              unchosen: str | None, catalogs: Catalogs | None = None) -> tuple[Intelligence, str | None]:
+                              catalogs: Catalogs | None = None) -> tuple[Intelligence, str | None]:
     """Resolve a thread choice and explain any fallback to the preset."""
-    if chosen.model is None and chosen.effort is None:
-        return chosen, f"{unchosen}, {ON_DEFAULT}." if unchosen else None
     try:
         catalog = await read_catalog(runtime, catalogs)
     except ChatRefused as exc:
@@ -205,7 +203,7 @@ async def routed_intelligence(runtime: c.Runtime, chosen: Intelligence, *, refus
     if problem is not None:
         wrong = (f"The model {chosen.model} isn't one of {catalog.agent}'s" if problem == "unsupported_model" else
                  f"Effort {chosen.effort} isn't offered with {chosen.model or 'the default model'}")
-        return Intelligence(), f"{wrong}, {ON_DEFAULT}; {catalog.agent} offers {catalog.describe()}."
+        return Intelligence().informed(catalog), f"{wrong}, {ON_DEFAULT}; {catalog.agent} offers {catalog.describe()}."
     return Intelligence(*catalog.running(chosen.model, chosen.effort)).informed(catalog), None
 
 
@@ -438,19 +436,22 @@ class Chats:
         pin = await self._pin("chat", chat["id"])
         role, _preset = COORDINATOR[chat["kind"]]
         agent, runtime = await self.runtime_for(pin.get("agent"), f"run this chat's {role}")
-        intelligence = await self._pinned(agent, pin) or Intelligence(pin.get("model"), pin.get("effort"))
+        intelligence = Intelligence(pin.get("model"), pin.get("effort"))
+        intelligence = await self._informed(agent, intelligence, f"run this chat's {role}")
         return agent, role, self._preset(chat, agent, runtime, intelligence)
 
-    async def _pinned(self, agent: str, pin: Mapping[str, Any]) -> Intelligence | None:
-        """Resolve an override for startup, returning None if its catalog is unavailable."""
-        if not pin.get("model") and pin.get("effort"):
-            return Intelligence(None, pin["effort"])
+    async def _informed(self, agent: str, choice: Intelligence, purpose: str) -> Intelligence:
+        """Resolve a pin or default from a bounded read, keeping it intact if unavailable."""
+        if choice.model is None and choice.effort is not None:
+            return choice
         try:
-            catalog = await self.catalog(agent, "run this chat's coordinator", bounded=True)
+            catalog = await self.catalog(agent, purpose, bounded=True)
         except ServiceError as exc:
             log.warning("storm chats: %s's catalog can't be read (%s): %s", agent, exc.code, exc.message)
-            return None if pin.get("model") else Intelligence()
-        return Intelligence(*catalog.running(pin.get("model"), pin.get("effort"))).informed(catalog)
+            return choice
+        if choice.model is not None:
+            choice = Intelligence(*catalog.running(choice.model, choice.effort))
+        return choice.informed(catalog)
 
     def _preset(self, chat: Mapping[str, Any], agent: str, runtime: c.Runtime, intelligence: Intelligence) -> Any:
         role, preset = COORDINATOR[chat["kind"]]
@@ -516,42 +517,18 @@ class Chats:
                            unchosen: str | None = None, agent: str | None = None, preset: str = "thread",
                            root: Callable[[Writes], None] | None = None, chosen_by: str = "router",
                            persona: personas.Persona | None = None, permissions: str | None = None) -> T:
-        """A thread rooted on the timeline message ``ts`` and its session, in
-        one transaction with ``also(w, thread session, note)`` (ch 11 §7.1).
-        Its folder is its worktree, or the project folder when the project
-        isn't a git repository, said on the thread (ch 13 §2.4). The model
-        and effort the router ``chosen`` for it are checked against its
-        agent's catalog and kept as the thread's own until the person pins
-        another (ch 11 §3.3); never its chat's pin (§0.103). A choice the
-        catalog lacks, or one that can't be checked now, is not used: the
-        thread runs on its preset's default, and ``note`` (also said on the
-        thread) is why (§0.105). ``refuse_wrong`` and ``unchosen`` are
-        ``routed_intelligence``'s.
-
-        A job's run (ch 10 §4.5) names its ``agent`` (else the active one),
-        runs on the ``job`` preset, writes its root message ``ts`` with
-        ``root`` first in the same transaction, and its model and effort were
-        ``chosen_by`` the job.
-
-        A run with an agent (``persona``) works as it: its runtime,
-        model and effort are the defaults ``agent`` and ``chosen`` override,
-        and its root message keeps ``extra.persona`` in the same transaction
-        (continuation copies it).
-
-        ``permissions`` is the thread's own permission mode (a continuation
-        keeps it); without it the thread follows the project's. The mode is
-        checked again inside the creating transaction: if it changed after
-        the spec was built, nothing is written and the start is built again,
-        up to ``PERMISSION_RETRIES`` times."""
+        """Start the thread with its own model and permissions, committing its root and session together."""
         if persona is not None:
             agent = agent or persona.runtime
             chosen = Intelligence(chosen.model or persona.model, chosen.effort or persona.effort, chosen.takes_effort)
         where = await asyncio.to_thread(place, self.folder(chat), ts)
         agent, runtime, runtime_note = await self.choose_runtime(chat, agent, THREAD_PURPOSE)
-        intelligence, note = await routed_intelligence(runtime, chosen, refuse_wrong=refuse_wrong, unchosen=unchosen,
-                                                     catalogs=self.engine.catalogs)
-        if intelligence.efforts is None and chosen.model is None and chosen.effort is None:
-            intelligence = await self._informed(agent, intelligence)
+        if chosen.model is None and chosen.effort is None:
+            intelligence = await self._informed(agent, chosen, THREAD_PURPOSE)
+            note = f"{unchosen}, {ON_DEFAULT}." if unchosen else None
+        else:
+            intelligence, note = await routed_intelligence(runtime, chosen, refuse_wrong=refuse_wrong,
+                                                          catalogs=self.engine.catalogs)
 
         def effective(conn) -> str:
             return permissions or chat_permissions(conn, chat["id"]) or DEFAULT_SETTING
@@ -623,14 +600,6 @@ class Chats:
             first = None
         reachable = (h.agent for h in health if h.installed and h.logged_in and policy.permits(h.agent))
         return list(dict.fromkeys(a for a in [first, *reachable] if a is not None))
-
-    async def _informed(self, agent: str, intelligence: Intelligence) -> Intelligence:
-        """``intelligence`` with its model's efforts from the kept catalog; as given when that can't be read."""
-        try:
-            return intelligence.informed(await self.catalog(agent, THREAD_PURPOSE, bounded=True))
-        except ServiceError as exc:
-            log.warning("storm chats: %s's catalog can't be read (%s): %s", agent, exc.code, exc.message)
-            return intelligence
 
     async def thread_catalog(self, *, bounded: bool = False) -> Catalog:
         """Read the default runtime's thread catalog."""

@@ -68,7 +68,7 @@ def merged_efforts(lists: Iterable[Iterable[str]]) -> tuple[str, ...]:
     out = []
     while before:
         # Contradictory lists have no valid order. Break a cycle in first-seen order.
-        ready = next((eid for eid in reversed(before) if not before[eid].intersection(before)), next(iter(before)))
+        ready = next((eid for eid in reversed(before) if before[eid].isdisjoint(before)), next(iter(before)))
         out.append(ready)
         del before[ready]
     return tuple(out)

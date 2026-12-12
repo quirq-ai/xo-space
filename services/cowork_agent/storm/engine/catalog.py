@@ -57,7 +57,7 @@ class Catalog:
         if model_id is None:
             default = next((m for m in self.models if m.is_default), None)
             if default is not None:
-                return self.options(default.id)
+                return default.effort_options if default.takes_effort else ()
             every = [m.effort_options for m in self.models if m.takes_effort and not m.cli_choice]
             first = {o.id: o for options in reversed(every) for o in options}
             return tuple(first[eid] for eid in merged_efforts([o.id for o in options] for options in every))
@@ -127,8 +127,9 @@ class Catalog:
         rows = [m for m in self.models if not m.cli_choice]
         models = ", ".join(m.id if not m.name or m.name == m.id else f"{m.id} ({m.name})" for m in rows)
         every = self.all_efforts()
+        offered = set(every)
         fewer = [f"{m.id} takes no effort" if not levels else f"{m.id} only {', '.join(levels)}"
-                 for m in rows if set(levels := m.efforts if m.takes_effort else ()) != set(every)]
+                 for m in rows if set(levels := m.efforts if m.takes_effort else ()) != offered]
         return (f"the models {models or 'none'}, at effort {', '.join(every) or 'none'}"
                 + (f" ({'; '.join(fewer)})" if fewer else ""))
 
