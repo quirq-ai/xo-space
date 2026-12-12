@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping
@@ -113,7 +114,12 @@ def auth_url(line: str) -> str | None:
     return found.group(0) if found else None
 
 
-SPEC = LifecycleSpec(title="Grok Build", binary=find_binary, logged_in=logged_in, forget=forget_login,
+def _command(action):
+    if action == "sign_out":
+        return {"command": [sys.executable, "-m", __name__ + ".sign_out", "{binary}"]}
+
+
+SPEC = LifecycleSpec(title="Grok Build", binary=find_binary, logged_in=logged_in, forget=forget_login, command=_command,
                      login_polled=False, email=signed_in_email,
                      sign_in=SignIn(style="device_code", argv=("login", "--device-auth"), auth_url=auth_url,
                                     landed=own_login, relogin=True))

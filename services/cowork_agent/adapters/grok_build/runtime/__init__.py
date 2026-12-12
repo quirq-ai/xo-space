@@ -16,7 +16,7 @@ from services.cowork_agent.adapters.questions import native_answer, options as q
 from services.cowork_agent.adapters.grok_build import lifecycle
 from services.cowork_agent.adapters.grok_build.lifecycle import AUTH_ENV, BINARIES, EXTRA_ENV, PATH_ENV
 from utils.commands import safe_arg
-from .. import history
+from .. import grants, history
 from . import model_probe
 
 MODELS_FAILURE_TTL_S = 30
@@ -94,6 +94,14 @@ class GrokRuntime(AcpRuntime):
     def plugin(ready, review):
         return "plugin.json", {event: [{"hooks": [{"type": "command", "command": cmd, "failClosed": True}]}]
                                for event, cmd in (("SessionStart", ready), ("PreToolUse", review))}
+
+    async def open(self, spec, host, *, session_id):
+        if spec.permissions.mode == "auto" and any(
+            s.name == "xo_comms" and s.auto_approve and "reply" in s.terminal_tools for s in spec.mcp_servers
+        ):
+            self.check(spec)
+            await grants.ensure(grants.config(spec.env), host)
+        return await super().open(spec, host, session_id=session_id)
 
     def session_meta(self, spec):
         mode = spec.permissions.mode
