@@ -18,7 +18,7 @@ from services.cowork_agent.adapters.opencode import history, local_models
 from services.cowork_agent.adapters.questions import native_answer, options as question_options
 
 from . import tools
-from .probe import DELETE_TIMEOUT_S, EFFORT_OPTION, _efforts, _option
+from .probe import DELETE_TIMEOUT_S, EFFORT_OPTION, effort_options, option
 
 STOPPED = "The turn was stopped"
 UNLOADED = "OpenCode unloaded XO's plugin, so XO can no longer follow or answer its calls. Start a new session."
@@ -541,7 +541,7 @@ class OpencodeSession(AcpSession):
 
     async def _set_option(self, name, value):
         if name == EFFORT_OPTION:
-            listed = [o.id for o in _efforts(self._options) or ()]
+            listed = [o.id for o in effort_options(self._options) or ()]
             if value not in listed:
                 model = self.running()[0] or self.spec.model or "This model"
                 return self._refusal(name, f"{model} offers {', '.join(listed) or 'no effort'}")
@@ -550,7 +550,7 @@ class OpencodeSession(AcpSession):
         options = result.get("configOptions") if isinstance(result, dict) else None
         if isinstance(options, list):
             self._options = options
-        selected = _option(options, name) or {}
+        selected = option(options, name) or {}
         got = selected.get("currentValue")
         if got != value:
             choices = [o["value"] for o in selected.get("options") or () if isinstance(o, dict) and isinstance(o.get("value"), str)]

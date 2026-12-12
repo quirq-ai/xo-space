@@ -65,7 +65,7 @@ class OpencodeRuntime(AcpRuntime):
         return support.check(super().check, spec)
 
     async def _current(self):
-        await self.describe()
+        await super().describe()
         support.require_version(self.version)
 
     async def describe(self):
@@ -78,17 +78,21 @@ class OpencodeRuntime(AcpRuntime):
     async def models(self):
         binary = self.binary()
         await self._current()
-        names = await asyncio.to_thread(known_env)
-        keys = {name: value for name, value in (await asyncio.to_thread(base_env, names=names)).items()
-                if name in names}
-        servers, server_keys = await asyncio.to_thread(model_servers.snapshot)
-        read_files = [binary, *global_files()]
-        key = (await asyncio.to_thread(stamp, read_files, keys | server_keys),
-               tuple(await asyncio.to_thread(active_logins)), json.dumps(servers, sort_keys=True))
+
+        def inputs():
+            names = known_env()
+            env = base_env(names=names)
+            servers, keys = model_servers.snapshot()
+            auth = {name: env[name] for name in names if name in env}
+            key = stamp([binary, *global_files()], auth | keys), tuple(active_logins()), json.dumps(servers, sort_keys=True)
+            return key, servers, keys, env
+
+        key, servers, keys, env = await asyncio.to_thread(inputs)
 
         async def read():
-            with tempfile.TemporaryDirectory(prefix="xo-opencode-probe-") as folder:
-                return await probe.models(binary, folder, servers, server_keys)
+            with tempfile.TemporaryDirectory(prefix="xo-opencode-probe-") as folder, model_servers.protected(keys):
+                return await probe.models(binary, folder, servers, env | keys)
+
         listed = [replace(m, source=server["title"]) if (server := local_models.owner(m.id, servers)) else m
                   for m in await self._models.get(key, read)]          # a local model says who serves it
         last = await asyncio.to_thread(self.last_used)
@@ -123,8 +127,7 @@ class OpencodeRuntime(AcpRuntime):
         servers, keys = await asyncio.to_thread(model_servers.snapshot)
         if fix := await local_models.fix_for(spec.model, (servers, keys)):
             raise c.RuntimeFailure("protocol", fix, retryable=True)
-        names = await asyncio.to_thread(known_env)
-        env = await asyncio.to_thread(base_env, names=self.extra_env + names)
+        env = await asyncio.to_thread(lambda: base_env(names=self.extra_env + known_env()))
         env.update(spec.env)
         gate = OpencodeGate(tuple(s.name for s in spec.mcp_servers if s.terminal_tools))
         session = None

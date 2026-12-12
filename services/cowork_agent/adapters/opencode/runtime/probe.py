@@ -9,10 +9,9 @@ from pathlib import Path
 
 from services.cowork_agent.acp.transport import AcpConnection
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters.env_whitelist import base_env
-from services.cowork_agent.adapters.opencode import local_models, model_servers
+from services.cowork_agent.adapters.opencode import local_models
 from services.cowork_agent.adapters.opencode.runtime.config import session_config, write_config
-from services.cowork_agent.adapters.opencode.runtime.env import FLAGS, config_location, known_env
+from services.cowork_agent.adapters.opencode.runtime.env import FLAGS, config_location
 from utils.commands import spawn_stream
 
 TIMEOUT_S = 30
@@ -28,19 +27,19 @@ async def _refuse(method, params):
     raise NotImplementedError(method)
 
 
-def _option(options, option_id):
+def option(options, option_id):
     return next((o for o in options or () if isinstance(o, dict) and o.get("id") == option_id), None)
 
 
-def _efforts(options) -> tuple[c.EffortOption, ...] | None:
-    chosen = _option(options, EFFORT_OPTION)
+def effort_options(options) -> tuple[c.EffortOption, ...] | None:
+    chosen = option(options, EFFORT_OPTION)
     listed = [o for o in (chosen or {}).get("options") or () if isinstance(o, dict) and isinstance(o.get("value"), str)
               and o["value"] != "default"]
     return tuple(c.EffortOption(id=o["value"], label=o.get("name") or o["value"]) for o in listed) or None
 
 
 def _models(options, per_model: dict[str, tuple[c.EffortOption, ...] | None]) -> list[c.ModelInfo]:
-    chosen = _option(options, "model")
+    chosen = option(options, "model")
     offered = [o for o in (chosen or {}).get("options") or () if isinstance(o, dict) and isinstance(o.get("value"), str)]
     if not offered:
         raise c.RuntimeFailure("protocol", "OpenCode offered no model")
@@ -73,8 +72,8 @@ async def _list(binary: str, cwd: str, env: dict[str, str]) -> list[c.ModelInfo]
                     reply = await rpc.call("session/set_config_option", dict(sessionId=opened.get("sessionId"),
                                                                               configId="model", value=model.id), timeout=None)
                     selected = reply.get("configOptions") if isinstance(reply, dict) else None
-                    if (_option(selected, "model") or {}).get("currentValue") == model.id:
-                        per_model[model.id] = _efforts(selected)
+                    if (option(selected, "model") or {}).get("currentValue") == model.id:
+                        per_model[model.id] = effort_options(selected)
         except TimeoutError:
             logger.warning("opencode models probe hit its %ss cap: %d of %d models' efforts not read (kept as "
                            "unknown)", MAX_PROBE_S, len(found) - len(per_model), len(found))
@@ -86,14 +85,11 @@ async def _list(binary: str, cwd: str, env: dict[str, str]) -> list[c.ModelInfo]
         await rpc.close()
 
 
-async def models(binary: str, cwd: str, servers: list[dict], keys: dict[str, str]) -> list[c.ModelInfo]:
+async def models(binary: str, cwd: str, servers: list[dict], env: dict[str, str]) -> list[c.ModelInfo]:
     config = session_config(c.SessionSpec(cwd=cwd), plugin=None, prompt_file=None, role="", servers=servers)
-    path = write_config(Path(cwd), config, isolated=False)
-    env = {**await asyncio.to_thread(lambda: base_env(names=known_env())),
-           **keys, **config_location(path, False), **FLAGS}
+    path = await asyncio.to_thread(write_config, Path(cwd), config, isolated=False)
     try:
-        with model_servers.protected(keys):
-            found = await _list(binary, cwd, env)
+        found = await _list(binary, cwd, {**env, **config_location(path, False), **FLAGS})
         return [m for m in found if not local_models.discovered_twin(m.id, servers)]
     except (c.RuntimeFailure, OSError, TimeoutError) as error:
         raise c.RuntimeFailure("protocol", FAILED, retryable=True) from error
