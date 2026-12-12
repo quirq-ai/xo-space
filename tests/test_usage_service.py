@@ -752,7 +752,10 @@ class KeyedTests(_ServiceTest):
 
     def test_only_a_changed_source_is_read_again(self) -> None:
         self.sources = {"a": (1, 10), "b": (1, 20)}
-        self.assertEqual(self.tokens(), 30)
+        store = self.service.store
+        with mock.patch.object(store, "commit", wraps=store.commit) as commit:
+            self.assertEqual(self.tokens(), 30)
+            commit.assert_called_once()
         self.assertEqual(sorted(self.reads), ["a", "b"])
         self.sources["a"] = (2, 15)
         self.assertEqual(self.tokens(), 30)       # the store's stamp didn't move: nothing is asked

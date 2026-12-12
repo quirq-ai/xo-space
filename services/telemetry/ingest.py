@@ -82,7 +82,10 @@ class Reader:
                     if old and old[1] == stamp and not replaced:
                         continue
                     with self.store.lock:
-                        self._read(rt, path, stamp, replaced)
+                        if rt.read == "keyed":
+                            self._read_keyed(rt, path, stamp, replaced, known, st.st_mtime_ns // 1000)
+                        else:
+                            self._read(rt, path, stamp, replaced)
                     changed += 1
                 except Exception as exc:
                     if self.store.is_corrupt(exc):
@@ -114,8 +117,6 @@ class Reader:
 
     def _read(self, rt: Runtime, path: str, stamp: str, replaced=()) -> None:
         db = self.store.db
-        if rt.read == "keyed":
-            return self._read_keyed(rt, path, stamp, replaced)
         if rt.read == "whole":
             st = os.stat(path)
             records = list(rt.module.read_whole(path))      # read before the transaction: no lock held on errors
@@ -187,26 +188,20 @@ class Reader:
                 if done:
                     return
 
-    def _read_keyed(self, rt: Runtime, path: str, stamp: str, replaced=()) -> None:
-        db, prefix = self.store.db, f"{path}#"
-        row = db.execute("select id,stamp from files where path=?", (path,)).fetchone()
-        # rows read in another mode or at the store's old path go in one transaction with every source
+    def _read_keyed(self, rt: Runtime, path: str, stamp: str, replaced, known: dict, mtime_us: int) -> None:
+        row = known.get(path)
         earlier = row[0] if row and not row[1].startswith(KEYED) else None
         whole = earlier is not None or bool(replaced)
-        known = {p: s for p, s in db.execute("select path,stamp from files where runtime=?", (rt.name,))
-                 if p.startswith(prefix)}
         changed = [(key, str(version)) for key, version in rt.module.sources(path).items()
-                   if whole or known.get(prefix + key) != str(version)]
-        if whole:
-            self._replace(rt, path, [(key, version, rt.module.read_source(path, key)) for key, version in changed],
-                          earlier=earlier, replaced=replaced, stamp=stamp)
-            return
-        for key, version in changed:
-            self._replace(rt, path, [(key, version, rt.module.read_source(path, key))])
-        self._replace(rt, path, [], stamp=stamp)
+                   if whole or known.get(f"{path}#{key}", (None, None))[1] != str(version)]
+        # A migration replaces every source atomically. Otherwise bound each batch of transcripts.
+        size = max(1, len(changed)) if whole else 32
+        for at in range(0, max(1, len(changed)), size):
+            batch = [(key, version, rt.module.read_source(path, key)) for key, version in changed[at:at + size]]
+            self._replace(rt, path, batch, mtime_us, earlier, replaced, stamp if at + size >= len(changed) else None)
 
-    def _replace(self, rt: Runtime, path: str, sources, *, earlier=None, replaced=(), stamp=None) -> None:
-        db, mtime_us = self.store.db, os.stat(path).st_mtime_ns // 1000
+    def _replace(self, rt: Runtime, path: str, sources, mtime_us, earlier, replaced, stamp) -> None:
+        db = self.store.db
         sources = [(key, version, list(records)) for key, version, records in sources if records is not None]
         db.execute("begin immediate")
         try:
