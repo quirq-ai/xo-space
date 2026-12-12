@@ -289,9 +289,10 @@ class Unavailable(ClaudeRuntime):
 
     def __init__(self, *args, lacks: str = "installed", fail: BaseException | None = None, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self.lacks, self.fail, self.opens = lacks, fail, []
+        self.lacks, self.fail, self.opens, self.reads = lacks, fail, [], 0
 
     async def describe(self):
+        self.reads += 1
         if self.lacks == "installed":
             raise c.RuntimeFailure("cli_missing", "the claude CLI can't be started (claude: No such file)")
         info = await super().describe()
@@ -316,9 +317,11 @@ class RuntimeUnavailableTests(Case):
         await kit.until(lambda: getattr(engine._queued.get(first), "kind", None) == "runtime")
         await engine.deliver(second, message(2))
         await kit.until(lambda: getattr(engine._queued.get(second), "kind", None) == "runtime")
-        for _ in range(12):                                        # a minute: no retry while it still lacks
+        reads = runtime.reads
+        for _ in range(12):
             kit.clock.advance(5)
             await asyncio.sleep(0.01)
+        self.assertLessEqual(runtime.reads - reads, 12)
         self.assertEqual(runtime.opens, [first])                   # the second never tried
         self.assertNotIn(first, engine._backoff)                   # no hold: nothing waits for the person
         runtime.lacks = None

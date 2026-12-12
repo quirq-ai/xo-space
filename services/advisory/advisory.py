@@ -157,6 +157,10 @@ class Advisory:
             self._next_read[agent] = now
             self._read_now.set()
 
+    def polls_runtime(self, name: str) -> bool:
+        reader = self._current("cli", self._clis).get(name)
+        return bool(self._tasks and reader and reader.polled)
+
     def request_runtime_read(self, name: str) -> None:
         """Read runtime ``name``'s CLI now: an action changed it, or someone is looking."""
         self._cli_asked.add(name)

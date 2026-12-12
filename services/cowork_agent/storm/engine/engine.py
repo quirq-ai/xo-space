@@ -304,7 +304,7 @@ class Engine:
         self._unparked: dict[str, set[str]] = {}
         self._store_failed: set[str] = set()                 # closed on a failed write; held until settled
         self._unavailable: dict[str, tuple[str, str]] = {}   # agent → (the runtime fact it lacks, why)
-        self._rechecked: dict[str, float] = {}               # agent → when its runtime was last read for waiting work
+        self._checking: set[str] = set()
         self._timers: dict[str, Timer] = {}
         self._wakeup = asyncio.Event()
         self._tasks: set[asyncio.Task] = set()
@@ -1413,16 +1413,16 @@ class Engine:
                     said = founder_hold(hold)
                     await self._wait(cand.session_id, Wait("founder", hold.until, None, said, said))
                 continue
+            if live is None and (lack := self._unavailable.get(meta.agent)) is not None:
+                self._recheck_runtime(meta.agent)
+                await self._wait(cand.session_id, Wait("runtime", None, None, lack[1], lack[1]))
+                continue
             pool = await pool_of(live.pool if live is not None else await current_pool(meta.agent))
             if not pool.admits(cand.rank) and pool.state == "warn" and (born := parse_ts(entry["later"])):
                 # Held back as `later`: look again when it ages into `next`.
                 self._timer(f"aging:{cand.session_id}", admission.AGING_S - (now_s - born.timestamp()), self.kick)
             if live is not None:
                 self._admit_live(live, entry, cand, pool)
-                continue
-            if (lack := self._unavailable.get(meta.agent)) is not None:
-                self._recheck_runtime(meta.agent)
-                await self._wait(cand.session_id, Wait("runtime", None, None, lack[1], lack[1]))
                 continue
             if not pool.admits(cand.rank):
                 await self._wait(cand.session_id, pool.wait())
@@ -1644,7 +1644,7 @@ class Engine:
             if lacks:
                 waits = "its CLI to be installed" if needs == "installed" else "its sign-in"
                 self._unavailable[meta.agent] = (needs, f"{meta.agent} waits for {waits} ({message})")
-                self._rechecked[meta.agent] = self.clock.monotonic()
+                self._runtime_read(meta.agent, self.advisory.snapshot().runtimes.get(meta.agent))
                 self.kick()
             elif retryable:
                 await self._start_failed(session_id, message)
@@ -1955,19 +1955,19 @@ class Engine:
         return facts is not None and not getattr(facts, needs)
 
     def _recheck_runtime(self, agent: str) -> None:
-        """Work waits on ``agent``'s unavailable runtime: read it again every ``RUNTIME_RECHECK_S`` while it waits."""
-        due = self._rechecked.get(agent, -math.inf) + RUNTIME_RECHECK_S - self.clock.monotonic()
-        if due > 0:
-            if f"runtime:{agent}" not in self._timers:
-                self._timer(f"runtime:{agent}", due, self.kick)
+        """Only a runtime outside the advisory's loop needs a retry while work waits."""
+        if agent in self._checking or self.advisory.polls_runtime(agent):
             return
-        self._rechecked[agent] = self.clock.monotonic()
+        self._checking.add(agent)
 
         async def read() -> None:
-            self._runtime_read(agent, await self.advisory.read_runtime(agent, RUNTIME_READ_S))
-            if agent in self._unavailable:
-                self._timer(f"runtime:{agent}", RUNTIME_RECHECK_S, self.kick)
-        self._spawn(read(), f"storm-runtime:{agent}")
+            try:
+                await self.advisory.read_runtime(agent, RUNTIME_READ_S)
+            finally:
+                self._checking.discard(agent)
+                if agent in self._unavailable:
+                    self.kick()
+        self.run_later(f"runtime:{agent}", RUNTIME_RECHECK_S, read)
 
     def _runtime_read(self, agent: str, facts: Any) -> None:
         """Facts read of ``agent``'s runtime: once it has what it lacked, its waiting sessions start."""
@@ -1975,7 +1975,7 @@ class Engine:
         if lack is None or facts is None or not getattr(facts, lack[0]):
             return
         del self._unavailable[agent]
-        self._rechecked.pop(agent, None)
+        self._checking.discard(agent)
         self._cancel_timer(f"runtime:{agent}")
         log.info("storm: %s's runtime is usable again; its waiting sessions start", agent)
         self.kick()
