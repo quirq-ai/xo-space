@@ -807,18 +807,18 @@ class Engine:
         async with (live.lock if live else contextlib.nullcontext()):
             if live is not None and live.session is not None and not live.ended:
                 now = {"model": changes["model"]} if changes.get("model") is not None else {}
-                if changes.get("effort") is not None:
-                    if live.idle:
-                        now["effort"] = changes["effort"]
-                    else:
-                        live.pending_effort = changes["effort"]
                 if any(changes.get(k, "") is None and getattr(spec, k) is not None for k in ("model", "effort")):
                     # A running CLI can only clear overrides by resuming with the new spec.
                     live.pending_effort = None
                     live.respawn = True
+                elif changes.get("effort") is not None:
+                    if live.idle:
+                        now["effort"] = changes["effort"]
+                    else:
+                        live.pending_effort = changes["effort"]
                 if permission_mode is not None and permission_mode != live.spec.permissions.mode:
                     live.respawn = True
-                if now and not live.respawn:
+                if now:
                     try:
                         report = await live.update(**now)
                         refused = [i for i in report.items if i.support == "refused"]
