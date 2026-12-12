@@ -69,6 +69,10 @@ class OpencodeRuntime(AcpRuntime):
         await self.describe()
         support.require_version(self.version)
 
+    async def describe(self):
+        info = await super().describe()
+        return replace(info, account=await asyncio.to_thread(lifecycle.account)) if info.logged_in else info
+
     async def read_usage(self):
         return await limits.read(self.binary())
 

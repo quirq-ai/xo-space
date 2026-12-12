@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 
@@ -38,12 +39,13 @@ def landed() -> bool:
 
 def account() -> str | None:
     login = _opencode_login()
-    return login.label if login else None
+    return "opencode:" + hashlib.sha256(login.id.encode()).hexdigest()[:16] if login else None
 
 
 def workspace() -> str | None:
     # OpenCode labels its account login with the Console workspace; its own name means there was none (or a key)
-    label = account()
+    login = _opencode_login()
+    label = login.label if login else None
     return label if label and not _OWN_NAME.fullmatch(label) else None
 
 

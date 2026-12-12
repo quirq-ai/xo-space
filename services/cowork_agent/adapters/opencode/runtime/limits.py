@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import tempfile
 from datetime import datetime, timezone
@@ -47,7 +46,7 @@ def _budget(budget: Any) -> c.UsageWindow | None:
                          utilization=min(1.0, max(0.0, spent / limit)), resets_at=_at(budget.get("resetsAt")))
 
 
-def snapshot(data: Any) -> c.UsageSnapshot:
+def snapshot(data: Any, account: str) -> c.UsageSnapshot:
     # OpenCode answers null when no OpenCode account is signed in
     workspace = data.get("workspace") if isinstance(data, dict) else None
     if not isinstance(workspace, dict) or not isinstance(workspace.get("id"), str):
@@ -56,12 +55,13 @@ def snapshot(data: Any) -> c.UsageSnapshot:
     windows = [*(_meter(name, go.get(name)) for name in GO_METERS if isinstance(go, dict)),
                *(_budget(budget) for budget in data.get("budgets") or () if isinstance(data.get("budgets"), list))]
     return c.UsageSnapshot(windows=tuple(w for w in windows if w), plan="go" if isinstance(go, dict) else None,
-                           account="opencode:" + hashlib.sha256(workspace["id"].encode()).hexdigest()[:16],
+                           account=account,
                            updated_at=iso(datetime.now(timezone.utc)), source="measured")
 
 
 async def read(binary: str) -> c.UsageSnapshot:
-    if not await asyncio.to_thread(lifecycle.landed):
+    account = await asyncio.to_thread(lifecycle.account)
+    if not account:
         raise c.RuntimeFailure("auth_required", "OpenCode isn't signed in to an OpenCode account: there is no usage to read")
     with tempfile.TemporaryDirectory(prefix="xo-opencode-usage-") as root:
         env = await asyncio.to_thread(standalone_env, Path(root))
@@ -75,4 +75,6 @@ async def read(binary: str) -> c.UsageSnapshot:
         body = json.loads(done.output)
     except ValueError as error:
         raise c.RuntimeFailure("protocol", "OpenCode's usage answer wasn't JSON", retryable=True) from error
-    return snapshot(body.get("data") if isinstance(body, dict) else None)
+    if account != await asyncio.to_thread(lifecycle.account):
+        raise c.RuntimeFailure("auth_required", "OpenCode account changed during the usage read", retryable=True)
+    return snapshot(body.get("data") if isinstance(body, dict) else None, account)

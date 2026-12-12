@@ -59,7 +59,7 @@ def test_one_state_read_opens_the_database_once(data_home, monkeypatch):
     monkeypatch.setenv("OPENCODE_DISABLE_FREE_MODELS", "1")
     opened, real = [], sqlite3.connect
     monkeypatch.setattr(logins.sqlite3, "connect", lambda *args, **kwargs: (opened.append(args), real(*args, **kwargs))[1])
-    assert lifecycle.logged_in() and lifecycle.account() == "Team" and lifecycle.workspace() == "Team"
+    assert lifecycle.logged_in() and lifecycle.account().startswith("opencode:") and lifecycle.workspace() == "Team"
     assert len(opened) == 1
     path = data_home / "opencode" / "opencode.db"
     db = real(path)
@@ -93,7 +93,7 @@ def test_free_models_count_as_usable(data_home, monkeypatch):
     monkeypatch.setenv("OPENCODE_DISABLE_FREE_MODELS", "1")
     assert not lifecycle.logged_in()
     make_db(data_home, [("c1", "opencode", "Team", "device", 1)])
-    assert lifecycle.logged_in() and lifecycle.landed() and lifecycle.account() == "Team"
+    assert lifecycle.logged_in() and lifecycle.landed() and lifecycle.account().startswith("opencode:")
 
 
 def test_the_workspace_is_the_console_logins_label(data_home):
@@ -106,7 +106,7 @@ def test_the_workspace_is_the_console_logins_label(data_home):
 @pytest.mark.parametrize("label", ["OpenCode", "OpenCode 2", "opencode"])
 def test_a_label_opencode_named_after_itself_is_no_workspace(data_home, label):
     make_db(data_home, [("c1", "opencode", label, None, 1)])
-    assert lifecycle.account() == label and lifecycle.workspace() is None
+    assert lifecycle.account() != label and lifecycle.workspace() is None
 
 
 def test_sign_in_is_a_device_code_relogin():
