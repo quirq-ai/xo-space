@@ -207,6 +207,11 @@ class IntegrityWatch:
         else:
             failures = found.failures
         changes = found.changes if found is not None else ()
+        key = integrity.GIT_CONFIG
+        raw = found.config_raw if found else None
+        upgrade = raw is not None and (raw == (baseline or {}).get(key, (None, None))[0] or raw == reported.get(key))
+        if upgrade and reported.get(key) == raw:
+            reported[key] = found.snapshot[key][0]
         fresh = [ch for ch in changes if reported.get(ch.path, _ABSENT) != ch.sha256]
         if fresh:
             # What the person saved through Files (and confirmed) is theirs: not reported as the session's.
@@ -226,10 +231,13 @@ class IntegrityWatch:
             for change in details:
                 change["by"] = by.get(change["path"])
         keeping = keep and found is not None
-        if not (keeping or fresh or fresh_failures or cleared):
+        if not (keeping or fresh or fresh_failures or cleared or upgrade):
             return
 
         def record(w: Writes) -> None:
+            if upgrade:
+                w.execute("UPDATE integrity_baselines SET sha256 = ? WHERE session_id = ? AND path IN (?, ?) "
+                          "AND sha256 = ?", (found.snapshot[key][0], session_id, key, REPORTED + key, raw))
             if keeping and _keep_baseline(w, session_id, found.snapshot) and _has_run(w, session_id):
                 _report_failure(w, queue, target, integrity.CheckFailed(LATE_BASELINE, _late(target)), moment)
             _clear(w, session_id, cleared)
@@ -283,6 +291,8 @@ class IntegrityWatch:
                 found, failures = None, [exc]
             else:
                 failures = found.failures
+            if found and found.config_raw and (integrity.GIT_CONFIG, found.config_raw) in seen:
+                seen.add((integrity.GIT_CONFIG, found.snapshot[integrity.GIT_CONFIG][0]))
             open_changes = [ch for ch in (found.changes if found is not None else ())
                             if (ch.path, ch.sha256) not in seen]
             mine = await asyncio.to_thread(_by_person, open_changes) if open_changes else set()

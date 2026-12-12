@@ -90,16 +90,15 @@ def git_streaming(cwd: Path, *args: str, env: Mapping[str, str] | None = None, i
 
 
 async def git_bytes(cwd: Path, *args: str, env: Mapping[str, str] | None = None,
-                    timeout: float = GIT_TIMEOUT_S) -> tuple[int, bytes]:
+                    input: bytes | None = None, timeout: float = GIT_TIMEOUT_S) -> tuple[int, bytes]:
     """``git <args>``'s exit code and exact stdout bytes; ``(-1, b"")`` when git can't run or times out."""
     try:
-        async with git_streaming(cwd, *args, env=env) as proc:
+        async with asyncio.timeout(timeout), git_streaming(cwd, *args, env=env, input=input) as proc:
             assert proc.stdout is not None and proc.stderr is not None
             # stderr is read alongside: a git that writes much of it must not
             # block on a full pipe while stdout is awaited.
-            out, _ = await asyncio.wait_for(asyncio.gather(proc.stdout.read(), proc.stderr.read()),
-                                            timeout=timeout)
-            code = await asyncio.wait_for(proc.wait(), timeout=timeout)
+            out, _ = await asyncio.gather(proc.stdout.read(), proc.stderr.read())
+            code = await proc.wait()
     except (OSError, asyncio.TimeoutError):
         return -1, b""
     return code, out

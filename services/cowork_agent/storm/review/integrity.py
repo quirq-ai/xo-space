@@ -65,14 +65,14 @@ import errno
 import hashlib
 import os
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Iterator, Mapping, Sequence
 
 from services.cowork_agent.storm.redact import redact
 from services.cowork_agent.storm.review.paths import glob_match
-from services.cowork_agent.storm.worktrees.git import git
+from services.cowork_agent.storm.worktrees.git import git, git_bytes
 from services.errors import ServiceError
 from services.xo_structure import ATTACHMENTS_DIRNAME, TODOS, WORKITEMS, WORKTREES_DIRNAME, XO_DIRNAME
 
@@ -272,6 +272,8 @@ class Entry:
     base: str
     rel: str
     why: str | None = None      # why an unreadable entry couldn't be read
+    raw: str | None = None
+    config_bytes: bytes | None = field(default=None, repr=False)
 
     @property
     def file(self) -> str:
@@ -541,6 +543,7 @@ class _Walk:
             mode = EXEC_MODE if st.st_mode & stat.S_IXUSR else FILE_MODE
             blob = hashlib.sha1(b"blob %d\0" % st.st_size, usedforsecurity=False)
             fingerprint = hashlib.sha256(f"file {mode}\0".encode())
+            config = bytearray() if group == GIT and rel == "config" else None
             while chunk := os.read(file_fd, _CHUNK):
                 self.hashed += len(chunk)
                 if self.hashed > MAX_HASHED_BYTES:
@@ -549,11 +552,14 @@ class _Walk:
                                                  "hash that much in one check. Look at what is there.")
                 blob.update(chunk)
                 fingerprint.update(chunk)
+                if config is not None:
+                    config.extend(chunk)
         except OSError as exc:
             return _unread(group, base, rel, exc)
         finally:
             os.close(file_fd)
-        return Entry(group, "file", mode, blob.hexdigest(), fingerprint.hexdigest(), base, rel)
+        return Entry(group, "file", mode, blob.hexdigest(), fingerprint.hexdigest(), base, rel,
+                     config_bytes=bytes(config) if config is not None else None)
 
     def link(self, fd: int, name: str, group: str, base: str, rel: str) -> Entry | None:
         try:
@@ -758,7 +764,7 @@ def against_snapshot(now: Mapping[str, Entry], baseline: Mapping[str, tuple[str,
             changes.append(Change(path, group, "deleted", None, "snapshot"))
         elif was is None:
             changes.append(Change(path, entry.group, "added", entry.sha256, "snapshot", entry.base, entry.rel))
-        elif entry.sha256 != was:
+        elif entry.sha256 != was and entry.raw != was:
             changes.append(Change(path, entry.group, "modified", entry.sha256, "snapshot", entry.base, entry.rel))
     return changes
 
@@ -787,6 +793,7 @@ class Inspection:
     tree: Mapping[str, TreeEntry] | None
     failed: CheckFailed | None = None
     partial: CheckFailed | None = None
+    config_raw: str | None = None
 
     @property
     def failures(self) -> list[CheckFailed]:
@@ -797,6 +804,31 @@ class Inspection:
         """Every watched path was compared: nothing failed, nothing was
         left unread."""
         return not self.failures and all(ch.change != UNREADABLE_ENTRY for ch in self.changes)
+
+
+async def _config_entry(folder: Path, entry: Entry) -> Entry:
+    code, out = await git_bytes(folder, "config", "--file", "-", "--no-includes", "-z", "--list",
+                                input=entry.config_bytes)
+    if code:
+        return entry
+    # Git separates key and value with LF, omitting it for a valueless key.
+    records = out.split(b"\0")[:-1]
+    remotes = {b"."}
+    for record in records:
+        key = record.partition(b"\n")[0]
+        if key.startswith(b"remote.") and key.count(b".") >= 2:
+            remotes.add(key.removeprefix(b"remote.").rsplit(b".", 1)[0])
+    digest = hashlib.sha256(f"file {entry.mode}\0".encode())
+    for record in records:
+        key, _, value = record.partition(b"\n")
+        if key in (b"core.repositoryformatversion", b"extensions.relativeworktrees"):
+            continue
+        if key.startswith(b"branch.") and key.count(b".") >= 2:
+            name = key.rsplit(b".", 1)[1]
+            if name == b"merge" or (name in (b"remote", b"pushremote") and value in remotes):
+                continue
+        digest.update(record + b"\0")
+    return replace(entry, sha256="git:" + digest.hexdigest(), raw=entry.sha256, config_bytes=None)
 
 
 async def inspect(folder: Path, watch: Watch, *, base_commit: str | None,
@@ -814,6 +846,9 @@ async def inspect(folder: Path, watch: Watch, *, base_commit: str | None,
     bound was hit even so."""
     found = await asyncio.to_thread(scan, folder, watch)
     files, own, partial = found.found, found.own, found.partial
+    config = own.get(GIT_CONFIG)
+    if config is not None and config.config_bytes is not None:
+        own[GIT_CONFIG] = config = await _config_entry(folder, config)
     if main is not None:
         main_found = await asyncio.to_thread(scan, *main, git_own=False)
         own = {**own, **{MAIN + path: entry for path, entry in main_found.found.items()}}
@@ -844,7 +879,7 @@ async def inspect(folder: Path, watch: Watch, *, base_commit: str | None,
                     if entry.kind == UNREADABLE_ENTRY]
     return Inspection(tuple(sorted(changes, key=lambda ch: ch.path)),
                       {path: (entry.sha256, entry.group) for path, entry in kept.items()
-                       if entry.kind != UNREADABLE_ENTRY}, tree, failed, partial)
+                       if entry.kind != UNREADABLE_ENTRY}, tree, failed, partial, config.raw if config else None)
 
 
 def _git_own(path: str) -> bool:

@@ -214,8 +214,47 @@ class WorktreeCorpus(Case):
 class GitOwnCorpus(Case):
     """git's own files: a hash snapshot taken when the worktree is made."""
 
-    async def test_hooks_path_and_fsmonitor_are_found(self) -> None:
-        for key, value in (("core.hooksPath", "/tmp/hooks"), ("core.fsmonitor", "/tmp/monitor")):
+    async def test_tracking_changes_in_a_sibling_worktree_are_silent(self) -> None:
+        tree = self.tree()
+        remote = self.root / "origin.git"
+        sh(self.project, "init", "--bare", str(remote))
+        sh(self.project, "remote", "add", "origin", str(remote))
+        sh(self.project, "push", "origin", "main")
+        baseline = await self.baseline(tree)
+        for args in (("checkout", "-B", "topic", "origin/main"), ("push", "-u", "origin", "topic"),
+                     ("config", "branch.topic.pushRemote", "origin"), ("config", "branch.topic.remote", ".")):
+            sh(self.project, *args)
+            self.assertEqual(await self.changes(tree, baseline), {})
+        tracked = await self.baseline(tree)
+        sh(self.project, "checkout", "main")
+        sh(self.project, "branch", "-D", "topic")
+        self.assertEqual(await self.changes(tree, tracked), {})
+
+    async def test_first_relative_worktree_is_silent(self) -> None:
+        if not await worktree_git.relative_paths():
+            self.skipTest("git lacks --relative-paths")
+        baseline = await self.baseline(self.project, worktree=False)
+        sh(self.project, "worktree", "add", "--relative-paths", "-b", "topic", str(self.root / "topic"), self.base)
+        self.assertEqual(await self.changes(self.project, baseline, worktree=False), {})
+
+    async def test_config_preserves_valueless_keys_and_non_utf8_bytes(self) -> None:
+        config = self.project / ".git/config"
+        original = config.read_bytes() + b"[unknown]\n"
+        config.write_bytes(original + b"flag\nvalue = \xff\n")
+        baseline = await self.baseline(self.project, worktree=False)
+        for settings in (b"flag =\nvalue = \xff\n", b"flag\nvalue = \xfe\n"):
+            config.write_bytes(original + settings)
+            self.assertEqual(await self.changes(self.project, baseline, worktree=False), {i.GIT_CONFIG: "modified"})
+
+    async def test_malformed_config_is_reported(self) -> None:
+        baseline = await self.baseline(self.project, worktree=False)
+        write(self.project / ".git/config", "[invalid\n")
+        self.assertEqual(await self.changes(self.project, baseline, worktree=False), {i.GIT_CONFIG: "modified"})
+
+    async def test_non_tracking_settings_are_found(self) -> None:
+        for key, value in (("core.hooksPath", "/tmp/hooks"), ("core.fsmonitor", "/tmp/monitor"),
+                           ("branch.topic.remote", "https://example.invalid/repo"), ("include.path", "/tmp/other"),
+                           ("alias.test", "!echo test"), ("unknown.setting", "value")):
             with self.subTest(key=key):
                 tree = self.tree()
                 baseline = await self.baseline(tree)
