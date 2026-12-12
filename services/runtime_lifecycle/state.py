@@ -16,20 +16,8 @@ _SAID = ("email", "workspace")             # what the CLI's own login says about
 
 
 async def state(rt: Runtime, *, version: str | None = None, read_login: bool = True) -> dict:
-    """``not_installed``, ``installed`` or ``signed_in``; while a job runs its
-    action (``installing``…), after one fails ``failed``. With the CLI's
-    ``version``, whether it needs an update. Without ``read_login``, a login
-    that is a CLI run (``login_polled`` false) isn't read: ``checking``, with
-    ``signed_in`` null (not known yet), its jobs and actions still said."""
-    is_installed = installed(rt.spec.binary())
-    if is_installed and not read_login and not rt.spec.login_polled:
-        signed_in, word = None, "checking"
-    else:
-        signed_in = is_installed and await asyncio.to_thread(rt.spec.logged_in)
-        word = "signed_in" if signed_in else "installed" if is_installed else "not_installed"
-    said = await asyncio.to_thread(_said, rt) if signed_in else dict.fromkeys(_SAID)
-    out: dict = {"name": rt.name, "state": word, "installed": is_installed, "signed_in": signed_in, **said,
-                 "actions": [a for a in ACTIONS if rt.command(a)] + (["sign_in"] if rt.spec.sign_in else [])}
+    """Read the CLI state and available actions off the loop, then overlay the current job."""
+    out = await asyncio.to_thread(_local, rt, read_login)
     job = jobs.last(rt.name)
     if job is not None and (job.status == "failed" or (job.status == "running" and job.action in _RUNNING)):
         out.update(state="failed" if job.status == "failed" else _RUNNING[job.action], job=job.id)
@@ -39,8 +27,16 @@ async def state(rt: Runtime, *, version: str | None = None, read_login: bool = T
     return out
 
 
-def _said(rt: Runtime) -> dict:
-    return {key: _read(rt, key) for key in _SAID}
+def _local(rt: Runtime, read_login: bool) -> dict:
+    is_installed = installed(rt.spec.binary())
+    if is_installed and not read_login and not rt.spec.login_polled:
+        signed_in, word = None, "checking"
+    else:
+        signed_in = is_installed and rt.spec.logged_in()
+        word = "signed_in" if signed_in else "installed" if is_installed else "not_installed"
+    said = {key: _read(rt, key) if signed_in else None for key in _SAID}
+    return {"name": rt.name, "state": word, "installed": is_installed, "signed_in": signed_in, **said,
+            "actions": [a for a in ACTIONS if rt.command(a)] + (["sign_in"] if rt.spec.sign_in else [])}
 
 
 def _read(rt: Runtime, key: str) -> str | None:

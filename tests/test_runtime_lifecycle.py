@@ -306,7 +306,12 @@ class JobTest(Fake):
         rt = Runtime("fake", dataclasses.replace(rt.spec, command=lambda action: supplied if action == "sign_out" else None),
                      rt.manifest)
         self.assertEqual((rt.command("sign_out"), rt.command("update")), (supplied, None))
-        self.assertIn("sign_out", (await state(rt))["actions"])
+        def command(action):
+            with self.assertRaises(RuntimeError):
+                asyncio.get_running_loop()
+            return rt.command(action)
+        off_loop = dataclasses.replace(rt, spec=dataclasses.replace(rt.spec, command=command))
+        self.assertIn("sign_out", (await state(off_loop))["actions"])
         events = await self.finish(await jobs.start(rt, "sign_out", by="founder"))
         self.assertEqual(events[-1]["type"], "done")
         manifest = Runtime("fake", rt.spec, {**rt.manifest, "lifecycle": {"sign_out": {"command": ["{binary}", "x"]}}})
