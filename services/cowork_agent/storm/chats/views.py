@@ -211,7 +211,8 @@ def _threads(conn, chat_id: str, ts: str | None) -> list[dict[str, Any]]:
     git = {t: json.loads(state) for t, state in conn.execute(
         "SELECT thread_ts, state FROM thread_git WHERE chat_id = ? AND (? IS NULL OR thread_ts = ?)",
         (chat_id, ts, ts)).fetchall()}
-    return [{**t, "card": rows.latest_card(conn, chat_id, t["ts"]), "agent_ms": agent_ms.get(t["session_id"], 0),
+    return [{**t, "card": rows.latest_card(conn, chat_id, t["ts"], include_seq=True),
+             "agent_ms": agent_ms.get(t["session_id"], 0),
              "continued_in": continued_in.get(t["ts"]), "continued_from": continued_from.get(t["ts"]),
              "git": git.get(t["ts"]), "can_delete": rows.deletable(conn, chat_id, t["ts"]),
              **_thread_pin(conn, chat_id, t["ts"])} for t in found]

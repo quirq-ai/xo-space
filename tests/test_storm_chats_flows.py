@@ -129,7 +129,11 @@ class WorkspaceFlowTests(FlowTestCase):
         self.assertEqual(self.texts(ids["demo"], ts), [
             ("system", "This project isn't a git repository, so this thread works in the project folder directly."),
             ("agent", "Done: dark mode added.")])
-        card = (await self.http.get(f"/api/chat/chats/{ids['demo']}/threads/{ts}")).json()["card"]
+        path = f"/api/chat/chats/{ids['demo']}/threads"
+        card = (await self.http.get(f"{path}/{ts}")).json()["card"]
+        [listed] = (await self.http.get(path)).json()["threads"]
+        [(seq,)] = self.rows("SELECT seq FROM cards")
+        self.assertEqual((card.get("seq"), listed["card"].get("seq")), (seq, seq))
         self.assertEqual((card["state"], card["happened"]), ("done", "Done: dark mode added."))
         self.assertEqual(self.rows("SELECT count(*) FROM wakes WHERE id LIKE 'gate:%'"), [(0,)])
 
