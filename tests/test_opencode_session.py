@@ -460,6 +460,9 @@ class OpencodeControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cli.wire, [])
         self.assertEqual([(i.feature, i.support) for i in report.items], [("update.effort", "refused")])
         self.assertIn("offers low, high, max", report.items[0].note)
+        refused, = (await session.update(effort="high")).items
+        self.assertEqual(refused.support, "refused")
+        self.assertIn("low, high, max", refused.note)
         self.assertIsNone(session.spec.effort)
 
     async def drain(self, session):
