@@ -342,8 +342,7 @@ async def update_thread(chats: Chats, chat_id: str, ts: str, *, resolved: bool |
                       "model IS NULL AND effort IS NULL AND routing IS NULL AND permissions IS NULL",
                       (thread_scope(chat_id, ts),))
     if pin:
-        # Checked against the catalog; from the next turn. The pin records what the session runs: no model
-        # for the CLI's own-choice row, no effort for a model that takes none, a reset effort as reset.
+        # Persist the overrides the session will use next turn.
         running = await engine.update(session_id, **pin)
         reset = running.get("effort_reset")
         if "model" in pin:

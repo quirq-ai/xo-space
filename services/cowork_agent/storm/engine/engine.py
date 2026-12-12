@@ -825,8 +825,7 @@ class Engine:
                     except c.RuntimeFailure as exc:     # the process just ended: the spec applies at its next start
                         log.info("storm: session %s ended during an update (%s); it applies next time",
                                  session_id, exc.message)
-            # A reset effort the live process refused is kept all the same: the process is released between
-            # turns, so the next turn starts on a spec whose model and effort agree.
+            # Resume on the new spec between turns if the live process refused an effort reset.
             reset_refused = reset is not None and any(i.feature == "update.effort" for i in refused)
             applied = {k: v for k, v in changes.items()
                        if f"update.{k}" not in {i.feature for i in refused} or (k == "effort" and reset_refused)}

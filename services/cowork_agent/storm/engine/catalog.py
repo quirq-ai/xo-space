@@ -73,8 +73,7 @@ class Catalog:
         return found is not None and found.takes_effort and not found.effort_options
 
     def offered(self) -> tuple[ModelInfo, ...]:
-        """The models a person or router chooses from: one per family (its ``family_default`` model, else the
-        first listed), else one per name, in catalog order; never the CLI's own-choice row."""
+        """Offer one representative per family or name, preferring the family default."""
         stands: dict[tuple[str, str], ModelInfo] = {}
         for m in self.models:
             if m.cli_choice:
@@ -105,8 +104,7 @@ class Catalog:
         return None
 
     def reset(self, model: str | None, kept: str | None) -> dict[str, Any] | None:
-        """A kept effort the newly picked ``model`` (None: the default model) doesn't list: ``{from, to, why}``,
-        ``to`` its default effort (else None, the CLI's own); None when it takes it, takes none, or isn't held."""
+        """Explain when switching models replaces a carried effort with the new default."""
         found = self.model(model) if model is not None else next((m for m in self.models if m.is_default), None)
         if kept is None or found is None or not found.takes_effort or kept in self.efforts(model) \
                 or self.unknown_efforts(model):
@@ -116,9 +114,7 @@ class Catalog:
                                               f"{f'effort {to}, its default' if to else 'its own default effort'}."}
 
     def running(self, model: str | None, effort: str | None) -> tuple[str | None, str | None, bool]:
-        """A checked pair as the CLI runs it: ``(model, effort, takes_effort)``. A picked model is kept as
-        picked; the CLI's own-choice row and None are no model (the CLI's own), and a model that takes no
-        effort runs with none. A model the catalog doesn't hold is passed through."""
+        """Return the CLI overrides and whether the selected model takes effort."""
         model, effort = self.resolve(model, effort)
         found = self.model(model)
         if found is None:

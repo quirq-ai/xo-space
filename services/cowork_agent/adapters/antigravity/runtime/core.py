@@ -115,8 +115,7 @@ def effort_scale(help_text: str) -> tuple[str, ...]:
 
 
 def _level(model_id: str, name: str | None) -> tuple[str, str, str, str] | None:
-    """``(base, level, label, name)`` when agy names the id as one level of a model: the label's
-    ``(<Level>)`` is the id's ``-<level>`` suffix."""
+    """Match a model's level suffix to its display label."""
     found = _LEVEL_LABEL.match(name or "")
     level = found.group(2).strip().lower().replace(" ", "") if found else ""
     if not level or not model_id.endswith(f"-{level}") or len(model_id) == len(level) + 1:

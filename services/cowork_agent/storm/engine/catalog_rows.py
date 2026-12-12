@@ -1,5 +1,4 @@
-"""A catalog as rows, the one builder for every reader: ``/api/models`` (``http_rows``), a runtime's models
-route (``runtime_rows``, an alias inside its model's row) and comms' ``list_models`` (``agent_rows``)."""
+"""Build API and conversation tool rows from the same model catalog."""
 
 from __future__ import annotations
 
@@ -41,8 +40,7 @@ def http_rows(catalog: Catalog) -> list[dict[str, Any]]:
 
 
 def http_models(agent: str, runtime: c.Runtime, catalogs: Catalogs) -> list[dict[str, Any]]:
-    """``/api/models`` for an agent with a runtime. The route is a plain ``def`` on a worker thread, so the read
-    gets its own loop; a CLI that can't answer lists nothing (logged)."""
+    """Read models on the synchronous route's worker thread."""
     try:
         catalog = asyncio.run(catalogs.read(runtime, agent))
     except c.RuntimeFailure as exc:
@@ -52,8 +50,7 @@ def http_models(agent: str, runtime: c.Runtime, catalogs: Catalogs) -> list[dict
 
 
 def runtime_rows(catalog: Catalog) -> list[dict[str, Any]]:
-    """Every model the runtime lists, each with ``offered``; its ``aliases`` (old ids -> the effort each implies)
-    stay inside its row."""
+    """Keep aliases on their model row and flag the offered representatives."""
     offered = {m.id for m in catalog.offered()}
     return [{**dataclasses.asdict(m), "offered": m.id in offered} for m in catalog.models]
 

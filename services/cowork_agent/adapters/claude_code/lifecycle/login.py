@@ -93,8 +93,7 @@ CLOUD_VARS = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")
 
 
 def signed_in_email(environ: Mapping[str, str] | None = None) -> str | None:
-    """The email of claude's own login (``oauthAccount.emailAddress``); None when
-    a token variable or a cloud provider runs it, or ``.claude.json`` names another account."""
+    """Return the native login email only when the saved account matches."""
     environ = os.environ if environ is None else environ
     if any(environ.get(var) for var in CLOUD_VARS) or not native_login():
         return None

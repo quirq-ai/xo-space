@@ -146,13 +146,7 @@ async def read_catalog(runtime: c.Runtime, catalogs: Catalogs | None = None) -> 
 
 async def check_pin(runtime: c.Runtime, pin: Mapping[str, Any], wanted: Mapping[str, Any],
                     catalogs: Catalogs | None = None) -> dict[str, Any]:
-    """The person's chat pin after ``wanted`` (ch 10 §3.3), checked and as
-    stored: a pinned model must be one of the runtime's, and an effort one it
-    offers for that model. A picked model is stored as picked (an alias as
-    its model, at the effort it implies), the CLI's own-choice row and None as
-    no model, and a model that takes no effort drops the effort an earlier
-    pin left (one sent with it is refused). A kept effort a newly picked
-    model doesn't list becomes its default (``effort_reset`` in the result)."""
+    """Validate the pin and report any reset of a carried effort."""
     model, effort = wanted.get("model", pin.get("model")), wanted.get("effort", pin.get("effort"))
     if model is None and effort is None:
         return dict(wanted)
@@ -190,8 +184,7 @@ ON_DEFAULT = "so this thread runs on the default model and effort"
 
 async def routed_intelligence(runtime: c.Runtime, chosen: Intelligence, *, refuse_wrong: bool,
                               unchosen: str | None, catalogs: Catalogs | None = None) -> tuple[Intelligence, str | None]:
-    """A new thread's model and effort as the catalog takes them (§0.105), and why the preset's default runs instead;
-    a choice the catalog lacks is refused when ``refuse_wrong``."""
+    """Resolve a thread choice and explain any fallback to the preset."""
     if chosen.model is None and chosen.effort is None:
         return chosen, f"{unchosen}, {ON_DEFAULT}." if unchosen else None
     try:
@@ -216,10 +209,7 @@ async def routed_intelligence(runtime: c.Runtime, chosen: Intelligence, *, refus
     return Intelligence(*catalog.running(chosen.model, chosen.effort)).informed(catalog), None
 
 
-#: How long a coordinator's tool listing, or a decision model's routing,
-#: waits for the thread agent's catalog. A cold models probe can take a
-#: minute, and an agent CLI waits only about 30 s for an MCP server to start:
-#: a coordinator must never start without its comms. The read runs on.
+#: Bound catalog waits so a slow CLI cannot delay coordinator startup.
 CATALOG_WAIT_S = 5.0
 #: What a thread's agent is asked to do, in the sentence that refuses one.
 THREAD_PURPOSE = "run a thread"
@@ -452,10 +442,7 @@ class Chats:
         return agent, role, self._preset(chat, agent, runtime, intelligence)
 
     async def _pinned(self, agent: str, pin: Mapping[str, Any]) -> Intelligence | None:
-        """The chat's pin as its coordinator runs it, by the catalog's answer
-        for the pinned model (read bounded, ``catalog``): the CLI's own-choice
-        row is no override, and one that takes no effort runs with none. None
-        when that answer is needed but can't be read now."""
+        """Resolve an override for startup, returning None if its catalog is unavailable."""
         if not pin.get("model") and pin.get("effort"):
             return Intelligence(None, pin["effort"])
         try:
@@ -625,11 +612,7 @@ class Chats:
         return out[0]
 
     async def thread_agents(self, chat: Mapping[str, Any] | None) -> list[str]:
-        """The runtimes a coordinator may start ``chat``'s next thread on, read
-        without any catalog: the one a thread runs on when none is named
-        first, then every other one the project allows that is signed in, as
-        the space advisory knows them (a thread's start checks its runtime
-        live). A usage limit doesn't remove one."""
+        """List permitted signed-in runtimes with the default first, without probing their models."""
         policy = await self.runtime_policy(chat)
         advisory = self.engine.advisory
         facts = await advisory.read_runtimes(runtime_health.CHECK_WAIT_S)
@@ -650,8 +633,7 @@ class Chats:
             return intelligence
 
     async def thread_catalog(self, *, bounded: bool = False) -> Catalog:
-        """The catalog a new thread's model and effort are chosen from: that
-        of the agent ``start_thread`` runs it on (ch 10 §3.2)."""
+        """Read the default runtime's thread catalog."""
         return await self.catalog(default_runtime(), THREAD_PURPOSE, bounded=bounded)
 
     async def catalog(self, agent: str, purpose: str, *, bounded: bool = False) -> Catalog:
@@ -685,8 +667,7 @@ class Chats:
 
     @staticmethod
     async def _catalog_outcome(runtime: c.Runtime, catalogs: Catalogs) -> Catalog | ChatRefused:
-        """The catalog, or why not, as a value: a shared read whose waiters
-        all gave up still ends without an unretrieved error."""
+        """Return a shared failure as data even if all waiters timed out."""
         try:
             return await read_catalog(runtime, catalogs)
         except ChatRefused as exc:

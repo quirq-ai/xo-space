@@ -1643,10 +1643,7 @@ def run_spec_sync(spec: CommandSpec, **options: Any) -> CommandResult:
 
 _PTY_SHIM = (
     "import os,signal,sys\n"
-    # exec keeps ignored signals ignored: Python ignores SIGPIPE and SIGXFSZ at
-    # startup, and the server may have inherited others (SIGHUP under nohup,
-    # job-control signals). Put every one back, or `cmd | head` and Ctrl-Z
-    # misbehave in the shell.
+    # Restore inherited ignored signals before exec so pipelines and job control work.
     "for s in signal.valid_signals():\n"
     "    if s not in (signal.SIGKILL, signal.SIGSTOP) and signal.getsignal(s) == signal.SIG_IGN:\n"
     "        signal.signal(s, signal.SIG_DFL)\n"

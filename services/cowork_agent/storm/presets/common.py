@@ -115,8 +115,7 @@ def thread_mode(setting: str | None) -> PermissionMode:
 
 
 def intended_effort(intelligence: Intelligence, wanted: Effort) -> Effort | None:
-    """The conversation's effort, else the preset's ``wanted`` when the model lists it, else the model's
-    default; none when the catalog wasn't read or the model takes no effort (the CLI's own)."""
+    """Prefer the pinned effort, then the preset if supported, then the model default."""
     if not intelligence.takes_effort:
         return None
     if intelligence.effort:

@@ -427,10 +427,7 @@ SETUP_CHOICE = ("Call list_models(agent) for a runtime's models and efforts. mod
 
 
 def tools_for(role: str, agents: list[str] | None = None, preferences: str | None = None) -> list[dict[str, Any]]:
-    """``tools/list`` for a role. A tool that chooses a new thread's setup
-    names the runtimes it may run on now (``agents``, the default first)
-    and the owner's ``preferences``; the models and efforts are read live
-    with ``list_models``, so its size never grows with the catalogs."""
+    """Advertise available runtimes and preferences. Fetch choices through list_models."""
     return [_listed(name, role, agents, preferences) for name in ROLE_TOOLS[role]]
 
 

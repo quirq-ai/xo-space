@@ -353,8 +353,7 @@ INSERT INTO intelligence (scope, scope_id, agent, model, effort, routing, set_by
     SELECT scope, scope_id, agent, model, effort, routing, set_by, set_at, permissions FROM intelligence_v11;
 DROP TABLE intelligence_v11;
 """,
-    # Auto + XO is gone: a saved Auto + XO is Auto, and a thread's or job's session in Auto or Skip
-    # keeps no agent's denies, since the CLI's own permissions decide there.
+    # Convert Auto + XO to Auto and clear host denies where the CLI decides permissions.
     13: """
 ALTER TABLE intelligence RENAME TO intelligence_v12;
 CREATE TABLE intelligence (

@@ -1,6 +1,4 @@
-"""``list_models``: the runtimes a new thread may run on, and one runtime's
-models and efforts, read live from its kept catalog so a session never
-carries a stale one (create_task's text names only the runtimes)."""
+"""List thread runtimes and fetch the selected runtime's model options on demand."""
 
 from __future__ import annotations
 
