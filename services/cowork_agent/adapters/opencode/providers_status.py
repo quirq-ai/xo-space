@@ -6,7 +6,7 @@ import asyncio
 from typing import Any
 
 from services.cowork_agent.adapters.opencode import local_models
-from services.cowork_agent.adapters.opencode.lifecycle import account, landed
+from services.cowork_agent.adapters.opencode.lifecycle import landed, workspace
 from services.cowork_agent.providers_status_lib import leaf_enabled, read_xo_models
 
 _AGENT = "opencode"
@@ -15,7 +15,7 @@ _AGENT = "opencode"
 def _oauth() -> dict[str, dict]:
     if not leaf_enabled(read_xo_models(_AGENT), "oauth", _AGENT):
         return {}
-    return {_AGENT: {"connected": landed(), "label": account()}}
+    return {_AGENT: {"connected": landed(), "label": workspace()}}
 
 
 async def get_providers_status() -> dict[str, Any]:
