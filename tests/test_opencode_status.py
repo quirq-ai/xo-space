@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from services.cowork_agent.adapters.cli_status import CliStatusError
-from services.cowork_agent.adapters.opencode import channels_status, models, models_status, providers_status
+from services.cowork_agent.adapters.opencode import channels_status, models_status, providers_status
 from services.cowork_agent.adapters.opencode.runtime import runtime
 from services.cowork_agent.storm.engine.catalog import Catalogs
 from services.cowork_agent.storm.engine.catalog_rows import http_models
@@ -96,7 +96,7 @@ def test_every_saved_local_model_has_a_row_even_when_the_probe_fails(monkeypatch
 
 def test_a_probed_local_model_is_not_listed_twice(monkeypatch, home):
     with_catalog(monkeypatch, home)
-    view = models_status.build_status_view(asyncio.run(models.available_models()), {"fake/m1": None, "xo-x/y": "gone"})
+    view = models_status.build_status_view(asyncio.run(models_status.available_models()), {"fake/m1": None, "xo-x/y": "gone"})
     assert [r["id"] for r in view["models"]] == ["opencode/fake/m1", "opencode/fake/m2", "opencode/xo-x/y"]
     assert view["models"][2] == {"id": "opencode/xo-x/y", "status": "error", "fix": "gone"}
 

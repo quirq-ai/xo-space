@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters.opencode import lifecycle, local_models, model_servers as ms, models, models_status, providers_status
+from services.cowork_agent.adapters.opencode import lifecycle, local_models, model_servers as ms, models_status, providers_status
 from services.cowork_agent.adapters.opencode.runtime import OpencodeRuntime, probe, runtime
 from services.cowork_agent.adapters.opencode.runtime.config import session_config
 from services.cowork_agent.storm.engine.catalog import Catalogs
@@ -107,10 +107,10 @@ def test_saved_models_in_the_picker_at_once(monkeypatch, home):
     written = []
     real = probe.write_config
     monkeypatch.setattr(probe, "write_config", lambda folder, config, *, isolated: (written.append(config), real(folder, config, isolated=isolated))[1])
-    asyncio.run(models.available_models())
+    asyncio.run(models_status.available_models())
     with serve(up()):
         save(KEY)
-    asyncio.run(models.available_models())
+    asyncio.run(models_status.available_models())
     assert "providers" not in written[0] and "xo-home" in written[1]["providers"]
     assert fake.invocations()[-1]["env"]["XO_OPENCODE_KEY_HOME"] == KEY
 
