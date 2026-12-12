@@ -135,6 +135,26 @@ def test_sandbox_refused():
     assert "permissions.sandbox" in str(refused.value)
 
 
+def test_model_server_keys_redacted_across_rotation(monkeypatch, home):
+    from services.cowork_agent.storm.redact import redact
+
+    ms = runtime_module.model_servers
+    old, new = "localDemoKeyBefore", "localDemoKeyAfter"
+    ms._write([], {ms.key_env("home"): old})
+    installed(monkeypatch, home, cases.handshake(hello=True))
+    async def run():
+        session = await OpencodeRuntime().open(spec(home), ScriptedHost(), session_id="cse_oc")
+        try:
+            ms._write([], {ms.key_env("home"): new})
+            with ms.protected({ms.key_env("home"): old}):
+                assert redact(old) == "[redacted]"
+            assert redact(old) == "[redacted]"
+        finally:
+            await session.close()
+    asyncio.run(run())
+    assert redact(old) == old
+
+
 def test_open_writes_config_and_env(monkeypatch, home):
     monkeypatch.setenv("OPENROUTER_API_KEY", "or-secret")
     fake = installed(monkeypatch, home, cases.handshake(hello=True))
@@ -432,7 +452,6 @@ def test_a_session_gets_only_the_names_read_at_start(monkeypatch, home):
         raise RuntimeError("stop before spawn")
     monkeypatch.setattr(runtime_module, "base_env", stop)
     monkeypatch.setattr(runtime, "_current", lambda: asyncio.sleep(0))
-    monkeypatch.setattr(runtime, "_require_server", lambda model: asyncio.sleep(0))
     with pytest.raises(RuntimeError):
         asyncio.run(runtime.open(spec(home), ScriptedHost(), session_id="cse_oc"))
     assert asked == [set(runtime.extra_env) | set(runtime.auth_env)] and "GROQ_API_KEY" not in asked[0]
@@ -472,7 +491,11 @@ def models_of(monkeypatch, home, steps, runtime=None):
 
 
 def test_probe_reads_efforts_per_model(monkeypatch, home):
-    deepseek, mimo = models_of(monkeypatch, home, probe_per_model())
+    from unittest.mock import patch
+    ms = runtime_module.model_servers
+    with patch.object(ms, "keys", wraps=ms.keys) as keys:
+        deepseek, mimo = models_of(monkeypatch, home, probe_per_model())
+        keys.assert_called_once()
     assert (deepseek.efforts, deepseek.takes_effort) == (("low", "high", "max"), True)
     assert (mimo.efforts, mimo.takes_effort) == ((), False)
 

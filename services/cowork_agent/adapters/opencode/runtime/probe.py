@@ -84,14 +84,14 @@ async def _list(binary: str, cwd: str, env: dict[str, str]) -> list[c.ModelInfo]
         await rpc.close()
 
 
-async def models(binary: str, *, cwd: str) -> list[c.ModelInfo]:
-    servers = await asyncio.to_thread(model_servers.saved)
+async def models(binary: str, cwd: str, servers: list[dict], keys: dict[str, str]) -> list[c.ModelInfo]:
     config = session_config(c.SessionSpec(cwd=cwd), plugin=None, prompt_file=None, role="", servers=servers)
     path = write_config(Path(cwd), config, isolated=False)
     env = {**await asyncio.to_thread(lambda: base_env(names=known_env())),
-           **await asyncio.to_thread(model_servers.keys), **config_location(path, False), **FLAGS}
+           **keys, **config_location(path, False), **FLAGS}
     try:
-        found = await _list(binary, cwd, env)
+        with model_servers.protected(keys):
+            found = await _list(binary, cwd, env)
         return [m for m in found if not local_models.discovered_twin(m.id, servers)]
     except (c.RuntimeFailure, OSError, TimeoutError) as error:
         raise c.RuntimeFailure("protocol", FAILED, retryable=True) from error

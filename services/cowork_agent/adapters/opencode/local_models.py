@@ -52,7 +52,7 @@ async def server_fixes(server: dict, key_values: dict[str, str], models: list[st
 
 
 async def _states() -> list[tuple[dict, dict[str, str | None]]]:
-    servers, key_values = await asyncio.gather(asyncio.to_thread(model_servers.saved), asyncio.to_thread(model_servers.keys))
+    servers, key_values = await asyncio.to_thread(model_servers.snapshot)
     return list(zip(servers, await asyncio.gather(*(server_fixes(s, key_values) for s in servers))))
 
 
@@ -64,12 +64,13 @@ async def fixes() -> dict[str, str | None]:
     return {s["provider_id"]: next((fix for fix in by_model.values() if fix), None) for s, by_model in await _states()}
 
 
-async def fix_for(model: str | None) -> str | None:
-    server = owner(model, await asyncio.to_thread(model_servers.saved))
+async def fix_for(model: str | None, snapshot=None) -> str | None:
+    servers, keys = snapshot or await asyncio.to_thread(model_servers.snapshot)
+    server = owner(model, servers)
     if not server:
         return None
     name = (model or "").partition("/")[2]
-    return (await server_fixes(server, await asyncio.to_thread(model_servers.keys), [name]))[name]
+    return (await server_fixes(server, keys, [name]))[name]
 
 
 def discovered_twin(model: str, servers: list[dict]) -> bool:

@@ -47,8 +47,8 @@ class OpencodeGate:
     def __init__(self) -> None:
         root = run_dir()
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self._temp = tempfile.TemporaryDirectory(prefix="opencode-", dir=root)
-        self.folder = Path(self._temp.name)
+        self.resources = contextlib.ExitStack()
+        self.folder = Path(self.resources.enter_context(tempfile.TemporaryDirectory(prefix="opencode-", dir=root)))
         self.socket = self.folder / "gate.sock"
         self.mcp: dict[str, Any] = {}
         self._handler: Handler | None = None
@@ -104,7 +104,7 @@ class OpencodeGate:
         await asyncio.gather(*tasks, return_exceptions=True)
         if self._server:
             await self._server.wait_closed()
-        self._temp.cleanup()
+        self.resources.close()
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         if self._writer is not None:

@@ -7,11 +7,14 @@ import ipaddress
 import json
 import re
 import threading
+from collections import Counter
+from contextlib import contextmanager
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
 from services.cowork_agent.providers_status_lib import parse_env_file
+from services.cowork_agent.storm import redact
 from services.errors import ServiceError
 from services.storage.atomic_write import write_text_durable
 from services.storage.layout import secrets_dir, settings_dir
@@ -314,8 +317,38 @@ def _read() -> list[dict]:
 
 
 def saved() -> list[dict]:
-    env = keys()
-    return [{**server, "provider_id": "xo-" + server["name"], "has_key": key_env(server["name"]) in env} for server in _read()]
+    return snapshot()[0]
+
+
+def snapshot() -> tuple[list[dict], dict[str, str]]:
+    with _lock:
+        env = keys()
+        servers = [{**s, "provider_id": "xo-" + s["name"], "has_key": key_env(s["name"]) in env} for s in _read()]
+    return servers, env
+
+
+_active = Counter()
+_guard = threading.Lock()
+
+
+@contextmanager
+def protected(env):
+    # A rotated key stays redacted until the last process using it exits.
+    values = set(env.values())
+    with _guard:
+        for value in values:
+            if not _active[value]:
+                redact.add_token(value)
+            _active[value] += 1
+    try:
+        yield
+    finally:
+        with _guard:
+            for value in values:
+                _active[value] -= 1
+                if not _active[value]:
+                    del _active[value]
+                    redact.drop_token(value)
 
 
 def keys() -> dict[str, str]:

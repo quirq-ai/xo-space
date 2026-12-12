@@ -9,7 +9,7 @@ from typing import Any
 
 from services.cowork_agent.adapters.contract import REVIEWED_BY_HOST, McpServer, SessionSpec
 from services.cowork_agent.adapters.env_whitelist import base_env
-from services.cowork_agent.adapters.opencode import local_models, model_servers
+from services.cowork_agent.adapters.opencode import local_models
 from services.cowork_agent.adapters.opencode.runtime.env import FLAGS, known_env, server_token, stdio_secret
 
 AGENT_NAME = "xo"
@@ -106,23 +106,22 @@ def write_config(folder: Path, config: dict[str, Any], *, isolated: bool) -> Pat
 DENY_ALL = [{"action": "*", "resource": "*", "effect": "deny"}]
 
 
-def standalone_config() -> dict[str, Any]:
+def standalone_config(servers) -> dict[str, Any]:
     config: dict[str, Any] = {"update": "disable", "share": "disabled", "permissions": DENY_ALL,
                               "mcp": {"servers": {}}}
-    servers = model_servers.saved()
     if servers:
         config["providers"] = {s["provider_id"]: local_models.provider(s) for s in servers}
     return config
 
 
-def standalone_env(folder: Path) -> dict[str, str]:
+def standalone_env(folder: Path, servers=()) -> dict[str, str]:
     # a --standalone OpenCode that reads only XO's deny-all config in `folder`; logins and models from the real data and cache
     home = Path.home()
     real = {"XDG_DATA_HOME": os.environ.get("XDG_DATA_HOME") or str(home / ".local" / "share"),
             "XDG_CACHE_HOME": os.environ.get("XDG_CACHE_HOME") or str(home / ".cache")}
     for name in ("home", "state"):
         (folder / name).mkdir()
-    write_config(folder / "config" / "opencode", standalone_config(), isolated=False)     # $XDG_CONFIG_HOME/opencode
-    return {**base_env(names=known_env()), **model_servers.keys(), **FLAGS, **real, "HOME": str(folder / "home"),
+    write_config(folder / "config" / "opencode", standalone_config(servers), isolated=False)     # $XDG_CONFIG_HOME/opencode
+    return {**base_env(names=known_env()), **FLAGS, **real, "HOME": str(folder / "home"),
             "XDG_CONFIG_HOME": str(folder / "config"), "XDG_STATE_HOME": str(folder / "state"),
             "OPENCODE_DISABLE_PROJECT_CONFIG": "1"}

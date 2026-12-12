@@ -82,14 +82,14 @@ class OpencodeRuntime(AcpRuntime):
         names = await asyncio.to_thread(known_env)
         keys = {name: value for name, value in (await asyncio.to_thread(base_env, names=names)).items()
                 if name in names}
-        servers = await asyncio.to_thread(model_servers.saved)
+        servers, server_keys = await asyncio.to_thread(model_servers.snapshot)
         read_files = [binary, *global_files()]
-        key = (await asyncio.to_thread(stamp, read_files, keys | await asyncio.to_thread(model_servers.keys)),
+        key = (await asyncio.to_thread(stamp, read_files, keys | server_keys),
                tuple(await asyncio.to_thread(active_logins)), json.dumps(servers, sort_keys=True))
 
         async def read():
             with tempfile.TemporaryDirectory(prefix="xo-opencode-probe-") as folder:
-                return await probe.models(binary, cwd=folder)
+                return await probe.models(binary, folder, servers, server_keys)
         listed = [replace(m, source=server["title"]) if (server := local_models.owner(m.id, servers)) else m
                   for m in await self._models.get(key, read)]          # a local model says who serves it
         last = await asyncio.to_thread(self.last_used)
@@ -106,23 +106,24 @@ class OpencodeRuntime(AcpRuntime):
         except (OSError, ValueError, KeyError, IndexError, TypeError):
             return None
 
-    def _write_session_files(self, spec, gate):
+    def _write_session_files(self, spec, gate, servers):
         plugin = Path(shutil.copytree(PLUGIN, gate.folder / "plugin"))     # OpenCode loads a plugin directory, not a file
         role = role_text(spec)
         prompt = gate.folder / "role.md" if role else None
         if prompt:
             prompt.write_text(role, encoding="utf-8")
         isolated = spec.isolation != "user"
-        servers = model_servers.saved()
         config = write_config(gate.folder, session_config(spec, plugin=plugin, prompt_file=prompt, role=role,
                                                           servers=servers), isolated=isolated)
-        return session_env(spec, config_path=config, isolated=isolated, socket=gate.socket) | model_servers.keys()
+        return session_env(spec, config_path=config, isolated=isolated, socket=gate.socket)
 
     async def open(self, spec, host, *, session_id):
         report = self.check(spec)
         binary = self.binary()
         await self._current()
-        await self._require_server(spec.model)
+        servers, keys = await asyncio.to_thread(model_servers.snapshot)
+        if fix := await local_models.fix_for(spec.model, (servers, keys)):
+            raise c.RuntimeFailure("protocol", fix, retryable=True)
         names = await asyncio.to_thread(known_env)
         env = await asyncio.to_thread(base_env, names=self.extra_env + names)
         env.update(spec.env)
@@ -133,7 +134,9 @@ class OpencodeRuntime(AcpRuntime):
             return await session.tool_hook(message)     # a plugin connects only once OpenCode runs, after `session` is set
         try:
             await gate.listen(review)
-            env.update(await asyncio.to_thread(self._write_session_files, spec, gate))
+            gate.resources.enter_context(model_servers.protected(keys))
+            env.update(keys)
+            env.update(await asyncio.to_thread(self._write_session_files, spec, gate, servers))
             process = await host.launcher.spawn([binary, "acp"], cwd=spec.cwd, env=env, label=self.name)
         except BaseException:
             await gate.close()
@@ -166,11 +169,6 @@ class OpencodeRuntime(AcpRuntime):
             await session.abandon()
             raise
         return session
-
-    @staticmethod
-    async def _require_server(model):
-        if fix := await local_models.fix_for(model):
-            raise c.RuntimeFailure("protocol", fix, retryable=True)
 
     @staticmethod
     async def _require_comms(spec, gate):

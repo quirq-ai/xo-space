@@ -19,7 +19,7 @@ from services.cowork_agent.adapters.contract import (
     SupportReport,
     TokenUsage,
 )
-from services.cowork_agent.adapters.opencode import history
+from services.cowork_agent.adapters.opencode import history, model_servers
 from services.cowork_agent.adapters.opencode.lifecycle import find_binary
 from services.cowork_agent.adapters.opencode.runtime import OpencodeRuntime
 from services.cowork_agent.adapters.opencode.runtime.config import standalone_env
@@ -52,8 +52,9 @@ class OpencodeOneshot:
 
     async def complete(self, req: OneshotRequest, launcher: Launcher) -> OneshotResult:
         binary = find_binary()
-        with tempfile.TemporaryDirectory(prefix="xo-opencode-oneshot-") as root:
-            env = await asyncio.to_thread(standalone_env, Path(root))
+        servers, keys = await asyncio.to_thread(model_servers.snapshot)
+        with tempfile.TemporaryDirectory(prefix="xo-opencode-oneshot-") as root, model_servers.protected(keys):
+            env = await asyncio.to_thread(standalone_env, Path(root), servers) | keys
             work = Path(root) / "work"
             work.mkdir()
             prompt = req.prompt + (SCHEMA_NOTE.format(schema=json.dumps(req.output_schema))
