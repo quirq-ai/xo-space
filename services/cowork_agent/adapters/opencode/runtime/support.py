@@ -70,8 +70,8 @@ def features(listed: c.FeatureList) -> c.FeatureList:
     native["tools.deny"] = c.FeatureSupport(support="emulated", note="a Try's denies: the read-only set by XO's "
                                             "review, shell, sub-agents, questions and MCP tools by XO's gate")
     native["oneshot"] = c.FeatureSupport(support="native", note="opencode run --standalone in an empty folder, no tool offered")
-    native["permission_parking"] = c.FeatureSupport(support="native", note="XO's gate holds the call until the person "
-                                                    "answers, with no XO timeout; unverified live whether OpenCode bounds it")
+    native["permission_parking"] = c.FeatureSupport(support="unsupported", note="not verified live: XO's gate holds the "
+                                                    "call with no timeout of its own; whether OpenCode bounds the wait is unknown")
     native["usage_read"] = c.FeatureSupport(support="native", note="OpenCode's own usage API on a standalone server: the "
                                             "Go allowance and Console budgets; no model call")
     native["permissions.sandbox"] = c.FeatureSupport(support="unsupported", note="OpenCode has no sandbox")
