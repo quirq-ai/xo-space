@@ -437,7 +437,7 @@ class OpencodeControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await steer(session, "again"))
 
     async def test_update_uses_set_config_option(self):
-        cli = OpencodeCli(options=[effort_option("low", "medium", "high")])
+        cli = OpencodeCli(options=[{"id": "model", "currentValue": "fake/m2"}, effort_option("high", "medium", "low")])
         _cli, _host, session = await self.make("ask", cli=cli)
         report = await session.update(model="fake/m2", effort="high")
         self.assertEqual([m["params"] for m in cli.wire], [
@@ -446,8 +446,15 @@ class OpencodeControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(i.feature, i.support) for i in report.items], [("update.model", "native"), ("update.effort", "native")])
         self.assertEqual((session.spec.model, session.spec.effort), ("fake/m2", "high"))
 
+    async def test_live_model_substitution_is_refused(self):
+        cli = OpencodeCli(options=[{"id": "model", "currentValue": "fake/m1", "options": [{"value": "fake/m1"}]}])
+        _, _, session = await self.make("ask", cli=cli, spec_args={"model": "fake/m1"})
+        report = await session.update(model="fake/m2")
+        self.assertEqual(report.weakest("update.model").support, "refused")
+        self.assertEqual(session.spec.model, "fake/m1")
+
     async def test_update_effort_refuses_unlisted(self):
-        cli = OpencodeCli(options=[effort_option("low", "high", "max")])
+        cli = OpencodeCli(options=[{"id": "model", "currentValue": "fake/m1"}, effort_option("low", "high", "max")])
         _cli, _host, session = await self.make("ask", cli=cli, spec_args={"model": "fake/m1"})
         await session.update(model="fake/m1")
         cli.wire.clear()

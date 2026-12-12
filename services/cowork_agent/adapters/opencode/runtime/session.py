@@ -18,7 +18,7 @@ from services.cowork_agent.adapters.opencode import history, local_models
 from services.cowork_agent.adapters.questions import native_answer, options as question_options
 
 from . import tools
-from .probe import DELETE_TIMEOUT_S, EFFORT_OPTION
+from .probe import DELETE_TIMEOUT_S, EFFORT_OPTION, _efforts, _option
 
 STOPPED = "The turn was stopped"
 UNLOADED = "OpenCode unloaded XO's plugin, so XO can no longer follow or answer its calls. Start a new session."
@@ -532,34 +532,40 @@ class OpencodeSession(AcpSession):
 
     async def update(self, *, model: str | None = None, effort: c.Effort | None = None) -> c.SupportReport:
         items = []
-        if model is not None:
-            await self._set_option("model", model)
-            self.spec = replace(self.spec, model=model)
-            items.append(c.SupportItem(feature="update.model", support="native", mechanism="session/set_config_option model", enforced_by="cli"))
-        if effort is not None:
-            items.append(await self._update_effort(effort))
+        for name, value in (("model", model), (EFFORT_OPTION, effort)):
+            if value is None:
+                continue
+            if items and items[0].support == "refused":
+                items.append(self._refusal(name, items[0].note))
+                continue
+            item = await self._set_option(name, value)
+            items.append(item)
+            if item.support == "native":
+                self.spec = replace(self.spec, **{name: value})
         return c.SupportReport(items=tuple(items))
 
-    async def _update_effort(self, asked):
-        offered = next((o.get("options") for o in self._options if o.get("id") == EFFORT_OPTION), None) or []
-        listed = [o["value"] for o in offered if isinstance(o, dict) and isinstance(o.get("value"), str)]
-        if asked not in listed:
-            model = next((o.get("currentValue") for o in self._options if o.get("id") == "model"), None) or self.spec.model or "This model"
-            return c.SupportItem(feature="update.effort", support="refused", mechanism="none", enforced_by="none",
-                             note=f"{model} offers {', '.join(listed) or 'no effort'}")
-        await self._set_option(EFFORT_OPTION, asked)
-        self.spec = replace(self.spec, effort=asked)
-        return c.SupportItem(feature="update.effort", support="native", mechanism="session/set_config_option effort", enforced_by="cli")
+    @staticmethod
+    def _refusal(name, note):
+        return c.SupportItem(feature=f"update.{name}", support="refused", mechanism="none", enforced_by="none", note=note)
 
-    def notify(self, code, message):
-        self._emit(c.Notice, code=code, message=message)
-
-    async def _set_option(self, config_id, value):
+    async def _set_option(self, name, value):
+        if name == EFFORT_OPTION:
+            listed = [o.id for o in _efforts(self._options) or ()]
+            if value not in listed:
+                model = self.running()[0] or self.spec.model or "This model"
+                return self._refusal(name, f"{model} offers {', '.join(listed) or 'no effort'}")
         result = await self.call("session/set_config_option",
-                                 {"sessionId": self.native_id, "configId": config_id, "value": value})
+                                 {"sessionId": self.native_id, "configId": name, "value": value})
         options = result.get("configOptions") if isinstance(result, dict) else None
         if isinstance(options, list):
             self._options = options
+        selected = _option(options, name) or {}
+        got = selected.get("currentValue")
+        if got != value:
+            choices = [o["value"] for o in selected.get("options") or () if isinstance(o, dict) and isinstance(o.get("value"), str)]
+            return self._refusal(name, f"OpenCode returned {got} for {name} {value}. Choices: {', '.join(choices) or 'none'}")
+        return c.SupportItem(feature=f"update.{name}", support="native", mechanism=f"session/set_config_option {name}",
+                             enforced_by="cli")
 
     async def _request(self, method, params):
         if method != "session/request_permission":

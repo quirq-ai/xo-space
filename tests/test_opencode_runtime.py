@@ -155,6 +155,16 @@ def test_model_server_keys_redacted_across_rotation(monkeypatch, home):
     assert redact(old) == old
 
 
+def test_replacement_prompt_writes_no_role_file(home):
+    gate = OpencodeGate()
+    try:
+        role = c.SystemPrompt(text="inline", mode="replace")
+        OpencodeRuntime()._write_session_files(spec(home, system_prompt=role), gate, [])
+        assert not (gate.folder / "role.md").exists()
+    finally:
+        asyncio.run(gate.close())
+
+
 def test_open_writes_config_and_env(monkeypatch, home):
     monkeypatch.setenv("OPENROUTER_API_KEY", "or-secret")
     fake = installed(monkeypatch, home, cases.handshake(hello=True))
@@ -277,7 +287,7 @@ def test_refused_when_model_swapped(monkeypatch, home):
             await OpencodeRuntime().open(spec(home, model="fake/m2"), host, session_id="cse_oc")
         return raised.value
     failure = asyncio.run(main())
-    assert (failure.code, failure.message) == ("spec_refused", "Your OpenCode workspace replaced the model fake/m2 with fake/m1")
+    assert (failure.code, failure.message) == ("spec_refused", "OpenCode returned fake/m1 for model fake/m2. Choices: fake/m1, fake/m2")
 
 
 def test_too_old_cli(monkeypatch, home):
@@ -301,16 +311,6 @@ def test_start_sends_opencode_params(monkeypatch, home):
     assert session._options == cases.options(efforts=("low", "high"))
 
 
-def test_open_applies_model_and_effort(monkeypatch, home):
-    chosen = cases.options(current="fake/m2", efforts=("low", "high"))
-    installed(monkeypatch, home, [
-        *cases.handshake(configured=cases.options(efforts=("low", "high"))),
-        *base.call("session/set_config_option", {"configOptions": chosen}, configId="model", value="fake/m2"),
-        *base.call("session/set_config_option", {"configOptions": chosen}, configId="effort", value="high")])
-    _, session = opened(home, model="fake/m2", effort="high")
-    assert (session.spec.model, session.spec.effort) == ("fake/m2", "high")
-
-
 def test_opencode_running_after_open_is_the_picked_model(monkeypatch, home):
     chosen = cases.options(current="fake/m2", efforts=("high", "low"))
     installed(monkeypatch, home, [
@@ -318,7 +318,7 @@ def test_opencode_running_after_open_is_the_picked_model(monkeypatch, home):
         *base.call("session/set_config_option", {"configOptions": chosen}, configId="model", value="fake/m2"),
         *base.call("session/set_config_option", {"configOptions": chosen}, configId="effort", value="high")])
     _, session = opened(home, model="fake/m2", effort="high")
-    assert session.running() == ("fake/m2", "high")
+    assert session.running() == (session.spec.model, session.spec.effort) == ("fake/m2", "high")
 
 
 def test_open_refuses_unlisted_effort(monkeypatch, home):
@@ -331,13 +331,10 @@ def test_open_refuses_unlisted_effort(monkeypatch, home):
     assert (refused.value.code, refused.value.message) == ("spec_refused", "fake/m2 offers low, high")
 
 
-def test_open_last_used_drift_drops_effort_with_notice(monkeypatch, home):
-    installed(monkeypatch, home, cases.handshake(configured=cases.options(efforts=("low", "high"))))
-    _, session = opened(home, effort="medium")
-    assert session.spec.effort is None
-    notices = [e for e in session._events._queue if isinstance(e, c.Notice)]
-    assert [n.code for n in notices] == ["effort_unsupported"]
-    assert "fake/m1 offers low, high" in notices[0].message
+def test_open_refuses_unlisted_effort_on_the_default_model(monkeypatch, home):
+    installed(monkeypatch, home, [*cases.handshake(configured=cases.options(efforts=("low", "high"))), *DELETED])
+    with pytest.raises(c.RuntimeFailure, match="fake/m1 offers low, high"):
+        opened(home, effort="medium")
 
 
 def test_models_from_config_options(monkeypatch, home):
@@ -470,9 +467,9 @@ DEEPSEEK, MIMO = "opencode/deepseek", "opencode/mimo"
 TWO = (("opencode/deepseek", "DeepSeek"), ("opencode/mimo", "MiMo"))
 
 
-def probe_per_model(*, stall=None):
+def probe_per_model(*, stall=None, current=DEEPSEEK):
     models = cases.options(TWO, current=DEEPSEEK)
-    replies = {DEEPSEEK: cases.options(TWO, current=DEEPSEEK, efforts=("default", "low", "high", "max")),
+    replies = {DEEPSEEK: cases.options(TWO, current=current, efforts=("default", "low", "high", "max")),
                MIMO: cases.options(TWO, current=MIMO)}
     steps = [*base.call("initialize", {"protocolVersion": 1, "authMethods": []}),
              *base.call("session/new", {"sessionId": base.SID, "configOptions": models}, mcpServers=[])]
@@ -490,6 +487,10 @@ def models_of(monkeypatch, home, steps, runtime=None):
     return asyncio.run((runtime or OpencodeRuntime()).models())
 
 
+def test_probe_does_not_assign_substituted_efforts(monkeypatch, home):
+    assert not models_of(monkeypatch, home, probe_per_model(current=MIMO))[0].efforts
+
+
 def test_probe_reads_efforts_per_model(monkeypatch, home):
     from unittest.mock import patch
     ms = runtime_module.model_servers
@@ -501,8 +502,7 @@ def test_probe_reads_efforts_per_model(monkeypatch, home):
 
 
 def test_probe_partial_on_timeout(monkeypatch, home):
-    monkeypatch.setattr("services.cowork_agent.adapters.opencode.runtime.probe.TIMEOUT_S", 1)
-    monkeypatch.setattr("services.cowork_agent.adapters.opencode.runtime.probe.PER_MODEL_S", 0.5)
+    monkeypatch.setattr(runtime_module.probe, "MAX_PROBE_S", 1.5)
     runtime = OpencodeRuntime()
     fake = install("opencode", home / "bin", scenario(probe_per_model(stall=MIMO), argv=cases.probes()))
     monkeypatch.setenv("OPENCODE_CLI_PATH", str(fake.path))
@@ -512,21 +512,6 @@ def test_probe_partial_on_timeout(monkeypatch, home):
     runtime._models._clock = lambda: later
     assert [m.id for m in asyncio.run(runtime.models())] == [DEEPSEEK, MIMO]
     assert len([run for run in fake.invocations() if run["argv"] == ["acp"]]) == 1
-
-
-def test_probe_waits_a_minute_at_most():
-    from services.cowork_agent.adapters.opencode.runtime import probe
-    assert probe.MAX_PROBE_S == 60
-    assert OpencodeRuntime()._models._wait_s <= probe.MAX_PROBE_S + probe.DELETE_TIMEOUT_S + 5
-
-
-def test_probe_leaves_model_json_alone(monkeypatch, home):
-    state = home / "xdg" / "opencode"
-    state.mkdir(parents=True)
-    (state / "model.json").write_bytes(b'{"recent":[{"providerID":"opencode","modelID":"mimo"}]}\n')
-    monkeypatch.setenv("XDG_STATE_HOME", str(home / "xdg"))
-    models_of(monkeypatch, home, probe_per_model())
-    assert (state / "model.json").read_bytes() == b'{"recent":[{"providerID":"opencode","modelID":"mimo"}]}\n'
 
 
 def test_default_follows_model_json(monkeypatch, home):

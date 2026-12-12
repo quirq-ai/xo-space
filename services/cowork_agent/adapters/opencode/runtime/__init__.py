@@ -39,7 +39,6 @@ class OpencodeRuntime(AcpRuntime):
     binaries = BINARIES
     takes_effort = True
     tool_kinds = tools.TOOL_KINDS
-    modes = support.MODES
     steer = staticmethod(steer)
 
     def __init__(self):
@@ -109,7 +108,7 @@ class OpencodeRuntime(AcpRuntime):
     def _write_session_files(self, spec, gate, servers):
         plugin = Path(shutil.copytree(PLUGIN, gate.folder / "plugin"))     # OpenCode loads a plugin directory, not a file
         role = role_text(spec)
-        prompt = gate.folder / "role.md" if role else None
+        prompt = gate.folder / "role.md" if role and not (spec.system_prompt and spec.system_prompt.mode == "replace") else None
         if prompt:
             prompt.write_text(role, encoding="utf-8")
         isolated = spec.isolation != "user"
@@ -152,14 +151,9 @@ class OpencodeRuntime(AcpRuntime):
             await self._require_comms(spec, gate)
             if spec.model or spec.effort:
                 report = await session.update(model=spec.model, effort=spec.effort)
-                refused = next((i for i in report.items if i.feature == "update.effort" and i.support == "refused"), None)
-                if refused and spec.model:
+                refused = next((i for i in report.items if i.support == "refused"), None)
+                if refused:
                     raise c.RuntimeFailure("spec_refused", refused.note)
-                if refused:     # OpenCode's last used model may have moved since the catalog was read
-                    session.spec = replace(session.spec, effort=None)
-                    session.notify("effort_unsupported", f"{refused.note}; started without an effort")
-            if spec.model:
-                self._require_model(spec.model, session)
         except c.RuntimeFailure as error:
             await session.abandon()
             if getattr(error, "rpc_code", None) == -32000 and "auth" in error.message.lower():
@@ -183,12 +177,6 @@ class OpencodeRuntime(AcpRuntime):
             if (found := status(gate.mcp, name)) != "connected":
                 raise c.RuntimeFailure("protocol", f"OpenCode can't use the conversation tools on {name} "
                                        f"({found}); XO will retry with backoff", retryable=True)
-
-    @staticmethod
-    def _require_model(asked, session):
-        got = session.running()[0]
-        if got != asked:
-            raise c.RuntimeFailure("spec_refused", f"Your OpenCode workspace replaced the model {asked} with {got}")
 
     async def list_sessions(self, *, cwd=None, limit=50):
         return await asyncio.to_thread(history.sessions, cwd=cwd, limit=limit)

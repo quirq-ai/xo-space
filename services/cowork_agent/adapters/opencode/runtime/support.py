@@ -11,7 +11,6 @@ from .tools import own_deny
 
 MIN_VERSION = (2, 5, 0)
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
-MODES = ("ask", "accept_edits", "deny_unasked", "auto", "bypass")
 
 
 def require_version(version: str | None) -> None:

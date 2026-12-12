@@ -36,7 +36,8 @@ def probes(version: str = acp.VERSION) -> list[dict[str, Any]]:
 def per_model(listed: list[dict[str, Any]]) -> list[dict[str, Any]]:
     steps = []
     for model in listed[0]["options"]:
-        steps += base.call("session/set_config_option", {"configOptions": listed}, configId="model", value=model["value"])
+        selected = [{**listed[0], "currentValue": model["value"]}, *listed[1:]]
+        steps += base.call("session/set_config_option", {"configOptions": selected}, configId="model", value=model["value"])
     return steps
 
 

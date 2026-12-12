@@ -72,7 +72,9 @@ async def _list(binary: str, cwd: str, env: dict[str, str]) -> list[c.ModelInfo]
                 for model in found:
                     reply = await rpc.call("session/set_config_option", dict(sessionId=opened.get("sessionId"),
                                                                               configId="model", value=model.id), timeout=None)
-                    per_model[model.id] = _efforts(reply.get("configOptions") if isinstance(reply, dict) else None)
+                    selected = reply.get("configOptions") if isinstance(reply, dict) else None
+                    if (_option(selected, "model") or {}).get("currentValue") == model.id:
+                        per_model[model.id] = _efforts(selected)
         except TimeoutError:
             logger.warning("opencode models probe hit its %ss cap: %d of %d models' efforts not read (kept as "
                            "unknown)", MAX_PROBE_S, len(found) - len(per_model), len(found))
