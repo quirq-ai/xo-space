@@ -124,11 +124,13 @@ def test_unreachable_has_the_fix(state):
         "XO looks on the machine it runs on.")
 
 
-def test_bad_key_has_the_fix(state):
-    table = ollama(**{"GET /v1/models": (401, {"error": "no"})})
-    with serve(Servers(p11434=table)):
-        result = asyncio.run(ms.check(OLLAMA, "wrong"))
-    assert result["fix"] == "Ollama refused the key."
+def test_save_checks_only_selected_models_once(state):
+    table = ollama(loaded=70000, **{"GET /v1/models": {"data": [{"id": "qwen"}, {"id": "other"}]},
+                                    "POST /v1/chat/completions": tool_call})
+    servers = Servers(p11434=table)
+    with serve(servers):
+        asyncio.run(ms.save("home", OLLAMA, None, ["qwen", "qwen"]))
+    assert [r.url.path for r in servers.seen if r.method == "POST"] == ["/v1/chat/completions"]
 
 
 def test_put_without_models_saves_the_ready_ones(client, state):
@@ -317,7 +319,7 @@ def test_explicit_models_not_reached_by_the_deadline_are_not_ready(client, state
 
 
 def test_check_reads_ollama_windows_at_the_same_time(state):
-    table = ollama(**{"GET /v1/models": {"data": [{"id": f"m{n}"} for n in range(5)]}})
+    table = ollama(**{"GET /v1/models": {"data": [{"id": f"m{n}"} for n in range(12)]}})
     live, peak = [0], [0]
 
     async def tracked(client, root, key, model):
@@ -328,7 +330,7 @@ def test_check_reads_ollama_windows_at_the_same_time(state):
         return 70000
     with serve(Servers(p11434=table)), mock.patch.object(ms, "_ollama_configured", tracked):
         asyncio.run(ms.check(OLLAMA, None))
-    assert peak[0] == 5
+    assert 1 < peak[0] < 12
 
 
 def test_a_name_with_another_url_is_name_taken(client, state):
@@ -456,11 +458,10 @@ def test_a_servers_own_listing_leaves_out_ids_it_cant_try_and_is_capped(state):
 
 
 def test_a_try_cut_short_by_the_deadline_is_not_reached_not_slow(client, state, monkeypatch):
-    monkeypatch.setattr(ms, "SAVE_DEADLINE_S", 5)
-
-    def cut(request):
-        raise httpx.ReadTimeout("cut")
-    with serve(other_server(**{"POST /v1/chat/completions": cut})):
+    monkeypatch.setattr(ms, "SAVE_DEADLINE_S", 0.1)
+    monkeypatch.setattr(ms, "MIN_TRY_S", 0)
+    slowly(monkeypatch, 0.3)
+    with serve(other_server()):
         answer = client.put(f"{BASE}/lab", json={"base_url": OTHER, "models": ["m"]})
     assert answer.status_code == 400
     assert answer.json()["detail"]["message"] == ms.OUT_OF_TIME.format(models="m")

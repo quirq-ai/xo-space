@@ -59,10 +59,6 @@ class ModelServerError(ServiceError):
     pass
 
 
-class _OutOfTime(Exception):
-    pass
-
-
 def normalize_base_url(value: str) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > 2048:
         raise ModelServerError("bad_address", "Enter a local HTTP or HTTPS server URL.")
@@ -173,9 +169,12 @@ async def _windows(client, base_url, kind, ids, key=None, listed=None) -> dict[s
     windows = {}
     if kind == "ollama":
         # A model in /api/ps is loaded and runs with that window; one that isn't runs with its Modelfile's.
-        running, *configured = await asyncio.gather(_running_windows(client, root, key),
-                                                    *(_ollama_configured(client, root, key, m) for m in ids))
-        windows = {m: running.get(m) or window for m, window in zip(ids, configured)}
+        windows = await _running_windows(client, root, key)
+        missing = [m for m in ids if _window(windows.get(m)) is None]
+        for start in range(0, len(missing), 8):
+            batch = missing[start:start + 8]
+            configured = await asyncio.gather(*(_ollama_configured(client, root, key, m) for m in batch))
+            windows.update(zip(batch, configured))
     elif kind == "lmstudio":
         _, body = await _get(client, root + "/api/v0/models", auth)
         windows = {m.get("id"): m.get("loaded_context_length") for m in _items(body, "data")}
@@ -235,7 +234,7 @@ async def listing(base_url: str, key: str | None, title: str, timeout: float) ->
     return fix, set() if fix else set(_listed(body))
 
 
-async def check(base_url: str, key: str | None) -> dict:
+async def check(base_url: str, key: str | None, *, selected: list[str] | None = None) -> dict:
     base_url = normalize_base_url(base_url)
     _check_key(key)
     async with _client(READ_TIMEOUT_S) as client:
@@ -247,37 +246,30 @@ async def check(base_url: str, key: str | None) -> dict:
         result["fix"] = _listing_fix(status, body, title, base_url)
         if result["fix"] is None:
             listed = _listed(body)
-            windows = await _windows(client, base_url, kind, list(listed), key, listed)
+            ids = list(listed) if selected is None else [m for m in selected if m in listed]
+            windows = await _windows(client, base_url, kind, ids, key, listed)
             result["models"] = [{"id": m, "window": w, "tools": None, "fix": _small_window_fix(kind, m, w)}
                                 for m, w in windows.items()]
     return result
 
 
-async def try_model(base_url: str, key: str | None, model: str, *, deadline: float | None = None,
-                    kind: str | None = None) -> dict:
+async def try_model(base_url: str, key: str | None, model: str, *, kind: str | None = None) -> dict:
     base_url = normalize_base_url(base_url)
     _check_key(key)
     _check_models([model])
-    loop = asyncio.get_running_loop()
-
-    def within(seconds: float) -> float:
-        return seconds if deadline is None else max(0.1, min(seconds, deadline - loop.time()))
     # max_tokens leaves room for a reasoning model to think before it calls the tool.
     request = {"model": model, "tools": [PING_TOOL], "tool_choice": "auto", "max_tokens": 1024,
                "messages": [{"role": "user", "content": "Call the ping tool."}]}
     if kind is None:
-        async with _client(within(READ_TIMEOUT_S)) as short:
+        async with _client(READ_TIMEOUT_S) as short:
             kind = await _kind(short, base_url, key) or "other"
     title = TITLES[kind]
     answer = {"model": model, "tools": False, "fix": None, "window": None}
-    wait = within(TRY_TIMEOUT_S)
     try:
-        async with _client(wait) as client:
+        async with _client(TRY_TIMEOUT_S) as client:
             response = await client.post(base_url + "/chat/completions", json=request, headers=_auth(key))
     except httpx.TimeoutException:
-        if wait < TRY_TIMEOUT_S:
-            raise _OutOfTime from None      # the save's deadline cut it short: not reached, not slow
-        return {**answer, "fix": TIMED_OUT.format(title=title, model=model, seconds=round(wait))}
+        return {**answer, "fix": TIMED_OUT.format(title=title, model=model, seconds=TRY_TIMEOUT_S)}
     except httpx.HTTPError:
         return {**answer, "fix": UNREACHABLE.format(title=title, base_url=base_url)}
     if response.status_code in (401, 403):
@@ -295,7 +287,7 @@ async def try_model(base_url: str, key: str | None, model: str, *, deadline: flo
         return {**answer, "fix": (NO_TOOLS_PARSER if kind == "vllm" else NO_TOOLS).format(model=model)}
     answer["tools"] = True
     # The try loaded the model, so the server now says what window it runs with.
-    async with _client(within(READ_TIMEOUT_S)) as short:
+    async with _client(READ_TIMEOUT_S) as short:
         answer["window"] = (await _windows(short, base_url, kind, [model], key))[model]
     answer["fix"] = _small_window_fix(kind, model, answer["window"])
     return answer
@@ -369,8 +361,9 @@ async def _tried(base_url: str, key: str | None, kind: str, ids: list[str], dead
         if deadline - loop.time() < MIN_TRY_S:
             break      # the rest are not reached: they have no result
         try:
-            tried[model] = await try_model(base_url, key, model, deadline=deadline, kind=kind)
-        except _OutOfTime:
+            async with asyncio.timeout_at(deadline):
+                tried[model] = await try_model(base_url, key, model, kind=kind)
+        except TimeoutError:
             break
     return tried
 
@@ -414,7 +407,13 @@ async def save(name: str, base_url: str, key: str | None, models: list[str] | No
     if key is None and any(s["name"] == name for s in current):
         key = (await asyncio.to_thread(keys)).get(key_env(name))
     _check_key(key)
-    found = await check(base_url, key)
+    if models is not None:
+        models = list(dict.fromkeys(models))
+    try:
+        async with asyncio.timeout_at(deadline):
+            found = await check(base_url, key, selected=models)
+    except TimeoutError:
+        raise ModelServerError("not_ready", "The server took too long to list its models.") from None
     if found["fix"]:
         raise ModelServerError("not_ready", found["fix"])
     kind, title, by_id = found["kind"], found["title"], {m["id"]: m for m in found["models"]}
