@@ -126,8 +126,7 @@ async def update_chat(chats: Chats, chat_id: str, *, routing: Any = UNSET, agent
 
 
 async def _apply_pin(chats: Chats, chat: Mapping[str, Any], wanted: Mapping[str, Any]) -> bool | None:
-    """A model or effort reaches the live coordinator from its next turn; another agent recycles it at its next
-    boundary (ch 10 §3.3). Whether the live coordinator took an effort reset; None when it made none."""
+    """Apply requested overrides to the coordinator, including explicit clears."""
     coordinator = await chats.engine.store.read(lambda conn: live_coordinator(conn, chat["id"]))
     if coordinator is None:
         return None
@@ -135,10 +134,12 @@ async def _apply_pin(chats: Chats, chat: Mapping[str, Any], wanted: Mapping[str,
     if wanted.get("agent") and wanted["agent"] != session["agent"]:
         await chats.recycle_if_due(chat)
         return None
-    changes = {k: wanted[k] for k in ("model", "effort") if wanted.get(k)}
+    changes = {k: wanted[k] for k in ("model", "effort") if k in wanted}
     if not changes:
         return None
-    return ((await chats.engine.update(coordinator, **changes)).get("effort_reset") or {}).get("applied")
+    clear = tuple(k for k, value in changes.items() if value is None)
+    result = await chats.engine.update(coordinator, **changes, clear=clear)
+    return (result.get("effort_reset") or {}).get("applied")
 
 
 # ── messages, hops, memory ───────────────────────────────────────────────────

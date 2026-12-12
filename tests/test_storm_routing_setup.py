@@ -424,7 +424,10 @@ class PersonsPinTests(SetupTestCase):
                               is_default=True)]
         with mock.patch.object(type(self.kit.engine._runtimes(AGENT)), "models", mock.AsyncMock(return_value=models)):
             await self.patch(f"/api/chat/chats/{chat['id']}", {"model": "haiku", "effort": "max"})
+            coordinator = await self.coordinator(chat)
             cleared = await self.patch(f"/api/chat/chats/{chat['id']}", {"model": None})
+        self.assertEqual(self.runs(coordinator), (None, "high"))
+        self.assertTrue(cleared["effort_reset"]["applied"])
         self.assertEqual(cleared["pin"], {"agent": None, "model": None, "effort": "high"})
         self.assertEqual({k: cleared["effort_reset"][k] for k in ("from", "to")}, {"from": "max", "to": "high"})
 

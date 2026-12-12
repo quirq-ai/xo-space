@@ -770,9 +770,8 @@ class Engine:
         return True
 
     async def update(self, session_id: str, *, model: str | None = None, effort: c.Effort | None = None,
-                     permission_mode: c.PermissionMode | None = None) -> dict[str, Any]:
-        """Change model, effort or permission mode from the next turn (ch 17 §2.1); the spec must pass check() and
-        ``requires`` or nothing changes, and ``effort_reset`` says when a new model reset the effort."""
+                     permission_mode: c.PermissionMode | None = None, clear: tuple[str, ...] = ()) -> dict[str, Any]:
+        """Apply checked changes next turn. Only explicit clears remove an override."""
         meta = await self.meta(session_id)
         runtime = self._runtime_or_refuse(meta.agent)
         features = runtime.features().features
@@ -783,13 +782,13 @@ class Engine:
         row = await self.store.read(lambda conn: conn.execute("SELECT spec, requires FROM sessions WHERE id = ?",
                                                               (session_id,)).fetchone())
         spec = spec_from_json(row[0])
-        catalog = await self._validate(runtime, features, spec, model, effort, permission_mode)
         changes = {k: v for k, v in (("model", model), ("effort", effort), ("permission_mode", permission_mode))
-                   if v is not None}
+                   if v is not None or k in clear}
+        catalog = await self._validate(runtime, features, spec, changes)
         reset: dict[str, Any] | None = None
-        if catalog is not None and model is not None:
+        if catalog is not None and "model" in changes:
             _owner, effort = catalog.resolve(model, effort)         # an alias sends the effort it implies
-            carried = effort or spec.effort
+            carried = effort or (None if "effort" in clear else spec.effort)
             if effort is None and (reset := catalog.reset(model, carried)) is not None:
                 carried = reset["to"]                               # the kept effort isn't the new model's: its default
             # The CLI's own-choice row clears the model override; a model that takes no effort clears the effort.
@@ -814,13 +813,12 @@ class Engine:
                     else:
                         live.pending_effort = changes["effort"]
                 if any(changes.get(k, "") is None and getattr(spec, k) is not None for k in ("model", "effort")):
-                    # The contract has no live "clear the override": the process is released between
-                    # turns, and the next one starts (resumed) on the new spec.
+                    # A running CLI can only clear overrides by resuming with the new spec.
                     live.pending_effort = None
                     live.respawn = True
                 if permission_mode is not None and permission_mode != live.spec.permissions.mode:
                     live.respawn = True
-                if now:
+                if now and not live.respawn:
                     try:
                         report = await live.update(**now)
                         refused = [i for i in report.items if i.support == "refused"]
@@ -2243,11 +2241,10 @@ class Engine:
         return runtime
 
     async def _validate(self, runtime: c.Runtime, features: Mapping[str, c.FeatureSupport], spec: c.SessionSpec,
-                        model: str | None, effort: str | None, mode: str | None) -> Catalog | None:
-        """Refuse a change the runtime can't take; the catalog read for a
-        model or effort, else None."""
+                        changes: Mapping[str, Any]) -> Catalog | None:
+        model, effort, mode = (changes.get(k) for k in ("model", "effort", "permission_mode"))
         catalog = None
-        if model is not None or effort is not None:
+        if "model" in changes or effort is not None:
             try:
                 catalog = await self.catalogs.read(runtime)
             except c.RuntimeFailure as exc:
@@ -2255,8 +2252,8 @@ class Engine:
             if model is not None and catalog.model(model) is None:
                 raise SessionRefused("unsupported_model", f"{model} isn't one of {runtime.name}'s models: "
                                                           f"{', '.join(sorted(m.id for m in catalog.models))}.")
-            if effort is not None and catalog.problem(model or spec.model, effort) is not None:
-                efforts = catalog.efforts(model or spec.model)
+            if effort is not None and catalog.problem(changes.get("model", spec.model), effort) is not None:
+                efforts = catalog.efforts(changes.get("model", spec.model))
                 raise SessionRefused("unsupported_effort", f"Effort {effort} isn't offered here: "
                                                            f"{', '.join(efforts) or 'none'}.")
         if mode is not None:
