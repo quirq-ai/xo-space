@@ -1,11 +1,4 @@
-"""Capability ``oneshot_prompt``: one tool-free OpenCode completion (thread summaries).
-
-``opencode run --standalone --format json`` in an empty temp folder, with the prompt on stdin. Its own server
-reads a temp HOME, config and state folder, so none of the person's config, MCP servers, plugins, instructions
-or ~/.claude files load and their last-used model stays as it was; the config denies every tool. Logins and the
-model list come from the real data and cache folders. A title is given, so OpenCode's title agent makes no
-second call, and the session is deleted afterwards.
-"""
+"""Capability ``oneshot_prompt``: one tool-free OpenCode completion (thread summaries), isolated from the person's setup."""
 
 from __future__ import annotations
 
@@ -36,8 +29,6 @@ DELETE_TIMEOUT_S = 15
 TITLE = "XO summary"
 SCHEMA_NOTE = "\n\nReply with only a JSON object, no code fence, that matches this JSON schema:\n{schema}"
 _FENCE = re.compile(r"^```[a-zA-Z]*\s*\n(.*?)\n?```$", re.S)
-#: Live (tests/test_opencode_live.py): no tool offered, a call to one refused, no title or other call, the session deleted.
-VERIFIED = True
 
 
 def build_argv(binary: str, req: OneshotRequest, last_used: str | None = None) -> list[str]:
@@ -52,7 +43,7 @@ def build_argv(binary: str, req: OneshotRequest, last_used: str | None = None) -
 class OpencodeOneshot:
     def check(self) -> SupportReport:
         return SupportReport(items=(
-            SupportItem(feature="isolation", support="native" if VERIFIED else "emulated", enforced_by="cli",
+            SupportItem(feature="isolation", support="native", enforced_by="cli",
                         mechanism="opencode run --standalone with a temp HOME, config and state, every tool denied, "
                                   "in an empty folder; the session is deleted after",
                         note="no tools, no project, none of the person's config, MCP servers or instructions"),
