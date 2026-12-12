@@ -261,9 +261,9 @@ def setup_questions(catalog: Catalog) -> list:
         questions.append(dm.Choice(MODEL_ID, "If the message asks for new work, which model should do that work? A "
                                              "more capable model for hard work, a faster and lighter one for a small "
                                              "edit.", options))
-    if len(catalog.all_efforts()) >= MIN_OPTIONS:
+    if len(efforts := catalog.all_efforts()) >= MIN_OPTIONS:
         questions.append(dm.Choice(EFFORT_ID, "If the message asks for new work, how much effort does that work need?",
-                                   {e: effort_text(catalog, e) for e in catalog.all_efforts()}))
+                                   {e: effort_text(catalog, e) for e in efforts}))
     return questions
 
 

@@ -136,4 +136,5 @@ def test_merged_efforts_put_an_id_after_its_predecessor_and_a_lowest_one_first()
     from services.cowork_agent.adapters.contract import merged_efforts
     assert merged_efforts([("medium", "high"), ("low", "high")]) == ("low", "medium", "high")
     assert merged_efforts([("low", "high"), ("high", "max"), ("low", "medium")]) == ("low", "medium", "high", "max")
+    assert merged_efforts([("low", "high"), ("medium", "high"), ("low", "medium", "high")]) == ("low", "medium", "high")
     assert merged_efforts([]) == ()

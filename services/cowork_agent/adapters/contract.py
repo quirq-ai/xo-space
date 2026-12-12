@@ -56,17 +56,21 @@ def effort_id_ok(eid: object) -> bool:
 
 
 def merged_efforts(lists: Iterable[Iterable[str]]) -> tuple[str, ...]:
-    """Lowest-to-highest effort lists as one, each list's order kept: a new id goes after its predecessor in its
-    own list, and one with no predecessor (its list's lowest) goes first."""
-    out: list[str] = []
+    """Keep every CLI ordering, placing newly introduced levels first when tied."""
+    before: dict[str, set[str]] = {}
     for ids in lists:
-        at = 0
+        previous = None
         for eid in ids:
-            if eid in out:
-                at = out.index(eid) + 1
-            else:
-                out.insert(at, eid)
-                at += 1
+            parents = before.setdefault(eid, set())
+            if previous is not None and previous != eid:
+                parents.add(previous)
+            previous = eid
+    out = []
+    while before:
+        # Contradictory lists have no valid order. Break a cycle in first-seen order.
+        ready = next((eid for eid in reversed(before) if not before[eid].intersection(before)), next(iter(before)))
+        out.append(ready)
+        del before[ready]
     return tuple(out)
 
 

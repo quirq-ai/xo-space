@@ -58,7 +58,7 @@ class Catalog:
             default = next((m for m in self.models if m.is_default), None)
             if default is not None:
                 return self.options(default.id)
-            every = [self.options(m.id) for m in self.models if not m.cli_choice]
+            every = [m.effort_options for m in self.models if m.takes_effort and not m.cli_choice]
             first = {o.id: o for options in reversed(every) for o in options}
             return tuple(first[eid] for eid in merged_efforts([o.id for o in options] for options in every))
         found = self.model(model_id)
@@ -86,7 +86,7 @@ class Catalog:
 
     def all_efforts(self) -> tuple[Effort, ...]:
         """Every effort an offered model takes, lowest to highest as the models list them."""
-        return merged_efforts(self.efforts(m.id) for m in self.offered())
+        return merged_efforts(m.efforts for m in self.offered() if m.takes_effort)
 
     def effort_option(self, eid: str) -> EffortOption | None:
         """The first model's option with the id ``eid`` (its label and description)."""
@@ -131,8 +131,8 @@ class Catalog:
         rows = [m for m in self.models if not m.cli_choice]
         models = ", ".join(m.id if not m.name or m.name == m.id else f"{m.id} ({m.name})" for m in rows)
         every = self.all_efforts()
-        fewer = [f"{m.id} takes no effort" if not self.efforts(m.id) else f"{m.id} only {', '.join(self.efforts(m.id))}"
-                 for m in rows if set(self.efforts(m.id)) != set(every)]
+        fewer = [f"{m.id} takes no effort" if not levels else f"{m.id} only {', '.join(levels)}"
+                 for m in rows if set(levels := m.efforts if m.takes_effort else ()) != set(every)]
         return (f"the models {models or 'none'}, at effort {', '.join(every) or 'none'}"
                 + (f" ({'; '.join(fewer)})" if fewer else ""))
 
