@@ -213,7 +213,7 @@ async def routed_intelligence(runtime: c.Runtime, chosen: Intelligence, *, refus
         wrong = (f"The model {chosen.model} isn't one of {catalog.agent}'s" if problem == "unsupported_model" else
                  f"Effort {chosen.effort} isn't offered with {chosen.model or 'the default model'}")
         return Intelligence(), f"{wrong}, {ON_DEFAULT}; {catalog.agent} offers {catalog.describe()}."
-    return Intelligence(*catalog.running(chosen.model, chosen.effort)), None
+    return Intelligence(*catalog.running(chosen.model, chosen.effort)).informed(catalog), None
 
 
 #: How long a coordinator's tool listing, or a decision model's routing,
@@ -472,12 +472,7 @@ class Chats:
                                            comms=server_for(role)), runtime.features())
 
     async def _due(self, chat: Mapping[str, Any], session_id: str) -> str | None:
-        """Why the live coordinator should be replaced now (``recycle.reason``),
-        or None; never while it is busy (a turn, a held call, a sub-agent),
-        its input hasn't ended, or it is paused. Reads the store and the
-        runtime's feature list, and for a pinned model the catalog (bounded;
-        when it can't be read now, the prompt and settings aren't judged
-        changed)."""
+        """Check the role fingerprint between turns. Model and effort are outside it."""
         session = await self.engine.get_session(session_id)
         if session["state"] not in recycle.BETWEEN_INPUTS or session["paused"]:
             return None             # a paused one waits for the person (the loop breaker), with its wakes
@@ -485,11 +480,10 @@ class Chats:
         agent_changed = bool(pin.get("agent")) and pin["agent"] != session["agent"]
         runtime = self.engine.runtime(session["agent"])
         changed = False
-        intelligence = await self._pinned(session["agent"], pin) if runtime is not None else None
-        if intelligence is not None:
+        if runtime is not None:
             stored = await self.engine.store.read(lambda conn: conn.execute(
                 "SELECT spec FROM sessions WHERE id = ?", (session_id,)).fetchone()[0])
-            fresh = self._preset(chat, session["agent"], runtime, intelligence)
+            fresh = self._preset(chat, session["agent"], runtime, Intelligence())
             changed = fresh.fingerprint != presets.fingerprint(spec_from_json(stored))
         features = runtime.features() if runtime is not None else None
 
@@ -569,7 +563,8 @@ class Chats:
         agent, runtime, runtime_note = await self.choose_runtime(chat, agent, THREAD_PURPOSE)
         intelligence, note = await routed_intelligence(runtime, chosen, refuse_wrong=refuse_wrong, unchosen=unchosen,
                                                      catalogs=self.engine.catalogs)
-        intelligence = await self._informed(agent, intelligence)
+        if intelligence.efforts is None and chosen.model is None and chosen.effort is None:
+            intelligence = await self._informed(agent, intelligence)
 
         def effective(conn) -> str:
             return permissions or chat_permissions(conn, chat["id"]) or DEFAULT_SETTING
@@ -660,17 +655,17 @@ class Chats:
         return await self.catalog(default_runtime(), THREAD_PURPOSE, bounded=bounded)
 
     async def catalog(self, agent: str, purpose: str, *, bounded: bool = False) -> Catalog:
-        """``agent``'s catalog (``ChatRefused`` when it can't be read now). ``bounded``, for what only informs: while
-        the read shared per agent runs, the list the runtime saved last run, else at most ``CATALOG_WAIT_S``."""
+        """Bound informational reads by one deadline, including the saved lookup."""
         runtime = self._runtime(agent, purpose)
         if not bounded:
             return await read_catalog(runtime, self.engine.catalogs)
         read = self._shared_read(agent, runtime)
-        if not read.done():
-            with contextlib.suppress(c.RuntimeFailure, TimeoutError):
-                return await asyncio.wait_for(self.engine.catalogs.read(runtime, saved=True), CATALOG_WAIT_S)
         try:
-            outcome = await asyncio.wait_for(asyncio.shield(read), CATALOG_WAIT_S)
+            async with asyncio.timeout(CATALOG_WAIT_S):
+                if not read.done():
+                    with contextlib.suppress(c.RuntimeFailure):
+                        return await self.engine.catalogs.read(runtime, saved=True)
+                outcome = await asyncio.shield(read)
         except TimeoutError:
             raise ChatRefused("catalog_slow", f"{agent}'s models weren't read within {CATALOG_WAIT_S:g} s",
                               status=503) from None
@@ -687,35 +682,6 @@ class Chats:
                 raise EngineUnavailable("engine_not_running", "Storm's chats have stopped; retry shortly.")
             self._catalog_reads[agent] = read
         return read
-
-    def warm_catalogs(self) -> asyncio.Task | None:
-        """Read every allowed, signed-in runtime's catalog in the background at start, each bounded; failures are logged."""
-        return self.spawn(self._warm_catalogs(), "catalog-warm")
-
-    async def _warm_catalogs(self) -> None:
-        policy = await self.runtime_policy(None)
-        for agent in runtime_providers():       # one at a time, each at most CATALOG_WAIT_S; a slow read goes on
-            if policy.permits(agent) and self.engine.runtime(agent) is not None:
-                try:
-                    await self._warm_catalog(agent)
-                except Exception:               # one CLI's surprise doesn't stop the others' warm
-                    log.exception("storm chats: %s's catalog warm failed", agent)
-
-    async def _warm_catalog(self, agent: str) -> None:
-        purpose = "read its models"
-        try:
-            runtime = self._runtime(agent, purpose)
-            info = await runtime.describe()
-            if info.cli_path and info.logged_in:
-                outcome = await asyncio.wait_for(asyncio.shield(self._shared_read(agent, runtime)), CATALOG_WAIT_S)
-                if isinstance(outcome, ChatRefused):
-                    raise outcome
-        except TimeoutError:
-            pass                                # the shared read runs on and is kept
-        except ChatRefused as exc:
-            log.info("storm chats: %s's catalog wasn't warmed (%s): %s", agent, exc.code, exc.message)
-        except (ServiceError, c.RuntimeFailure) as exc:
-            log.info("storm chats: %s's catalog wasn't warmed: %s", agent, exc)
 
     @staticmethod
     async def _catalog_outcome(runtime: c.Runtime, catalogs: Catalogs) -> Catalog | ChatRefused:

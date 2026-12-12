@@ -210,8 +210,10 @@ class CatalogToolTests(SetupTestCase):
         chat = await self.chats.project("demo")
         token = await self.token(await self.coordinator(chat))
         root = await self.owner_message(chat, "Task")
-        started = await self.call(token, "create_task", message_id=root["id"], title="T", instructions="x",
-                                  model="big", effort="max")
+        with mock.patch.object(self.kit.engine.catalogs, "read", wraps=self.kit.engine.catalogs.read) as reads:
+            started = await self.call(token, "create_task", message_id=root["id"], title="T", instructions="x",
+                                      model="big", effort="max")
+            self.assertEqual(reads.await_count, 1)
         spec = json.loads(self.rows("SELECT spec FROM sessions WHERE id = ?", (started["session_id"],))[0][0])
         self.assertEqual((spec["model"], spec["effort"]), ("big", "max"))
         self.assertNotIn("note", started)
@@ -360,6 +362,14 @@ class PersonsPinTests(SetupTestCase):
         started = await self.call(token, "create_task", message_id=root["id"], title="T", instructions="x",
                                   **CHOICE)
         return chat, root["id"], started["session_id"]
+
+    async def test_role_comparison_does_not_probe_models(self):
+        await self.boot()
+        chat = await self.project()
+        existing = await self.coordinator(chat)
+        with mock.patch.object(self.kit.engine.catalogs, "read", wraps=self.kit.engine.catalogs.read) as reads:
+            await self.chats.recycle_if_due(chat)
+            reads.assert_not_called()
 
     async def test_a_chat_pinned_to_a_model_that_takes_no_effort_runs_its_coordinator_with_none(self) -> None:
         await self.boot()

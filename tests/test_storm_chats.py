@@ -4,7 +4,6 @@ the person's Allow, new projects announced, pins, pauses and memory."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import stat
@@ -14,7 +13,6 @@ from unittest import mock
 import services.decision_models as dm
 from services import project_management
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.storm import runtime_policy
 from services.cowork_agent.storm.chats import ChatRefused, memory, router
 from services.cowork_agent.storm.engine.catalog import Catalog
 from services.decision_models import keys
@@ -220,29 +218,6 @@ class ChatRouteTests(CommsTestCase):
             for effort in ("ultra", "minimal"):
                 pinned = await self.http.patch(f"/api/chat/chats/{chat['id']}", json={"model": "haiku", "effort": effort})
                 self.assertEqual((pinned.status_code, pinned.json()["pin"]["effort"]), (200, effort), pinned.text)
-
-    async def test_start_warms_each_allowed_signed_in_runtimes_catalog_in_the_background(self) -> None:
-        def runtime(logged_in=True, broken=False):
-            r = mock.Mock()
-            r.describe = mock.AsyncMock(side_effect=c.RuntimeFailure("cli_missing", "gone") if broken else None,
-                                        return_value=c.RuntimeInfo(cli_path="x", cli_version="1", logged_in=logged_in))
-            return r
-        runtimes = {"a": runtime(), "b": runtime(logged_in=False), "c": runtime(broken=True), "d": runtime(),
-                    "e": runtime()}
-        read = mock.AsyncMock(side_effect=lambda rt, catalogs: (_ for _ in ()).throw(
-            ChatRefused("runtime_unavailable", "down", status=503)) if rt is runtimes["e"] else None)
-        with mock.patch("services.cowork_agent.storm.chats.runtime_providers", return_value=[*runtimes, "f"]), \
-                mock.patch.object(self.kit.engine, "runtime", side_effect=runtimes.get), \
-                mock.patch.object(self.chats, "runtime_policy", mock.AsyncMock(
-                    return_value=runtime_policy.Policy(allowed=("a", "b", "c", "e", "f")))), \
-                mock.patch("services.cowork_agent.storm.chats.read_catalog", read):
-            task = self.chats.warm_catalogs()
-            self.assertFalse(task.done())                       # never holds the start
-            await task
-            while [t for t in self.chats._tasks if "catalog-warm" in t.get_name()]:
-                await asyncio.sleep(0.01)
-        self.assertEqual([call.args[0] for call in read.await_args_list], [runtimes["a"], runtimes["e"]])  # in turn
-        self.assertTrue(all(call.args[1] is self.kit.engine.catalogs for call in read.await_args_list))
 
     async def test_continue_thread_takes_ultra(self) -> None:
         url = "/api/chat/chats/cht_none/threads/1.0/continue"
