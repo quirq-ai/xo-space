@@ -50,7 +50,7 @@ def workspace() -> str | None:
 
 
 def logged_in() -> bool:
-    return not _free_models_off() or bool(active_logins()) or bool(model_servers.saved())
+    return not _free_models_off() or bool(active_logins()) or bool(model_servers.configured())
 
 
 def command(action: str) -> dict | None:

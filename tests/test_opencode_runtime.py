@@ -493,6 +493,7 @@ def test_probe_does_not_assign_substituted_efforts(monkeypatch, home):
 
 def test_probe_reads_efforts_per_model(monkeypatch, home):
     from unittest.mock import patch
+    monkeypatch.setenv("OPENCODE_DISABLE_FREE_MODELS", "1")
     ms = runtime_module.model_servers
     with patch.object(ms, "keys", wraps=ms.keys) as keys:
         deepseek, mimo = models_of(monkeypatch, home, probe_per_model())

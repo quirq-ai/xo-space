@@ -127,7 +127,7 @@ async def _kind(client: httpx.AsyncClient, base_url: str, key: str | None = None
 
 
 async def detect() -> list[dict]:
-    taken = {server["base_url"] for server in await asyncio.to_thread(_read)}
+    taken = {server["base_url"] for server in await asyncio.to_thread(configured)}
     urls = [url for url in KNOWN if url not in taken]
     async with _client(1) as client:
         kinds = await asyncio.gather(*(_kind(client, url) for url in urls))
@@ -301,7 +301,7 @@ def _keys_path():
     return secrets_dir() / "opencode-model-servers.env"
 
 
-def _read() -> list[dict]:
+def configured() -> list[dict]:
     try:
         return json.loads(_path().read_text(encoding="utf-8"))["servers"]
     except (OSError, ValueError, KeyError):
@@ -315,7 +315,7 @@ def saved() -> list[dict]:
 def snapshot() -> tuple[list[dict], dict[str, str]]:
     with _lock:
         env = keys()
-        servers = [{**s, "provider_id": "xo-" + s["name"], "has_key": key_env(s["name"]) in env} for s in _read()]
+        servers = [{**s, "provider_id": "xo-" + s["name"], "has_key": key_env(s["name"]) in env} for s in configured()]
     return servers, env
 
 
@@ -379,7 +379,7 @@ def _check_owner(servers: list[dict], name: str, base_url: str) -> None:
 
 def _store(name: str, entry: dict, key: str | None) -> None:
     with _lock:
-        current = _read()
+        current = configured()
         _check_owner(current, name, entry["base_url"])
         servers = [s for s in current if s["name"] != name] + [entry]
         env = keys()
@@ -402,7 +402,7 @@ async def save(name: str, base_url: str, key: str | None, models: list[str] | No
     _check_name(name)
     base_url = normalize_base_url(base_url)
     _check_models(models)
-    current = await asyncio.to_thread(_read)
+    current = await asyncio.to_thread(configured)
     _check_owner(current, name, base_url)
     if key is None and any(s["name"] == name for s in current):
         key = (await asyncio.to_thread(keys)).get(key_env(name))
@@ -439,7 +439,7 @@ async def save(name: str, base_url: str, key: str | None, models: list[str] | No
 def remove(name: str) -> None:
     _check_name(name)
     with _lock:
-        current = _read()
+        current = configured()
         servers = [s for s in current if s["name"] != name]
         if len(servers) == len(current):
             raise ModelServerError("not_found", f"No saved server named {name}.", 404)
