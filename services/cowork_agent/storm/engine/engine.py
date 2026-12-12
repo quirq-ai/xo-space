@@ -2243,7 +2243,8 @@ class Engine:
                         changes: Mapping[str, Any]) -> Catalog | None:
         model, effort, mode = (changes.get(k) for k in ("model", "effort", "permission_mode"))
         catalog = None
-        if "model" in changes or effort is not None:
+        carried = "model" in changes and "effort" not in changes and spec.effort is not None
+        if model is not None or effort is not None or carried:
             try:
                 catalog = await self.catalogs.read(runtime)
             except c.RuntimeFailure as exc:

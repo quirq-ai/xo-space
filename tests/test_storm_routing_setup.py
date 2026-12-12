@@ -434,6 +434,10 @@ class PersonsPinTests(SetupTestCase):
         self.assertTrue(cleared["effort_reset"]["applied"])
         self.assertEqual(cleared["pin"], {"agent": None, "model": None, "effort": "high"})
         self.assertEqual({k: cleared["effort_reset"][k] for k in ("from", "to")}, {"from": "max", "to": "high"})
+        with mock.patch.object(self.kit.engine.catalogs, "read", wraps=self.kit.engine.catalogs.read) as read:
+            await self.patch(f"/api/chat/chats/{chat['id']}", {"model": None, "effort": None})
+            read.assert_not_called()
+        self.assertEqual(self.runs(coordinator), (None, None))
 
     async def test_a_chat_pin_whose_catalog_cant_be_read_builds_as_today(self) -> None:
         await self.boot()
