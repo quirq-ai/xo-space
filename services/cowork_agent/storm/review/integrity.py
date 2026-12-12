@@ -806,7 +806,13 @@ class Inspection:
         return not self.failures and all(ch.change != UNREADABLE_ENTRY for ch in self.changes)
 
 
+_config_digests: dict[str, str] = {}
+
+
 async def _config_entry(folder: Path, entry: Entry) -> Entry:
+    # The raw fingerprint includes mode. Retain only hashes of successful parses.
+    if canonical := _config_digests.get(entry.sha256):
+        return replace(entry, sha256=canonical, raw=entry.sha256, config_bytes=None)
     code, out = await git_bytes(folder, "config", "--file", "-", "--no-includes", "-z", "--list",
                                 input=entry.config_bytes)
     if code:
@@ -828,7 +834,10 @@ async def _config_entry(folder: Path, entry: Entry) -> Entry:
             if name == b"merge" or (name in (b"remote", b"pushremote") and value in remotes):
                 continue
         digest.update(record + b"\0")
-    return replace(entry, sha256="git:" + digest.hexdigest(), raw=entry.sha256, config_bytes=None)
+    if len(_config_digests) >= 128:
+        _config_digests.pop(next(iter(_config_digests)))
+    canonical = _config_digests[entry.sha256] = "git:" + digest.hexdigest()
+    return replace(entry, sha256=canonical, raw=entry.sha256, config_bytes=None)
 
 
 async def inspect(folder: Path, watch: Watch, *, base_commit: str | None,

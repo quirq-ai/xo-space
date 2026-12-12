@@ -214,6 +214,13 @@ class WorktreeCorpus(Case):
 class GitOwnCorpus(Case):
     """git's own files: a hash snapshot taken when the worktree is made."""
 
+    async def test_unchanged_config_is_parsed_only_once(self):
+        sh(self.project, "config", "review.test", str(self.root))
+        with mock.patch.object(i, "git_bytes", wraps=i.git_bytes) as git:
+            baseline = await self.baseline(self.project, worktree=False)
+            self.assertEqual(await self.changes(self.project, baseline, worktree=False), {})
+            self.assertEqual(sum("config" in call.args for call in git.await_args_list), 1)
+
     async def test_tracking_changes_in_a_sibling_worktree_are_silent(self) -> None:
         tree = self.tree()
         remote = self.root / "origin.git"
