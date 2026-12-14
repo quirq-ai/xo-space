@@ -78,7 +78,7 @@ WORKING = ("starting", "running", "waiting_on_person", "stopping")
 #: A thread's calls that report back up the line, as a reply does.
 REPORTS = ("report", "submit_result")
 #: A thread's calls the owner sees (an ``ask`` to the founder too): what answers the owner's words.
-OWNER_ANSWERS = ("reply", "react", "no_reply_needed")
+OWNER_ANSWERS = ("reply", "react", "no_reply_needed", "share_files")
 #: The reply gate's words when the owner's words reached a thread and none of its calls reached the owner.
 OWED_TEXT = ("[xo-reply-gate] The owner is waiting on “{quote}”, and none of your calls reached them: submit_result, "
              "report and update_status don't. Answer them now with reply (where things stand is enough if you're "
@@ -149,8 +149,9 @@ class Lifecycle:
             if GATE_REASON not in found["reasons"] and not found["retired"]:
                 await engine.write(lambda w: (_ended(w, found), self._gate(w, found, last)))
                 return
-            failed = True
-            found["unanswered"] = True
+            if not found["nudged"]:     # a silent answer to the owner nudge: the input before it was answered
+                failed = True
+                found["unanswered"] = True
         if role == "thread":
             # The card: stopped is the input's last turn, or a Stop after it; a thread that handed a question
             # to its coordinator is waiting on it, whatever its checklist says.
@@ -205,8 +206,6 @@ class Lifecycle:
             gone = rows.deleted(w, chat_id, ts)
             if gone is not None and gone[1] is not None:
                 return                  # purged: its session's retirement ends no input worth a card
-            if nudge:
-                self._gate(w, found, turn_id)       # the owner's words went unanswered: once, on top of the usual end
             items = w.execute("SELECT title, blocking FROM review_items WHERE chat_id = ? AND thread_ts = ? "
                               "AND state = 'open' ORDER BY seq", (chat_id, ts)).fetchall()
             card = cards.card(thread=thread, replies=found["replies"], failed=failed, error=error,
@@ -226,6 +225,8 @@ class Lifecycle:
                     rows.answer_taken(w, sender=coordinator, receiver=found["session_id"])
             if not stopped:
                 _idle(w, found)
+            if nudge:                   # after _idle, which reads a queued wake as the thread still working
+                self._gate(w, found, turn_id)       # the owner's words went unanswered: once, on top of the usual end
         await self.chats.engine.write(apply)
 
     # ── a turn started, a session paused ─────────────────────────────────
@@ -293,10 +294,13 @@ def _input(conn, session_id: str, *, unheard: bool = False) -> dict[str, Any] | 
     taken = conn.execute(f"SELECT id, reason FROM wakes WHERE turn_id IN ({marks})", ids).fetchall()
     # The forwards an input that only met the reply gate took: the gate's own input answers them.
     gated: list[str] = []
+    nudged = False
     if any(r == GATE_REASON for _w, r in taken):
-        before = conn.execute("SELECT json_extract(data, '$.turns') FROM events WHERE session_id = ? AND "
-                              "type = 'input.ended' ORDER BY seq DESC LIMIT 1", (session_id,)).fetchone()
+        before = conn.execute("SELECT json_extract(data, '$.turns'), json_extract(data, '$.answered') FROM events "
+                              "WHERE session_id = ? AND type = 'input.ended' ORDER BY seq DESC LIMIT 1",
+                              (session_id,)).fetchone()
         earlier = json.loads(before[0]) if before and before[0] else []
+        nudged = role == "thread" and bool(before and before[1])    # the gate was the owner nudge
         if earlier:
             gated = [w.removeprefix("deleg:") for (w,) in conn.execute(
                 f"SELECT id FROM wakes WHERE turn_id IN ({', '.join('?' * len(earlier))}) AND id LIKE 'deleg:%'",
@@ -316,7 +320,7 @@ def _input(conn, session_id: str, *, unheard: bool = False) -> dict[str, Any] | 
             "hops": [w.removeprefix("deleg:") for w, _r in taken if w.startswith("deleg:")], "gated_hops": gated,
             "decided": [w.split(":")[1] for w, r in taken if r == "review-answered"],
             "errors": [t["error"] for t in turns if t["error"]], "answered": any(_answers(c) for c in calls),
-            "unanswered": False, "stopped": stopped, "owed": owed}
+            "unanswered": False, "stopped": stopped, "owed": owed, "nudged": nudged}
 
 
 def _ended(w: Writes, found: Mapping[str, Any]) -> None:
@@ -448,7 +452,7 @@ def _owner_message(conn, wake_ids: Sequence[str], chat_id: str, thread_ts: str |
 # Something will wake the thread again, so its answer to the owner can wait for it.
 def _still_working(conn, session_id: str, chat_id: str, thread_ts: str | None) -> bool:
     checks = (
-        ("SELECT 1 FROM wakes WHERE session_id = ? AND state = 'queued' LIMIT 1", (session_id,)),
+        ("SELECT 1 FROM wakes WHERE session_id = ? AND state IN ('queued', 'taken') LIMIT 1", (session_id,)),
         ("SELECT 1 FROM runs WHERE session_id = ? AND background = 1 AND state IN ('running', 'waiting') LIMIT 1",
          (session_id,)),
         ("SELECT 1 FROM hops WHERE from_session = ? AND kind = 'ask' AND state <> 'answered' LIMIT 1", (session_id,)),

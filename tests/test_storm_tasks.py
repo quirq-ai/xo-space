@@ -886,11 +886,17 @@ class WakeTests(_Project):
         self.assertEqual(self.rows("SELECT count(*) FROM events WHERE type = 'turn.unanswered'"), [(0,)])
         self.assertNotEqual(self.last_card(), "failed")
 
-    async def test_react_or_no_reply_needed_answers_the_owner(self) -> None:
+    async def test_a_call_the_owner_sees_answers_the_owner(self) -> None:
         await self.input(during=lambda: self.call(self.th_token, "reply", text="On it."))
+        (self.folder / "notes.md").write_text("# Notes")
+
+        async def shared(_said) -> None:
+            await self.call(self.th_token, "share_files", paths=["notes.md"], caption="The notes.")
+            await self.call(self.th_token, "submit_result", summary="Wrote the notes.")
         answers = {
             "react": lambda said: self.call(self.th_token, "react", message_id=said["id"], emoji="👍"),
             "no_reply_needed": lambda _said: self.call(self.th_token, "no_reply_needed", reason="a duplicate"),
+            "share_files": shared,
             "ask": lambda _said: self.call(self.th_token, "ask", to="founder", kind="question", title="Which URL?",
                                            why="Two are linked from the docs.", blocking=True),
         }
@@ -917,6 +923,23 @@ class WakeTests(_Project):
                                    (self.th,)), [(0,)])
         self.assertEqual(self.rows("SELECT count(*) FROM events WHERE type = 'turn.unanswered'"), [(0,)])
         self.assertNotEqual(self.last_card(), "failed")
+
+    async def test_a_silent_answer_to_the_owner_nudge_fails_nothing(self) -> None:
+        await self.input(during=lambda: self.call(self.th_token, "reply", text="On it."))
+        await self.owner_says("Is it deployed?")
+        await self.input(during=lambda: self.call(self.th_token, "submit_result", summary="Deployed."))
+        await self.input()                                          # the nudge, answered in plain text
+        self.assertEqual(len(self.gates()), 1)
+        self.assertEqual(self.rows("SELECT count(*) FROM events WHERE type = 'turn.unanswered'"), [(0,)])
+        self.assertNotEqual(self.last_card(), "failed")
+        self.assertEqual(self.rows("SELECT count(*) FROM wakes WHERE id LIKE 'status:%'"), [(0,)])
+
+    async def test_a_nudged_brief_still_wakes_the_coordinator_when_it_goes_quiet(self) -> None:
+        before = self.coordinator_wakes()
+        await self.input(during=lambda: self.call(self.th_token, "update_status", text="○ Fix the login page"))
+        [(brief,)] = self.rows("SELECT id FROM hops WHERE kind = 'brief'")
+        self.assertEqual(len(self.gates()), 1)
+        self.assertEqual(self.coordinator_wakes(), [*before, f"idle:{brief}"])
 
     async def test_a_silent_owner_input_gets_the_owner_nudge(self) -> None:
         await self.input()                                          # the brief, on the owner's message
@@ -947,6 +970,12 @@ class WakeTests(_Project):
             "a queued wake": (lambda: self.kit.engine.write(lambda w: w.wake(self.th, Wake(
                 id="msg:cmsg_queued", text="x", priority="later", reason="message", origin="person"))),
                 lambda: sql("UPDATE wakes SET state = 'consumed' WHERE id = 'msg:cmsg_queued'")),
+            "a wake the next turn took": (lambda: self.kit.engine.write(lambda w: (w.wake(self.th, Wake(
+                id="msg:cmsg_taken", text="x", priority="now", reason="message", origin="person")), w.execute(
+                "INSERT INTO turns (id, session_id, epoch, origin, status, started_at) VALUES "
+                "('turn_next', ?, 1, 'wake', 'running', ?)", (self.th, w.now)), w.execute(
+                "UPDATE wakes SET state = 'taken', turn_id = 'turn_next' WHERE id = 'msg:cmsg_taken'"))),
+                lambda: sql("UPDATE wakes SET state = 'consumed' WHERE id = 'msg:cmsg_taken'")),
             "an armed timer": (lambda: sql(
                 "INSERT INTO timers (id, kind, chat_id, role, thread_ts, due_at, note, state, asked_by, request_key, "
                 "created_at, updated_at) VALUES ('tmr_ci', 'at', ?, 'thread', ?, '2099-01-01T00:00:00Z', 'Check CI', "
