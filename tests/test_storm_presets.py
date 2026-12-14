@@ -286,6 +286,15 @@ class PluggableTests(unittest.TestCase):
                         self.assertEqual((params["approvalPolicy"], params["sandbox"], params["approvalsReviewer"]),
                                          ("on-request", "workspace-write", "auto_review"))
 
+    def test_the_thread_prompt_and_the_gate_name_the_same_owner_answers(self) -> None:
+        from services.cowork_agent.storm.chats import lifecycle
+        text = resources.files("services.cowork_agent.storm.presets").joinpath("prompts/thread.md").read_text(
+            encoding="utf-8")
+        self.assertIn("that includes a reply, or no_reply_needed when nothing is owed", text)
+        self.assertLessEqual({"reply", "no_reply_needed"}, set(lifecycle.OWNER_ANSWERS))
+        self.assertTrue(all(name in lifecycle.OWED_TEXT for name in ("reply", "no_reply_needed")))
+        self.assertIn("you are the thread it asked for", text)
+
     def test_the_prompts_name_no_cli_and_no_cli_tool(self) -> None:
         agents = [m.name for m in all_agents()]
         qualified = re.compile(r"mcp__|xo_comms\.|call_mcp_tool|view_file|spawn_agent|\b(Bash|Grep|Glob|WebFetch|TodoWrite)\b")
