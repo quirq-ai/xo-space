@@ -182,6 +182,19 @@ def test_the_role_file_keeps_its_path_across_processes(home):
     assert runtime_module.role_file("cse_other") != runtime_module.role_file("cse_oc")
 
 
+def test_the_role_file_goes_with_its_session_folder(home):
+    from services.cowork_agent.storm.store.recovery import _clear_session_folders
+    gate = OpencodeGate()
+    try:
+        OpencodeRuntime()._write_session_files(spec(home, system_prompt=c.SystemPrompt(text="You are a thread.")),
+                                               gate, [], "cse_oc")
+    finally:
+        asyncio.run(gate.close())
+    assert runtime_module.role_file("cse_oc").is_file()
+    _clear_session_folders(runtime_module.run_dir(), survivors=[])
+    assert not runtime_module.role_file("cse_oc").exists()
+
+
 def test_open_writes_config_and_env(monkeypatch, home):
     monkeypatch.setenv("OPENROUTER_API_KEY", "or-secret")
     fake = installed(monkeypatch, home, cases.handshake(hello=True))

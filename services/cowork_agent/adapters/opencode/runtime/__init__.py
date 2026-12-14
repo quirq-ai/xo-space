@@ -7,7 +7,6 @@ import os
 import shutil
 import tempfile
 from dataclasses import replace
-from hashlib import sha256
 from pathlib import Path
 
 from services.cowork_agent.acp.runtime import AcpRuntime
@@ -33,9 +32,9 @@ MODEL_STATE = Path("opencode") / "model.json"
 COMMS_WAIT_S = 10
 
 
-# One role file per XO session: OpenCode reads a new path as new instructions, so a restart reuses this one.
+# One role file per session, in its run folder: OpenCode reads a new path as new instructions, so restarts reuse it.
 def role_file(session_id: str) -> Path:
-    return run_dir() / "opencode-roles" / f"{sha256(session_id.encode()).hexdigest()[:32]}.md"
+    return run_dir() / session_id / "opencode-role.md"
 
 
 class OpencodeRuntime(AcpRuntime):
