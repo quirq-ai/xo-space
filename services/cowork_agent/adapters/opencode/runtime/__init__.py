@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 
 from services.cowork_agent.acp.runtime import AcpRuntime
@@ -22,12 +23,19 @@ from services.cowork_agent.adapters.opencode.runtime.config import global_files,
 from services.cowork_agent.adapters.opencode.runtime.env import known_env, session_env
 from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
 from services.cowork_agent.adapters.opencode.runtime.session import UNLOADED, OpencodeSession, elicit, steer
+from services.storage.atomic_write import write_text_durable
+from services.storage.layout import run_dir
 
 PLUGIN = Path(__file__).with_name("plugin")
 MODELS_FAILURE_TTL_S = 30
 KEEP_WAITING_S = 5
 MODEL_STATE = Path("opencode") / "model.json"
 COMMS_WAIT_S = 10
+
+
+# One role file per XO session: OpenCode reads a new path as new instructions, so a restart reuses this one.
+def role_file(session_id: str) -> Path:
+    return run_dir() / "opencode-roles" / f"{sha256(session_id.encode()).hexdigest()[:32]}.md"
 
 
 class OpencodeRuntime(AcpRuntime):
@@ -109,12 +117,13 @@ class OpencodeRuntime(AcpRuntime):
         except (OSError, ValueError, KeyError, IndexError, TypeError):
             return None
 
-    def _write_session_files(self, spec, gate, servers):
+    def _write_session_files(self, spec, gate, servers, session_id):
         plugin = Path(shutil.copytree(PLUGIN, gate.folder / "plugin"))     # OpenCode loads a plugin directory, not a file
         role = role_text(spec)
-        prompt = gate.folder / "role.md" if role and not (spec.system_prompt and spec.system_prompt.mode == "replace") else None
+        prompt = role_file(session_id) if role and not (spec.system_prompt and spec.system_prompt.mode == "replace") else None
         if prompt:
-            prompt.write_text(role, encoding="utf-8")
+            prompt.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_text_durable(prompt, role)
         isolated = spec.isolation != "user"
         config = write_config(gate.folder, session_config(spec, plugin=plugin, prompt_file=prompt, role=role,
                                                           servers=servers), isolated=isolated)
@@ -138,7 +147,7 @@ class OpencodeRuntime(AcpRuntime):
             await gate.listen(review)
             gate.resources.enter_context(model_servers.protected(keys))
             env.update(keys)
-            env.update(await asyncio.to_thread(self._write_session_files, spec, gate, servers))
+            env.update(await asyncio.to_thread(self._write_session_files, spec, gate, servers, session_id))
             process = await host.launcher.spawn([binary, "acp"], cwd=spec.cwd, env=env, label=self.name)
         except BaseException:
             await gate.close()

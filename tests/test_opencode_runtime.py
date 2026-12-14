@@ -159,10 +159,27 @@ def test_replacement_prompt_writes_no_role_file(home):
     gate = OpencodeGate()
     try:
         role = c.SystemPrompt(text="inline", mode="replace")
-        OpencodeRuntime()._write_session_files(spec(home, system_prompt=role), gate, [])
-        assert not (gate.folder / "role.md").exists()
+        OpencodeRuntime()._write_session_files(spec(home, system_prompt=role), gate, [], "cse_oc")
+        assert not runtime_module.role_file("cse_oc").exists()
     finally:
         asyncio.run(gate.close())
+
+
+def test_the_role_file_keeps_its_path_across_processes(home):
+    # OpenCode keeps instructions as {path, content}: a new path re-sends the whole role mid-conversation.
+    session = spec(home, system_prompt=c.SystemPrompt(text="You are a thread."))
+    paths = []
+    for _process in range(2):
+        gate = OpencodeGate()
+        try:
+            OpencodeRuntime()._write_session_files(session, gate, [], "cse_oc")
+            [config] = gate.folder.rglob("opencode.jsonc")
+            paths.append(json.loads(config.read_text(encoding="utf-8"))["instructions"])
+        finally:
+            asyncio.run(gate.close())
+    assert paths[0] == paths[1] == [str(runtime_module.role_file("cse_oc"))]
+    assert runtime_module.role_file("cse_oc").read_text(encoding="utf-8") == runtime_module.role_text(session)
+    assert runtime_module.role_file("cse_other") != runtime_module.role_file("cse_oc")
 
 
 def test_open_writes_config_and_env(monkeypatch, home):
