@@ -939,8 +939,9 @@ class GatewaySweep:
     """The outcome of one :func:`install_gateways` pass."""
 
     results: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # None when the sweep ran; otherwise which gate stopped it: "no_agents",
-    # "no_credential", "no_space" or "account_unavailable".
+    # None when the sweep ran; otherwise which gate stopped it: "no_agents" or
+    # "no_key" from install_gateways. The reconcile loop invents
+    # "account_unavailable" (retryable) when a sweep raises.
     skipped: Optional[str] = None
     # Whether waiting can help. Only an unreachable swarm changes on its own: the XO
     # credential is fixed at boot and the workspace id is injected by the pod.
