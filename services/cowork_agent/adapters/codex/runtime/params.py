@@ -34,12 +34,15 @@ COORDINATOR_ADDENDUM = ("You can't change files: XO denies edits and any command
 #: terminal tools only as examples, so the two can't drift apart. An early
 #: status update must not read as the turn's end (a thread once stopped
 #: after its opening checklist and did nothing).
+#: The role prompt, not this note, says what follows each call.
 TERMINAL_NOTE = ("End every turn with one of the calls your instructions above name for ending a turn (such as "
-                 "{tools}, or a call that hands the work on) as your last call, and say nothing after it. One "
-                 "such call is the whole ending: after a hand-off, don't add a chat message too. Calling one "
-                 "doesn't end the turn by itself: a status or checklist update before or during the work is not "
-                 "the end, so carry on with the work in the same turn. Only once the task is done, or there is "
+                 "{tools}, or a call that hands the work on) as your last call, and say nothing after it. Calling "
+                 "one doesn't end the turn by itself: a status or checklist update before or during the work is "
+                 "not the end, so carry on with the work in the same turn. Only once the task is done, or there is "
                  "nothing to do, make that last call and stop.")
+#: For coordinators only: the hand-offs that already post their own line in the chat.
+HANDOFF_NOTE = ("A hand-off that posts its own line in the chat (create_task's project_ack, forward_to_project's ack) "
+                "needs no chat message after it.")
 #: codex gives a sub-agent its parent's instructions and MCP servers (checked
 #: live on codex 0.164.0), where claude keeps comms to the root (``role:
 #: comms``). Only the prompt can keep a sub-agent off the comms tools.
@@ -124,6 +127,8 @@ def instructions(spec: SessionSpec, mode: str) -> str | None:
     terminal = [f"`{t}` on `{s.name}`" for s in spec.mcp_servers for t in s.terminal_tools]
     if terminal:
         parts.append(TERMINAL_NOTE.format(tools=", ".join(terminal)))
+        if spec.orchestration == "coordinator":
+            parts.append(HANDOFF_NOTE)
     comms = [f"`{s.name}`" for s in spec.mcp_servers if is_comms(s)]
     if comms:
         parts.append(SUBAGENT_NOTE.format(servers=" or ".join(comms)))

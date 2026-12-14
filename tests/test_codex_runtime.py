@@ -107,9 +107,13 @@ class ParamsTests(unittest.TestCase):
         # an opening status update isn't the turn's end (a codex thread once stopped after its checklist)
         self.assertNotIn("After a successful call", params["developerInstructions"])
         self.assertIn("doesn't end the turn by itself", params["developerInstructions"])
-        # the role prompt's hand-offs end a turn too, with no chat line after them
+        # the role prompt's hand-offs end a turn too; the role prompt, not this note, says what follows each call
         self.assertIn("calls your instructions above name for ending a turn", params["developerInstructions"])
-        self.assertIn("after a hand-off, don't add a chat message too", params["developerInstructions"])
+        self.assertNotIn("whole ending", params["developerInstructions"])
+        self.assertNotIn(p.HANDOFF_NOTE, params["developerInstructions"])
+        coordinator = p.instructions(c.SessionSpec(cwd="/w", orchestration="coordinator", mcp_servers=(comms,),
+                                                   system_prompt=c.SystemPrompt(text="role")), "deny_unasked")
+        self.assertGreater(coordinator.index(p.HANDOFF_NOTE), coordinator.index("doesn't end the turn by itself"))
         # codex hands a sub-agent these instructions and the comms server: only the root may use it
         self.assertIn("only you talk through `xo_comms`", params["developerInstructions"])
         self.assertNotIn("`composio`", params["developerInstructions"])
