@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -53,6 +54,13 @@ INSERT INTO events (ts, type, session_id, data) VALUES
 """
 
 
+# The day these measures were taken: retention counts its 30 days back from it, not from today.
+class _AuditDay(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return datetime(2026, 12, 1, tzinfo=tz)
+
+
 class AuditTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -73,7 +81,8 @@ class AuditTests(unittest.TestCase):
         return json.loads(out.getvalue())
 
     def test_the_measures_read_off_a_store(self) -> None:
-        report = self.run_audit("--since", "2026-11-11T00:00:00Z")
+        with patch.object(storm_audit, "datetime", _AuditDay):
+            report = self.run_audit("--since", "2026-11-11T00:00:00Z")
         self.assertEqual(report["store"]["schema_version"], SCHEMA_VERSION)
         self.assertEqual(report["turns_by_origin"]["all"]["by_origin"], {"injected": 2, "person": 1, "wake": 1})
         self.assertEqual(report["turns_by_origin"]["since"]["total"], 3)

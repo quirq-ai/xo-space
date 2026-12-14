@@ -478,6 +478,7 @@ def test_a_session_gets_only_the_names_read_at_start(monkeypatch, home):
         asked.append(set(names))
         raise RuntimeError("stop before spawn")
     monkeypatch.setattr(runtime_module, "base_env", stop)
+    monkeypatch.setattr(runtime, "binary", lambda: "opencode")      # CI has no OpenCode installed
     monkeypatch.setattr(runtime, "_current", lambda: asyncio.sleep(0))
     with pytest.raises(RuntimeError):
         asyncio.run(runtime.open(spec(home), ScriptedHost(), session_id="cse_oc"))
