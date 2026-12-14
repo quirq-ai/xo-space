@@ -120,8 +120,7 @@ def test_unreachable_has_the_fix(state):
     with serve(Servers()):
         result = asyncio.run(ms.check(OLLAMA, None))
     assert result["models"] == [] and result["fix"] == (
-        f"XO can't reach OpenAI-compatible server at {OLLAMA}. Start it, or check the address. "
-        "XO looks on the machine it runs on.")
+        f"XO can't reach OpenAI-compatible server at {OLLAMA}. Start it, or check the address.")
 
 
 def test_save_checks_only_selected_models_once(state):
@@ -180,7 +179,12 @@ def test_bad_name_refused(client, state):
         answer = client.put(f"/api/chat/runtimes/opencode/model-servers/{name}", json={"base_url": OLLAMA})
         assert answer.status_code == 400, name
     assert client.delete("/api/chat/runtimes/opencode/model-servers/Bad").status_code == 400
-    assert client.post("/api/chat/runtimes/opencode/model-servers/check", json={"base_url": "http://example.com/v1"}).status_code == 400
+
+
+def test_remote_host_accepted():
+    assert ms.normalize_base_url("https://GPU.example.ts.net/v1/") == "https://gpu.example.ts.net/v1"
+    assert ms.normalize_base_url("http://10.0.0.5:8000") == "http://10.0.0.5:8000/v1"
+    assert ms.normalize_base_url("http://localhost:11434") == OLLAMA
 
 
 def loads_on_try(window):

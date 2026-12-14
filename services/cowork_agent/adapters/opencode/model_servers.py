@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import re
 import threading
@@ -35,7 +34,7 @@ KNOWN = [f"http://127.0.0.1:{port}/v1" for port in PORTS.values()]
 # Each kind's own endpoint, and the field its answer must carry: a page served for every path is no kind.
 KIND_PROBES = [("ollama", "/api/version", "version", str), ("lmstudio", "/api/v0/models", "data", list),
                ("vllm", "/version", "version", str), ("llamacpp", "/props", "default_generation_settings", dict)]
-UNREACHABLE = "XO can't reach {title} at {base_url}. Start it, or check the address. XO looks on the machine it runs on."
+UNREACHABLE = "XO can't reach {title} at {base_url}. Start it, or check the address."
 SMALL_OLLAMA = ("Ollama runs {model} with a {n:,}-token window; agents need at least 65,536. "
                 "Set OLLAMA_CONTEXT_LENGTH=65536 and restart Ollama.")
 SMALL = "{title} runs {model} with a {n:,}-token window; agents need at least 65,536. Load it with a larger context."
@@ -61,7 +60,7 @@ class ModelServerError(ServiceError):
 
 def normalize_base_url(value: str) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > 2048:
-        raise ModelServerError("bad_address", "Enter a local HTTP or HTTPS server URL.")
+        raise ModelServerError("bad_address", "Enter an HTTP or HTTPS server URL.")
     value = value.strip()
     if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value):
         raise ModelServerError("bad_address", "The server URL cannot contain whitespace or control characters.")
@@ -73,17 +72,9 @@ def normalize_base_url(value: str) -> str:
             raise ValueError
     except ValueError:
         raise ModelServerError("bad_address", "Use an HTTP or HTTPS URL without credentials, a query, or a fragment.") from None
-    # Resolve localhost to a literal ourselves: a hosts-file change cannot send a saved key to another machine.
-    if host.lower().rstrip(".") == "localhost":
+    # localhost is saved as 127.0.0.1 so it matches the servers XO finds on its own.
+    if host.rstrip(".") == "localhost":
         host = "127.0.0.1"
-    else:
-        try:
-            address = ipaddress.ip_address(host)
-        except ValueError:
-            address = None
-        if address is None or not address.is_loopback:
-            raise ModelServerError("bad_address", "Local models must use localhost or a loopback IP address.")
-        host = str(address)
     if parsed.path.rstrip("/") not in {"", "/v1"}:
         raise ModelServerError("bad_address", "Use the server root or its /v1 URL, without /chat/completions.")
     authority = f"[{host}]" if ":" in host else host
@@ -101,7 +92,7 @@ def key_env(name: str) -> str:
 
 
 def _client(timeout: float) -> httpx.AsyncClient:
-    # No proxies and no redirects: a key stays on loopback.
+    # No proxies and no redirects: a key goes only to the host it was saved for.
     return httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False)
 
 
