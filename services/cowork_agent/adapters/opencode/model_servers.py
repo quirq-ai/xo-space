@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import re
 import threading
@@ -188,9 +189,19 @@ def _small_window_fix(kind: str, model: str, window: int) -> str | None:
     return (SMALL_OLLAMA if kind == "ollama" else SMALL).format(title=TITLES[kind], model=model, n=window)
 
 
-def _check_key(key: str | None) -> None:
+def _loopback(host: str | None) -> bool:
+    try:
+        return ipaddress.ip_address(host or "").is_loopback
+    except ValueError:
+        return False
+
+
+def _check_key(key: str | None, base_url: str) -> None:
     if key and (len(key) > 8192 or any(ord(c) < 32 or ord(c) > 126 for c in key) or key != key.strip(" '\"")):
         raise ModelServerError("bad_key", "A key is one line of printable ASCII, without a leading or trailing space or quote.")
+    # A key leaves this machine only over https.
+    if key and base_url.startswith("http://") and not _loopback(urlsplit(base_url).hostname):
+        raise ModelServerError("bad_address", "This server is on another machine and has a key, so use its https address.")
 
 
 def _check_models(models: list[str] | None) -> None:
@@ -218,7 +229,7 @@ def _listed(body) -> dict[str, dict]:
 
 async def listing(base_url: str, key: str | None, title: str, timeout: float) -> tuple[str | None, set[str]]:
     base_url = normalize_base_url(base_url)
-    _check_key(key)
+    _check_key(key, base_url)
     async with _client(timeout) as client:
         status, body = await _get(client, base_url + "/models", _auth(key))
     fix = _listing_fix(status, body, title, base_url)
@@ -227,7 +238,7 @@ async def listing(base_url: str, key: str | None, title: str, timeout: float) ->
 
 async def check(base_url: str, key: str | None, *, selected: list[str] | None = None) -> dict:
     base_url = normalize_base_url(base_url)
-    _check_key(key)
+    _check_key(key, base_url)
     async with _client(READ_TIMEOUT_S) as client:
         kind, (status, body) = await asyncio.gather(_kind(client, base_url, key),
                                                     _get(client, base_url + "/models", _auth(key)))
@@ -246,7 +257,7 @@ async def check(base_url: str, key: str | None, *, selected: list[str] | None = 
 
 async def try_model(base_url: str, key: str | None, model: str, *, kind: str | None = None) -> dict:
     base_url = normalize_base_url(base_url)
-    _check_key(key)
+    _check_key(key, base_url)
     _check_models([model])
     # max_tokens leaves room for a reasoning model to think before it calls the tool.
     request = {"model": model, "tools": [PING_TOOL], "tool_choice": "auto", "max_tokens": 1024,
@@ -397,7 +408,7 @@ async def save(name: str, base_url: str, key: str | None, models: list[str] | No
     _check_owner(current, name, base_url)
     if key is None and any(s["name"] == name for s in current):
         key = (await asyncio.to_thread(keys)).get(key_env(name))
-    _check_key(key)
+    _check_key(key, base_url)
     if models is not None:
         models = list(dict.fromkeys(models))
     try:

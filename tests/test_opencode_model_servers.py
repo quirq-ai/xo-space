@@ -360,6 +360,31 @@ def test_the_same_name_and_url_is_an_update_that_keeps_the_key(client, state):
     assert again.status_code == 200 and again.json()["has_key"] is True and len(ms.saved()) == 1
 
 
+def test_a_key_goes_to_another_machine_only_over_https(state):
+    calls = (lambda: ms.listing("http://10.0.0.5:8000", "k", "x", 1), lambda: ms.check("http://10.0.0.5:8000", "k"),
+             lambda: ms.try_model("http://gpu.example.com", "k", "m"), lambda: ms.save("lab", "http://10.0.0.5:8000", "k", None))
+    for call in calls:
+        with pytest.raises(ms.ModelServerError) as refused:
+            asyncio.run(call())
+        assert refused.value.code == "bad_address" and "https" in refused.value.message
+    assert ms.saved() == []
+
+
+def test_a_saved_key_is_not_reused_over_plain_http_elsewhere(client, state):
+    elsewhere = "http://10.0.0.5:8000/v1"
+    ms._store("lab", {"name": "lab", "base_url": elsewhere, "kind": "other", "title": "x", "models": []}, "k1")
+    answer = client.put(f"{BASE}/lab", json={"base_url": elsewhere, "models": ["m"]})
+    assert answer.status_code == 400 and answer.json()["detail"]["code"] == "bad_address"
+
+
+def test_plain_http_is_fine_on_this_machine_or_without_a_key(client, state):
+    with serve(other_server()):
+        assert client.put(f"{BASE}/lab", json={"base_url": "http://localhost:9999", "key": "k1"}).status_code == 200
+    for base_url in ("http://[::1]:8000/v1", "https://gpu.example.com/v1"):
+        ms._check_key("k", base_url)
+    ms._check_key(None, "http://10.0.0.5:8000/v1")
+
+
 def test_the_store_checks_the_owner_again_under_the_lock(state):
     entry = {"name": "lab", "base_url": OTHER, "kind": "other", "title": "x", "models": []}
     ms._store("one", {**entry, "name": "one"}, None)
