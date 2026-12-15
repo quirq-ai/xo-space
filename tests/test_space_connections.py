@@ -4,6 +4,8 @@ import re
 import unittest
 from pathlib import Path
 
+from services.cowork_agent.registry.adapter_registry import list_adapters
+
 ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT / "space_ui"
 # Shared core modules and connector styles retain the account-chip stamp.
@@ -11,7 +13,7 @@ UI = ROOT / "space_ui"
 # The shape of a cache stamp, never a particular value: a bump is a routine
 # change and must not fail a test. What is asserted is that the stamp is there.
 STAMP_RE = r"\d{8}-[a-z0-9]+"
-AGENTS = ("claude_code", "openclaw", "hermes", "codex", "antigravity")
+AGENTS = tuple(list_adapters())   # every agent the registry discovers, never a hand-kept list
 # en dash (U+2013) and em dash (U+2014) are banned in this repo; spelled as
 # escapes so this file passes its own check
 DASHES = "[\\u2013\\u2014]"

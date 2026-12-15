@@ -34,5 +34,6 @@ def find_binary(home: Path | None = None) -> str:
 
 SPEC = LifecycleSpec(title="Codex", binary=find_binary, logged_in=lambda: login.logged_in(codex_home()),
                      account=lambda: login.account_fingerprint(codex_home()),
-                     via_api_key=lambda: login.api_key_login(codex_home()), sign_in=SIGN_IN,
+                     via_api_key=lambda: login.api_key_login(codex_home()),
+                     email=lambda: login.signed_in_email(codex_home()), sign_in=SIGN_IN,
                      credential=login.credential, legacy=LEGACY)

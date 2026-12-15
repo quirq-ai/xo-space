@@ -19,23 +19,28 @@ from typing import Any, Mapping
 
 from services.cowork_agent.adapters.contract import SessionSpec
 
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
 #: The contract's modes.
-MODES = ("ask", "accept_edits", "plan", "deny_unasked", "auto", "auto_reviewed", "bypass")
+MODES = ("ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass")
 #: Modes in which a coordinator's workers would act unasked: refused for one.
-COORDINATOR_REFUSED = frozenset({"accept_edits", "auto", "auto_reviewed", "bypass"})
+COORDINATOR_REFUSED = frozenset({"accept_edits", "auto", "bypass"})
 
 
 def argv(binary: str, spec: SessionSpec, *, mode: str, resume: str | None, model: str | None,
-         effort: str | None, schema_file: str | None = None) -> list[str]:
+         effort: str | None, schema_file: str | None = None,
+         aliases: Mapping[str, str | None] | None = None, default_effort: str | None = None) -> list[str]:
     out = [binary, "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands"]
+    aliases = aliases or {}
+    level = effort or (default_effort if model not in aliases else None)     # a base model alone: its default level
+    alias = next((i for i, lv in aliases.items() if level and lv == level), None)
+    if alias:
+        model, effort = alias, None      # agy's own id for this model at this level
     if model:
         out += ["--model", model]
     if effort:
         out += ["--effort", effort]
     if mode == "plan":
         out += ["--mode", "plan"]
-    elif mode in ("auto", "auto_reviewed"):
+    elif mode == "auto":
         out += ["--mode", "auto"]
     elif mode == "bypass":
         out.append("--dangerously-skip-permissions")

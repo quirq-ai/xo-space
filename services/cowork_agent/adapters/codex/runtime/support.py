@@ -22,7 +22,6 @@ from services.cowork_agent.adapters.contract import (
 )
 
 AGENT = "codex"
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
 #: At what context size a coordinator on codex is replaced (storm W7), as
 #: (the window its turns report, tokens, basis): 40% of that window. codex
 #: compacts a thread's context on its own once its count reaches 90% of the
@@ -151,7 +150,7 @@ def _permission_mode(spec: SessionSpec) -> SupportItem:
         return _item("permissions.mode", mechanism, enforced_by="host",
                      note="every change and command a coordinator asks about reaches the host, which answers "
                           "with core's read-only policy")
-    if mode in ("auto", "auto_reviewed", "bypass"):
+    if mode in ("auto", "bypass"):
         return _item("permissions.mode", mechanism)
     return _item("permissions.mode", mechanism, enforced_by="host")
 
@@ -176,12 +175,12 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...]) -> FeatureLi
         "cwd": f(note="thread/start.cwd"),
         "add_dirs": f(unsupported, "no sandbox runs (§0.67): every folder is reachable already"),
         "model": f(note="thread/start.model; changes with the next turn/start"),
-        "effort": f(values=EFFORTS, note="turn/start.effort; codex's ultra has no contract value"),
+        "effort": f(note="turn/start.effort; each model lists its own efforts"),
         "system_prompt": f(values=("append", "replace"), note="developerInstructions / baseInstructions"),
         "tools": f(note="codex's own tools; explicit review modes send approval requests to XO"),
         "permissions": f(note="the mode selects the approval policy, reviewer and sandbox"),
-        "permissions.mode": f(values=p.MODES, note="auto uses codex's reviewer; auto_reviewed also uses XO policy "
-                                                   "on requests; bypass uses approvalPolicy never"),
+        "permissions.mode": f(values=p.MODES, note="auto uses codex's reviewer; bypass uses "
+                                                   "approvalPolicy never"),
         "permissions.auto": f(note="auto_review on workspace-write"),
         "permissions.sandbox": f(unsupported, "the mode sets the sandbox; codex takes no sandbox overrides"),
         "tools.deny": f(note="requests declined by this runtime; web search off in codex's config"),

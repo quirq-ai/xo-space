@@ -15,9 +15,8 @@ from tests.storm_engine_kit import Kit, message
 class PermissionModeTests(unittest.TestCase):
     def test_grok_meta_per_mode(self):
         runtime = storm.load_runtime("grok_build")
-        for mode, auto, yolo, enforced_by in (("auto", True, False, "cli"),
-                                              ("auto_reviewed", True, False, "hook"),
-                                              ("bypass", False, True, "cli")):
+        for mode, auto, yolo, enforced_by in (("auto", True, False, "cli"), ("bypass", False, True, "cli"),
+                                              ("ask", False, False, "hook")):
             with self.subTest(mode):
                 spec = c.SessionSpec(cwd="/work", permissions=c.PermissionPolicy(mode=mode))
                 self.assertEqual(runtime.session_meta(spec), {"autoMode": auto, "yoloMode": yolo})
@@ -28,12 +27,23 @@ class PermissionModeTests(unittest.TestCase):
 
     def test_acp_check_refuses_auto_for_coordinator(self):
         runtime = storm.load_runtime("grok_build")
-        for mode in ("auto", "auto_reviewed", "bypass"):
+        for mode in ("auto", "bypass"):
             with self.subTest(mode), self.assertRaises(c.SpecRefused) as caught:
                 runtime.check(c.SessionSpec(cwd="/work", orchestration="coordinator",
                                             tools=c.ToolPolicy(preset="read_only"),
                                             permissions=c.PermissionPolicy(mode=mode)))
             self.assertEqual(caught.exception.report.weakest("permissions.mode").support, "refused")
+
+
+class RunningTests(unittest.TestCase):
+    def test_a_cli_with_no_effort_option_reports_the_effort_it_was_launched_with(self):
+        from services.cowork_agent.acp.session import AcpSession
+        session = object.__new__(AcpSession)
+        session.spec = c.SessionSpec(cwd="/work", model="m", effort="high")
+        session._options, session._current_model = [], "m"
+        self.assertEqual(session.running(), ("m", "high"))
+        session.effort_option = "effort"
+        self.assertEqual(session.running(), ("m", None))       # it has one: what the CLI says, nothing else
 
 
 class ObservationTests(unittest.TestCase):
@@ -69,3 +79,21 @@ class AcpEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(event.data["retryable"])
         self.assertIn("didn't run XO's tool-guard hook", event.data["error"])
         self.assertNotIn("turn.started", kit.recorder.types(sid))
+
+    async def test_in_auto_and_skip_the_cli_runs_without_xo_s_hook(self):
+        for mode in ("auto", "bypass"):
+            with self.subTest(mode):
+                kit = Kit()
+                runtime = storm.load_runtime("grok_build")
+                fake = install("grok_build", kit.root / "bin", acp_native.cases()["own_mode"]())
+                try:
+                    with mock.patch.dict(os.environ, {runtime.path_env: str(fake.path)}):
+                        engine = await storm.boot(providers=("grok_build",), listeners=[kit.recorder])
+                        kit.engine = engine
+                        spec = c.SessionSpec(cwd=str(kit.work), permissions=c.PermissionPolicy(mode=mode))
+                        sid = await engine.create_session(spec, agent="grok_build", role="plain", preset="plain_chat")
+                        await engine.deliver(sid, message(1, "hello"))
+                        await asyncio.wait_for(kit.recorder.seen("turn.finished", session_id=sid), 20)
+                finally:
+                    await kit.close()
+                self.assertFalse([run for run in fake.invocations() if "--plugin-dir" in run.get("argv", [])])

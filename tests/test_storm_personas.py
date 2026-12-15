@@ -79,7 +79,7 @@ class ParseTests(unittest.TestCase):
         self.assertEqual((found.tools, found.disallowed_tools, found.mcp_servers, found.runtime), (None, (), None, None))
 
     def test_each_mistake_is_reported_with_its_line(self) -> None:
-        text = ("---\nname: Bad Name\ndescription: x\ntools: read, Bash\neffort: huge\npermissionMode: plan\n"
+        text = ("---\nname: Bad Name\ndescription: x\ntools: read, Bash\neffort: Huge!\npermissionMode: plan\n"
                 "hooks: {}\ncolour: red\nruntime: no-such-runtime\n---\nbody\n")
         found, problems = personas.parse(text)
         self.assertIsNotNone(found)
@@ -88,6 +88,15 @@ class ParseTests(unittest.TestCase):
                                "runtime": 9})
         self.assertIn("Bash", next(p.message for p in problems if p.key == "tools"))
         self.assertEqual(found.problems, tuple(problems))
+
+    def test_effort_is_checked_by_shape_only(self) -> None:
+        # Effort is the CLI's own id (ultra, a level no closed set lists); the catalog checks it when the agent runs.
+        for effort, bad in (("ultra", False), ("x-high_2", False), ("Huge!", True), ("a" * 33, True)):
+            with self.subTest(effort=effort):
+                found, problems = personas.parse(f"---\nname: a\ndescription: x\neffort: {effort}\n---\nbody\n")
+                self.assertEqual(any(p.key == "effort" for p in problems), bad)
+                if not bad:
+                    self.assertEqual(found.effort, effort)
 
     def test_required_keys(self) -> None:
         _, problems = personas.parse("---\ntools: read\n---\n")

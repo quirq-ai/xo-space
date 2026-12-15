@@ -33,8 +33,10 @@ class Runtime:
         return self.manifest.get("account_kind")
 
     def command(self, action: str) -> Mapping[str, Any] | None:
-        """The manifest's entry for ``action`` (``command``, ``needs``, ``keeps``), or None."""
+        """The manifest's entry for ``action`` (``command``, ``needs``, ``keeps``), else the lifecycle's own, or None."""
         found = (self.manifest.get("lifecycle") or {}).get(action)
+        if not (isinstance(found, Mapping) and found.get("command")):
+            found = self.spec.command(action)
         return found if isinstance(found, Mapping) and found.get("command") else None
 
     def legacy_paths(self, kind: str) -> list[str]:

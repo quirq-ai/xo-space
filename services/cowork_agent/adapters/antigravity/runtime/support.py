@@ -23,7 +23,6 @@ from services.cowork_agent.adapters.contract import (
 )
 
 AGENT = "antigravity"
-EFFORTS = a.EFFORTS
 #: What agy reads in the project's main checkout while it runs in one of its
 #: worktrees: nothing (a worktree is its own project root for ``.agents/``).
 MAIN_CHECKOUT_CONFIG_PATHS: tuple[str, ...] = ()
@@ -141,9 +140,8 @@ def _permission_mode(spec: SessionSpec) -> SupportItem:
                          note=f"in {mode}, a coordinator's workers would act unasked, so it can't be read-only")
         return _item("permissions.mode", mechanism, enforced_by="host",
                      note="every call but comms reaches the host, which answers with core's read-only policy")
-    if mode in ("auto", "auto_reviewed"):
-        return _item("permissions.mode", "session/set_mode auto or --mode auto", enforced_by="cli",
-                     note="XO checks calls before deferring to agy" if mode == "auto_reviewed" else "")
+    if mode == "auto":
+        return _item("permissions.mode", "session/set_mode auto or --mode auto", enforced_by="cli")
     if mode == "bypass":
         return _item("permissions.mode", "--dangerously-skip-permissions", enforced_by="cli")
     if mode == "plan":
@@ -173,12 +171,11 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...], transport: s
         "cwd": f(note="the process's folder"),
         "add_dirs": f(note="--add-dir"),
         "model": f(note="--model; a change restarts agy on the same conversation"),
-        "effort": f(values=EFFORTS, note="--effort"),
+        "effort": f(note="--effort; each model lists its own levels"),
         "system_prompt": f(emulated, "a system message XO's hook adds at the conversation's start", values=("append",)),
         "tools": f(note="agy's own tools; XO's hook answers every call"),
         "permissions": f(note="agy's permission mode and XO's hook"),
-        "permissions.mode": f(values=a.MODES, note="auto defers to agy; auto_reviewed applies XO checks first; "
-                                                   "bypass uses agy's Skip"),
+        "permissions.mode": f(values=a.MODES, note="auto defers to agy; bypass uses agy's Skip"),
         "permissions.auto": f(note="agy's own Auto mode"),
         "permissions.sandbox": f(unsupported, "agy takes no sandbox overrides"),
         "tools.deny": f(note="calls refused by XO's hook"),
@@ -222,8 +219,8 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...], transport: s
     }
     if transport == "acp":
         listed.update({
-            "model": f(note="session/set_model; a change applies at once, agy carries on"),
-            "effort": f(values=EFFORTS, note="agy's thought_level (low, medium, high; xhigh and max are high)"),
+            "model": f(note="session/set_config_option model; a change applies at once, agy carries on"),
+            "effort": f(note="agy's thought_level, as given; a level agy doesn't list is refused"),
             "resume": f(note="session/load; a conversation agy doesn't have is reported, never replaced silently"),
             "thinking": f(note="streamed by agy", values=("off", "summary")),
             "send_while_running": f(behaviour="steered", note="joins the running turn at agy's next model call "
@@ -231,7 +228,7 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...], transport: s
                                                               "on for it (Stop)"),
             "interrupt": f(note="session/cancel: agy ends the turn and its sub-agents, and stays up",
                            behaviour="stops_runs"),
-            "update.model": f(note="session/set_model, at once"),
+            "update.model": f(note="session/set_config_option model, at once"),
             "update.effort": f(note="session/set_config_option thought_level, at once"),
             "output_schema": f(note="--json-schema: a session with a schema runs on print mode"),
         })

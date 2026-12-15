@@ -3,7 +3,7 @@ Shared building blocks for `/providers/status`.
 
 Three things live here so the per-agent adapters can stay tiny:
 
-1. ``_read_xo_models`` — pulls the current ``models`` section out of xo.json
+1. ``read_xo_models`` — pulls the current ``models`` section out of xo.json
    (with a DEFAULTS fallback when the file is missing). The endpoint reports
    only on providers the manifest currently marks ``enabled: true``.
 
@@ -42,7 +42,7 @@ DEFAULT_TIMEOUT_SECONDS = 10.0
 # ── xo.json ──────────────────────────────────────────────────────────────────
 
 
-def _read_xo_models(agent: str) -> dict[str, Any]:
+def read_xo_models(agent: str) -> dict[str, Any]:
     """Return xo.json's ``models`` section; fall back to DEFAULTS for `agent`.
 
     The cascade rule (parent ``enabled=false`` → children false) is already
@@ -61,7 +61,7 @@ def _read_xo_models(agent: str) -> dict[str, Any]:
     return build_static_manifest(agent).get("models", {})
 
 
-def _leaf_enabled(node: Any, *keys: str) -> bool:
+def leaf_enabled(node: Any, *keys: str) -> bool:
     """Walk `node` via `keys`; return True iff the final dict has ``enabled: true``."""
     cur: Any = node
     for k in keys:
@@ -174,23 +174,23 @@ async def build_providers_status(
     reuse that single result (and reflect the *resolved* auth method) instead of
     this module spawning the CLI again via ``claude_oauth_connected``.
     """
-    models = _read_xo_models(agent)
+    models = read_xo_models(agent)
 
     oauth: dict[str, dict] = {}
     own = own_oauth(agent)          # another runtime's tile comes from the advisory (routers/status/providers.py)
-    if "claude_code" in own and _leaf_enabled(models, "oauth", "claude_code"):
+    if "claude_code" in own and leaf_enabled(models, "oauth", "claude_code"):
         connected = claude_oauth_present() if claude_oauth_present is not None \
             else await claude_oauth_connected()
         oauth["claude_code"] = {"connected": bool(connected)}
-    if "codex" in own and _leaf_enabled(models, "oauth", "codex"):
+    if "codex" in own and leaf_enabled(models, "oauth", "codex"):
         oauth["codex"] = {"connected": codex_oauth_connected()}
 
     api_keys: dict[str, dict] = {}
-    if _leaf_enabled(models, "api_keys", "anthropic"):
+    if leaf_enabled(models, "api_keys", "anthropic"):
         api_keys["anthropic"] = {"connected": bool(anthropic_key_present())}
-    if _leaf_enabled(models, "api_keys", "openai"):
+    if leaf_enabled(models, "api_keys", "openai"):
         api_keys["openai"] = {"connected": bool(openai_key_present())}
-    if _leaf_enabled(models, "api_keys", "openrouter"):
+    if leaf_enabled(models, "api_keys", "openrouter"):
         api_keys["openrouter"] = {"connected": bool(openrouter_key_present())}
 
     return {"agent": agent, "oauth": oauth, "api_keys": api_keys}
@@ -201,5 +201,7 @@ __all__ = [
     "claude_auth_status",
     "claude_oauth_connected",
     "codex_oauth_connected",
+    "leaf_enabled",
     "parse_env_file",
+    "read_xo_models",
 ]

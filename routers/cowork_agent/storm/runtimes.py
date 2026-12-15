@@ -29,12 +29,14 @@ from fastapi import APIRouter, HTTPException
 from pydantic import Field
 
 from routers.cowork_agent.bff.errors import ForbidExtra
+from routers.cowork_agent.bff.fields import EffortId
 from routers.cowork_agent.storm.errors import storm_error
 from routers.runtime_scope import known_runtime, unsupported
 
 from services import advisory as space_advisory
 from services.cowork_agent.adapters.contract import Runtime, RuntimeFailure, RuntimeInfo
 from services.cowork_agent.adapters.describe_once import describe_once
+from services.cowork_agent.storm.engine.catalog_rows import last_used, runtime_rows
 from services.cowork_agent.storm import engine as storm_engine, health, runtime_policy
 from services.errors import ServiceError
 from services.cowork_agent.storm.engine import EngineUnavailable, load_runtime, runtime_providers
@@ -98,10 +100,10 @@ async def runtime_models(name: str) -> dict:
     if runtime is None:
         raise unsupported(name, "runtime")
     try:
-        models = await runtime.models()
+        catalog = await storm_engine.catalogs().read(runtime, name)
     except RuntimeFailure as exc:
         raise HTTPException(status_code=503, detail={"code": "runtime_unavailable", "message": exc.message})
-    return {"name": name, "models": [dataclasses.asdict(m) for m in models]}
+    return {"name": name, "models": runtime_rows(catalog), "default_is_last_used": last_used(runtime)}
 
 
 class RuntimePolicy(ForbidExtra):
@@ -146,7 +148,7 @@ async def put_project_policy(chat_id: str, body: RuntimePolicy) -> dict:
 class ContinueThread(ForbidExtra):
     agent: Optional[str] = Field(None, max_length=64)
     model: Optional[str] = Field(None, max_length=200)
-    effort: Optional[str] = Field(None, max_length=16)
+    effort: Optional[EffortId] = None
     reason: str = Field("the owner moved it", min_length=1, max_length=200)
 
 

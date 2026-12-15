@@ -25,8 +25,8 @@ def _answered(result):
 
 class AcpRuntime:
     contract_version = c.CONTRACT_VERSION
-    modes = ("ask", "accept_edits", "deny_unasked", "auto", "auto_reviewed", "bypass")
-    efforts = ()
+    modes = ("ask", "accept_edits", "deny_unasked", "auto", "bypass")
+    takes_effort = False    # True: the CLI takes an effort; each model lists its own (the catalog)
     extra_env = ()
     auth_env = ()
 
@@ -138,7 +138,8 @@ class AcpRuntime:
         features["permissions.auto"] = c.FeatureSupport(support="native", note="The CLI's own permission mode")
         features["permissions.mode"] = c.FeatureSupport(support="emulated", values=self.modes)
         features["system_prompt"] = c.FeatureSupport(support="emulated", note="Appended session context")
-        features["effort"] = c.FeatureSupport(support="native" if self.efforts else "unsupported", values=self.efforts)
+        features["effort"] = c.FeatureSupport(support="native" if self.takes_effort else "unsupported",
+                                               note="each model lists its own efforts (the catalog)")
         features["project_config_paths"] = c.FeatureSupport(values=self.config_globs)
         features["main_checkout_config_paths"] = c.FeatureSupport(values=self.config_globs)
         features["auth_env"] = c.FeatureSupport(values=self.auth_env)
@@ -161,8 +162,7 @@ class AcpRuntime:
                                        mechanism="ACP session metadata", note=native_mode_note))
         else:
             items.append(c.SupportItem(feature="permissions.mode", support="emulated", enforced_by="hook",
-                                       mechanism="Session tool hook",
-                                       note=native_mode_note if mode == "auto_reviewed" else ""))
+                                       mechanism="Session tool hook"))
         if spec.mcp_servers:
             report("mcp_servers", True, "ACP session MCP servers")
         if coordinator:
@@ -176,8 +176,6 @@ class AcpRuntime:
             report("tools.deny", False, "Custom tool policy unavailable")
         if spec.permissions.sandbox or spec.permissions.writable_roots or spec.permissions.network is not None:
             report("permissions.sandbox", False, "Explicit sandbox constraints unavailable")
-        if spec.effort and spec.effort not in self.efforts:
-            report("effort", False, "Unsupported effort")
         if spec.system_prompt:
             items.append(c.SupportItem(feature="system_prompt", support="emulated", enforced_by="prompt",
                                        mechanism="ACP text context"))
@@ -201,18 +199,21 @@ class AcpRuntime:
         binary = self.binary()
         env = await asyncio.to_thread(base_env, names=self.extra_env + self.auth_env)
         env.update(spec.env)
-        guard = ToolGuard(plugin=self.plugin)
+        # Auto and Skip: the CLI's own permissions decide, so no XO hook runs
+        guard = ToolGuard(plugin=self.plugin) if spec.permissions.mode in c.REVIEWED_BY_HOST else None
         try:
             argv = [binary, *self.arguments(spec, guard)]
             process = await host.launcher.spawn(argv, cwd=spec.cwd, env=env, label=self.name)
         except BaseException:
-            await guard.close()
+            if guard:
+                await guard.close()
             raise
         session = AcpSession(session_id, spec, host, report, process, guard=guard, dialect=self)
         try:
-            await guard.listen(session.tool_hook)
+            if guard:
+                await guard.listen(session.tool_hook)
             await session.start(self.version, self.session_meta(spec), identity=self.identity)
-            if not await guard.activated():
+            if guard and not await guard.activated():
                 cli = f"{self.name} {self.version}" if self.version else self.name
                 raise c.RuntimeFailure("spec_refused", f"{cli} didn't run XO's tool-guard hook, so its tool calls "
                                        "can't be checked; the session was not opened")

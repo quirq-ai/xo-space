@@ -313,7 +313,8 @@ class Jobs:
                 run_records.resolve_persona, chat["project"], ref) is None:
             raise JobRefused("persona_missing", f"This project has no agent “{ref['name']}” ({ref['level']}).")
         _agent, runtime = await self.chats.runtime_for(definition["agent"], "run this job")
-        await check_pin(runtime, {}, {"model": definition["model"], "effort": definition["effort"]})
+        await check_pin(runtime, {}, {"model": definition["model"], "effort": definition["effort"]},
+                        self.chats.engine.catalogs)
         now = self._now()
 
         def write(w: Writes) -> dict[str, Any]:

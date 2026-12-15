@@ -170,8 +170,8 @@ class TurnTests(AcpCase):
                       output="Created file", kind="edit"),
             *acp.say("Wrote ", "it."), acp.update("usage_update", used=15000, size=1048576),
             acp.stop(), acp.done()])
-        run = fake.invocations()[-1]
-        self.assertEqual(run["argv"], ["acp"])
+        # agy's usage probe runs in the background after a turn and may be the last process the fake saw.
+        [run] = [r for r in fake.invocations() if r["argv"][:1] == ["acp"]]
         sent = run["stdin"][0]
         self.assertEqual(sent["params"]["clientInfo"]["name"], "xo_space")    # never another client's name
         self.assertEqual([type(e).__name__ for e in events if not isinstance(e, (c.TextDelta, c.ThinkingDelta))],
@@ -272,14 +272,14 @@ class AutoTests(AcpCase):
             await wait_for(events, c.SessionIdle)
             self.assertEqual(session._agy["mode"], wanted)
 
-        for mode, prior, wanted in (("auto", "default", "auto"), ("auto_reviewed", "default", "auto"),
-                                    ("bypass", "auto", "default")):
+        for mode, prior, wanted in (("auto", "default", "auto"), ("bypass", "auto", "default")):
             with self.subTest(mode):
                 _, _, fake = await self.run_session([
                     *acp.started(mode=prior), *acp.set_mode(wanted, {}, sessionId=SID), acp.prompt(),
                     *acp.say("done"), acp.stop(), acp.done()],
                     spec={"permissions": c.PermissionPolicy(mode=mode)}, drive=drive)
-                run = fake.invocations()[-1]
+                # not agy's usage probe, which a finished turn starts in the background
+                [run] = [r for r in fake.invocations() if r["argv"][:1] == ["acp"]]
                 sent = [msg["params"]["modeId"] for msg in run["stdin"] if msg.get("method") == "session/set_mode"]
                 self.assertEqual(sent, [wanted])
 
@@ -302,36 +302,17 @@ class AutoTests(AcpCase):
         self.assertIn("default", caught.exception.message)
         self.assertIn("auto", caught.exception.message)
 
-    async def test_agy_hook_reviews_in_auto_reviewed(self) -> None:
-        events, host, _ = await self.run_session([
-            *acp.started(), *acp.set_mode("auto", sessionId=SID),
-            acp.prompt(),
-            *acp.tool("call-1", "write_file", {"Path": str(self.work / "a.txt"), "Content": "x"},
-                      decision="ask"),
-            *acp.tool("call-2", "write_file", {"Path": str(self.work / ".agents/hooks.json"),
-                                                  "Content": "{}"}, decision="deny"),
-            acp.pre_tool("call-3", "write_file", {"Path": str(self.home / ".gemini/settings.json"),
-                                                     "Content": "{}"}, decision="deny"),
-            *acp.say("done"), acp.stop(), acp.done()],
-            spec={"permissions": c.PermissionPolicy(mode="auto_reviewed")})
-        self.assertEqual(host.permission_requests, [])
-        self.assertEqual({e.call_id: e.status for e in of(events, c.ToolFinished)},
-                         {"call-1": "ok", "call-2": "denied"})
-        refused = [e.decision.message for e in of(events, c.PermissionResolved)]
-        self.assertTrue(any(".agents/**" in r for r in refused), refused)
-        self.assertTrue(any("~/.gemini/**" in r for r in refused), refused)
-
     async def test_what_agy_asks_is_decided_by_xos_host(self) -> None:
         def decide(req: c.PermissionRequest) -> c.PermissionDecision:
             return c.PermissionDecision(allow=req.command != "rm -rf build", message="not that")
         events, host, _ = await self.run_session([
             *acp.started(), *acp.set_mode("auto"), acp.prompt(),
             acp.tool_call("call-1", "run_command", {"CommandLine": "ls /etc"}, kind="execute"),
-            acp.pre_tool("call-1", "run_command", {"CommandLine": "ls /etc"}, decision="ask"),
+            acp.pre_tool("call-1", "run_command", {"CommandLine": "ls /etc"}, decision="allow"),
             *acp.ask("call-1", "run_command", {"CommandLine": "ls /etc"}, rid="perm-1", chosen="allow"),
             acp.tool_done("call-1", "run_command", {"CommandLine": "ls /etc"}, output="hosts", kind="execute"),
             acp.tool_call("call-2", "run_command", {"CommandLine": "rm -rf build"}, kind="execute"),
-            acp.pre_tool("call-2", "run_command", {"CommandLine": "rm -rf build"}, decision="ask"),
+            acp.pre_tool("call-2", "run_command", {"CommandLine": "rm -rf build"}, decision="allow"),
             *acp.ask("call-2", "run_command", {"CommandLine": "rm -rf build"}, rid="perm-2", chosen="deny"),
             acp.tool_done("call-2", "run_command", {"CommandLine": "rm -rf build"}, status="failed",
                           output="permission denied by the user", kind="execute"),
@@ -392,6 +373,11 @@ class ControlTests(AcpCase):
             acp.done("cancelled")], drive=drive)
         self.assertEqual(kept, [f"{acp_session.UNREAD}\n\n[wake]\n\ntwo"])
 
+    async def test_the_thought_levels_agy_lists_set_the_runtimes_effort_order(self) -> None:
+        with mock.patch.object(AgyRuntime, "_learn_order", autospec=True) as learn:
+            await self.run_session([*acp.started(), acp.prompt(), *acp.say("ok"), acp.stop(), acp.done()])
+        self.assertEqual(learn.call_args.args[1], ("low", "medium", "high"))
+
     async def test_model_and_effort_change_without_a_restart(self) -> None:
         async def drive(session, events) -> None:
             await session.send(c.UserInput(text="one"))
@@ -402,18 +388,87 @@ class ControlTests(AcpCase):
             await wait_for(events, c.SessionIdle, count=2)
         _, _, fake = await self.run_session([
             *acp.started(), acp.prompt("one"), *acp.say("one"), acp.stop(), acp.done(),
-            *acp.call("session/set_model", None, sessionId=SID, modelId="claude-sonnet-4-6"),
+            *acp.call("session/set_config_option", {"configOptions": []}, sessionId=SID, configId="model",
+                      value="claude-sonnet-4-6"),
             *acp.call("session/set_config_option", {"configOptions": []}, configId="thought_level", value="medium"),
             acp.prompt("two"), *acp.say("two"), acp.stop(), acp.done()], drive=drive)
         self.assertEqual(len([r for r in fake.invocations() if r["argv"] == ["acp"]]), 1)
 
     async def test_an_effort_the_model_cant_take_is_said_once(self) -> None:
+        no_levels = {"configOptions": [{"id": "model", "type": "select", "currentValue": "claude-sonnet-4-6", "options": []}]}
         events, _, _ = await self.run_session([
-            *acp.initialize(), *acp.call("session/new", acp.opened(model="claude-sonnet-4-6", level=None)),
-            *acp.call("session/set_model", None, modelId="gemini-3.8-flash-high"),
+            *acp.initialize(), *acp.call("session/new", acp.opened()),
+            *acp.call("session/set_config_option", no_levels, configId="model", value="claude-sonnet-4-6"),
             acp.prompt(), *acp.say("ok"), acp.stop(), acp.done()],
-            spec={"model": "gemini-3.8-flash-high", "effort": "high"})
+            spec={"model": "claude-sonnet-4-6", "effort": "high"})
         self.assertEqual([e.code for e in of(events, c.Notice)], ["effort_unsupported"])
+
+    async def test_a_model_change_without_options_forgets_the_old_models_levels(self) -> None:
+        async def drive(session, events) -> None:
+            await session.send(c.UserInput(text="one"))
+            await wait_for(events, c.SessionIdle)
+            report = await session.update(model="claude-opus-4-6-thinking", effort="xhigh")
+            self.assertEqual({i.support for i in report.items}, {"native"})
+        await self.run_session([
+            *acp.started(), acp.prompt("one"), *acp.say("one"), acp.stop(), acp.done(),
+            *acp.call("session/set_config_option", None, configId="model", value="claude-opus-4-6-thinking"),
+            *acp.call("session/set_config_option", {"configOptions": []}, configId="thought_level", value="xhigh")],
+            drive=drive)
+
+    async def test_agy_running_reads_thought_level(self) -> None:
+        async def drive(session, events) -> None:
+            self.assertEqual(session.running(), ("gemini-3.8-flash", "high"))
+            await session.send(c.UserInput(text="one"))
+            await wait_for(events, c.SessionIdle)
+            await session.update(effort="low")
+            await session.send(c.UserInput(text="two"))
+            await wait_for(events, c.SessionIdle, count=2)
+            self.assertEqual(session.running(), ("gemini-3.8-flash", "low"))
+        await self.run_session([
+            *acp.started(), acp.prompt("one"), *acp.say("one"), acp.stop(), acp.done(),
+            *acp.call("session/set_config_option", {"configOptions": []}, configId="thought_level", value="low"),
+            acp.prompt("two"), *acp.say("two"), acp.stop(), acp.done()], drive=drive)
+
+    async def test_acp_sets_config_options_as_given(self) -> None:
+        async def drive(session, events) -> None:
+            await session.send(c.UserInput(text="one"))
+            await wait_for(events, c.SessionIdle)
+            report = await session.update(effort="xhigh")
+            self.assertEqual([(i.support) for i in report.items], ["native"])
+        await self.run_session([
+            *acp.started(levels=("low", "medium", "high", "xhigh")), acp.prompt("one"), *acp.say("one"), acp.stop(),
+            acp.done(), *acp.call("session/set_config_option", {"configOptions": []}, sessionId=SID,
+                                  configId="thought_level", value="xhigh")], drive=drive)
+
+    async def test_acp_refuses_unknown_level(self) -> None:
+        async def drive(session, events) -> None:
+            await session.send(c.UserInput(text="one"))
+            await wait_for(events, c.SessionIdle)
+            report = await session.update(effort="max")
+            (item,) = report.items
+            self.assertEqual((item.feature, item.support), ("update.effort", "refused"))
+            self.assertIn("low, medium, high", item.note)
+        await self.run_session([
+            *acp.started(), acp.prompt("one"), *acp.say("one"), acp.stop(), acp.done()], drive=drive)
+
+    async def test_a_resumed_legacy_id_is_sent_as_its_base_at_its_level(self) -> None:
+        async def drive(session, events) -> None:
+            await session.send(c.UserInput(text="one"))
+            await wait_for(events, c.SessionIdle)
+        events, _, _ = await self.run_session([
+            *acp.loaded(model="gemini-3.8-flash-high"),
+            *acp.call("session/set_config_option", {"configOptions": []}, configId="thought_level", value="medium"),
+            acp.prompt("one"), *acp.say("one"), acp.stop(), acp.done()],
+            spec={"resume": SID, "model": "gemini-3.8-flash-medium"}, drive=drive)
+        self.assertEqual(of(events, c.Notice), [])
+
+    async def test_a_legacy_id_with_an_effort_takes_the_effort(self) -> None:
+        await self.run_session([
+            *acp.started(model="claude-sonnet-4-6", level=None),
+            *acp.call("session/set_config_option", {"configOptions": []}, configId="model", value="gemini-3.8-flash"),
+            *acp.call("session/set_config_option", {"configOptions": []}, configId="thought_level", value="low"),
+            acp.prompt(), *acp.say("ok"), acp.stop(), acp.done()],
+            spec={"model": "gemini-3.8-flash-high", "effort": "low"})
 
     async def test_resume_loads_the_conversation_without_replaying_it(self) -> None:
         events, _, _ = await self.run_session([*acp.loaded(), acp.prompt(), *acp.say("new"), acp.stop(), acp.done()],

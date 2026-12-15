@@ -3,7 +3,8 @@
 Protected paths are matched relative to the worktree, never by an absolute
 segment: ``.xo/**`` and ``.git/**`` are core's; each agent's project config
 (``project_config_paths`` in its feature list and its manifest) is added by
-the caller, so this module names no CLI. The CLIs' homes come from their manifests' ``home_dir``.
+the caller, so this module names no CLI. The CLIs' homes come from their manifests' ``own_dirs``,
+else the top folder of their ``home_dir``.
 
 A path is judged at both its written form and its resolved form (symlinks
 followed), and the worse of the two wins: a link in the worktree that points
@@ -189,19 +190,19 @@ class Places:
 
 
 def cli_homes(home: Path | None = None) -> tuple[Path, ...]:
-    """Every agent CLI's own folder, from the manifests' ``home_dir``: the
-    top-level folder under the person's home it lives in (a CLI keeps its
-    config, logins and plugins beside its ``home_dir``), or the ``home_dir``
-    itself when it isn't under the home."""
+    """Every agent CLI's own folders: its manifest's ``own_dirs``, else the top folder of its ``home_dir`` under the home."""
     home = home or Path.home()
     homes = []
     for manifest in all_agents():
-        path = Path(os.path.expanduser(str(manifest.home_dir)))
-        if _within(path, home) and path != home:
-            path = home / path.relative_to(home).parts[0]
-        if path not in homes:
-            homes.append(path)
+        for path in manifest.own_dirs or (_top_folder(manifest.home_dir, home),):
+            if path not in homes:
+                homes.append(path)
     return tuple(homes)
+
+
+def _top_folder(home_dir: Path, home: Path) -> Path:
+    path = Path(os.path.expanduser(str(home_dir)))
+    return home / path.relative_to(home).parts[0] if _within(path, home) and path != home else path
 
 
 def declared_project_config_paths() -> tuple[str, ...]:

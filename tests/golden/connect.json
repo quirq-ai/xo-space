@@ -89,57 +89,6 @@
   ],
   "callbacks": []
  },
- "agy_success": {
-  "frames": [
-   "data: {\"type\": \"session\", \"session_id\": \"<session>\"}\n\n",
-   "data: {\"type\": \"stdout\", \"line\": \"Open this link in a browser to log in with Google:\"}\n\n",
-   "data: {\"type\": \"auth_url\", \"url\": \"https://accounts.google.com/o/oauth2/auth?client_id=x&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=s\"}\n\n",
-   "data: {\"type\": \"stdout\", \"line\": \"Then paste the authorization code, or the full URL of the page you land on, and press Enter:\"}\n\n",
-   "data: {\"type\": \"stdout\", \"line\": \"Authentication token created successfully\"}\n\n",
-   "data: {\"type\": \"done\", \"returncode\": 0, \"ok\": true}\n\n"
-  ],
-  "callbacks": [
-   "{\"message\": \"Code sent\", \"ok\": true, \"session_id\": \"<session>\"}"
-  ]
- },
- "agy_rejected": {
-  "frames": [
-   "data: {\"type\": \"session\", \"session_id\": \"<session>\"}\n\n",
-   "data: {\"type\": \"stdout\", \"line\": \"Open this link in a browser to log in with Google:\"}\n\n",
-   "data: {\"type\": \"auth_url\", \"url\": \"https://accounts.google.com/o/oauth2/auth?client_id=x&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=s\"}\n\n",
-   "data: {\"type\": \"stdout\", \"line\": \"Then paste the authorization code, or the full URL of the page you land on, and press Enter:\"}\n\n",
-   "data: {\"type\": \"stdout\", \"line\": \"couldn't log in: token exchange failed: oauth2: \\\"invalid_grant\\\" \\\"Bad Request\\\"\"}\n\n",
-   "data: {\"type\": \"error\", \"error\": \"Antigravity login failed. Please try again.\", \"message\": \"Antigravity login failed. Please try again.\"}\n\n"
-  ],
-  "callbacks": [
-   "{\"message\": \"Code sent\", \"ok\": true, \"session_id\": \"<session>\"}"
-  ]
- },
- "agy_already_signed_in": {
-  "frames": [
-   "data: {\"type\": \"session\", \"session_id\": \"<session>\"}\n\n",
-   "data: {\"type\": \"done\", \"returncode\": 0}\n\n"
-  ],
-  "callbacks": []
- },
- "agy_update": {
-  "frames": [
-   "data: {\"type\": \"installing\", \"package\": \"agy\", \"version\": \"1.4.10\"}\n\n",
-   "data: {\"type\": \"install_log\", \"line\": \"Checking for updates...\"}\n\n",
-   "data: {\"type\": \"install_log\", \"line\": \"Updated to 1.5.20\"}\n\n",
-   "data: {\"type\": \"done\", \"returncode\": 0, \"version_before\": \"1.4.10\", \"version\": \"1.5.20\", \"update\": null}\n\n"
-  ],
-  "callbacks": []
- },
- "agy_update_fails": {
-  "frames": [
-   "data: {\"type\": \"installing\", \"package\": \"agy\", \"version\": \"1.4.10\"}\n\n",
-   "data: {\"type\": \"install_log\", \"line\": \"Checking for updates...\"}\n\n",
-   "data: {\"type\": \"install_log\", \"line\": \"network unreachable\"}\n\n",
-   "data: {\"type\": \"error\", \"error\": \"agy update failed (exit code 3)\", \"message\": \"agy update failed (exit code 3)\"}\n\n"
-  ],
-  "callbacks": []
- },
  "claude_already_signed_in": {
   "frames": [
    "data: {\"type\": \"session\", \"session_id\": \"<session>\"}\n\n",
@@ -164,6 +113,65 @@
    "data: {\"type\": \"stdout\", \"line\": \"2. Enter this one-time code (expires in 15 minutes)\"}\n\n",
    "data: {\"type\": \"stdout\", \"line\": \"   ABCD-EFGH\"}\n\n",
    "data: {\"type\": \"done\", \"returncode\": 0}\n\n"
+  ],
+  "callbacks": []
+ },
+ "agy_success": {
+  "frames": [
+   "data: {\"type\": \"session\", \"session_id\": \"<session>\"}\n\n",
+   "data: {\"type\": \"stdout\", \"line\": \"Open this link in a browser to log in with Google:\"}\n\n",
+   "data: {\"type\": \"auth_url\", \"url\": \"https://accounts.google.com/o/oauth2/auth?client_id=x&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=s\"}\n\n",
+   "data: {\"type\": \"stdout\", \"line\": \"Then paste the authorization code, or the full URL of the page you land on, and press Enter:\"}\n\n",
+   "data: {\"type\": \"stdout\", \"line\": \"Logged in as a@b.c.\"}\n\n",
+   "data: {\"type\": \"stdout\", \"line\": \"Authentication token created successfully\"}\n\n",
+   "data: {\"type\": \"done\", \"returncode\": 0, \"ok\": true}\n\n"
+  ],
+  "callbacks": [
+   "{\"message\": \"Code sent\", \"ok\": true, \"session_id\": \"<session>\"}"
+  ]
+ },
+ "agy_rejected": {
+  "frames": [
+   "data: {\"type\": \"session\", \"session_id\": \"<session>\"}\n\n",
+   "data: {\"type\": \"stdout\", \"line\": \"Open this link in a browser to log in with Google:\"}\n\n",
+   "data: {\"type\": \"auth_url\", \"url\": \"https://accounts.google.com/o/oauth2/auth?client_id=x&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=s\"}\n\n",
+   "data: {\"type\": \"stdout\", \"line\": \"Then paste the authorization code, or the full URL of the page you land on, and press Enter:\"}\n\n",
+   "data: {\"type\": \"stdout\", \"line\": \"couldn't log in: token exchange failed: oauth2: \\\"invalid_grant\\\" \\\"Bad Request\\\"\"}\n\n",
+   "data: {\"type\": \"error\", \"error\": \"Antigravity login failed. Please try again.\", \"message\": \"Antigravity login failed. Please try again.\"}\n\n"
+  ],
+  "callbacks": [
+   "{\"message\": \"Code sent\", \"ok\": true, \"session_id\": \"<session>\"}"
+  ]
+ },
+ "agy_already_signed_in": {
+  "frames": [
+   "data: {\"type\": \"session\", \"session_id\": \"<session>\"}\n\n",
+   "data: {\"type\": \"stdout\", \"line\": \"Open this link in a browser to log in with Google:\"}\n\n",
+   "data: {\"type\": \"auth_url\", \"url\": \"https://accounts.google.com/o/oauth2/auth?client_id=x&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=s\"}\n\n",
+   "data: {\"type\": \"stdout\", \"line\": \"Then paste the authorization code, or the full URL of the page you land on, and press Enter:\"}\n\n",
+   "data: {\"type\": \"stdout\", \"line\": \"Logged in as a@b.c.\"}\n\n",
+   "data: {\"type\": \"stdout\", \"line\": \"Authentication token created successfully\"}\n\n",
+   "data: {\"type\": \"done\", \"returncode\": 0, \"ok\": true}\n\n"
+  ],
+  "callbacks": [
+   "{\"message\": \"Code sent\", \"ok\": true, \"session_id\": \"<session>\"}"
+  ]
+ },
+ "agy_update": {
+  "frames": [
+   "data: {\"type\": \"installing\", \"package\": \"agy\", \"version\": \"1.4.10\"}\n\n",
+   "data: {\"type\": \"install_log\", \"line\": \"Checking for updates...\"}\n\n",
+   "data: {\"type\": \"install_log\", \"line\": \"Updated to 1.5.20\"}\n\n",
+   "data: {\"type\": \"done\", \"returncode\": 0, \"version_before\": \"1.4.10\", \"version\": \"1.5.20\", \"update\": null}\n\n"
+  ],
+  "callbacks": []
+ },
+ "agy_update_fails": {
+  "frames": [
+   "data: {\"type\": \"installing\", \"package\": \"agy\", \"version\": \"1.4.10\"}\n\n",
+   "data: {\"type\": \"install_log\", \"line\": \"Checking for updates...\"}\n\n",
+   "data: {\"type\": \"install_log\", \"line\": \"network unreachable\"}\n\n",
+   "data: {\"type\": \"error\", \"error\": \"agy update failed (exit code 3)\", \"message\": \"agy update failed (exit code 3)\"}\n\n"
   ],
   "callbacks": []
  }

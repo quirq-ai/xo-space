@@ -81,14 +81,6 @@ INTENTS = {
     "chat": "a greeting, thanks, or a remark that asks for nothing",
 }
 NO_THREAD = "none"
-#: What each effort fits, for a decision model choosing one.
-EFFORT_FITS = {
-    "low": "a small, quick edit or lookup",
-    "medium": "an ordinary change",
-    "high": "hard work: a feature, a tricky bug, a change across several files",
-    "xhigh": "very hard work: a large feature or a deep investigation",
-    "max": "the hardest work, where depth matters more than time",
-}
 
 
 class RouterRefused(ServiceError):
@@ -240,21 +232,18 @@ def title_from(text: str) -> str:
 
 def model_options(catalog: Catalog) -> dict[str, str]:
     """The model question's options, by the id of the model each stands for
-    (§0.116): one per family the runtime marks, its ``family_default`` model
-    standing for it (the first listed, should a runtime mark none), and one
-    per name for a model in no family (a model's alias and its dated id share
-    a name; the first listed stands for it). Not the default entry, which is
-    no choice of model (the CLI's own, what a thread gets when the decision
-    model is sure only of the effort). Each option's text is
-    ``option_text``."""
-    stands: dict[tuple[str, str], ModelInfo] = {}
-    for m in catalog.models:
-        if m.is_default:
-            continue
-        key = ("family", m.family) if m.family else ("name", m.name or m.id)
-        if key not in stands or (m.family_default and not stands[key].family_default):
-            stands[key] = m
-    return {m.id: option_text(m) for m in stands.values()}
+    (§0.116): the catalog's offered models (``Catalog.offered``), never the
+    CLI's own-choice row. Each option's text is ``option_text``."""
+    return {m.id: option_text(m) for m in catalog.offered()}
+
+
+def effort_text(catalog: Catalog, eid: str) -> str:
+    """An effort option's text, in the CLI's own words: its label and description (the id when it has none)."""
+    option = catalog.effort_option(eid)
+    if option is None:
+        return eid
+    text = f"{option.label}: {option.description}" if option.description else option.label
+    return text if len(text) <= OPTION_TEXT_MAX else text[:OPTION_TEXT_MAX - 1].rstrip() + "…"
 
 
 def option_text(model: ModelInfo) -> str:
@@ -272,9 +261,9 @@ def setup_questions(catalog: Catalog) -> list:
         questions.append(dm.Choice(MODEL_ID, "If the message asks for new work, which model should do that work? A "
                                              "more capable model for hard work, a faster and lighter one for a small "
                                              "edit.", options))
-    if len(catalog.all_efforts()) >= MIN_OPTIONS:
+    if len(efforts := catalog.all_efforts()) >= MIN_OPTIONS:
         questions.append(dm.Choice(EFFORT_ID, "If the message asks for new work, how much effort does that work need?",
-                                   {e: EFFORT_FITS[e] for e in catalog.all_efforts()}))
+                                   {e: effort_text(catalog, e) for e in efforts}))
     return questions
 
 
@@ -337,23 +326,24 @@ def decide(kind: str, result: dm.Result, threshold: float, *, catalog: Catalog |
 def setup(result: dm.Result, threshold: float, catalog: Catalog | None) -> dict[str, Any]:
     """A new thread's ``setup {model, effort}`` (no effort for a model that
     takes none) when the model is sure of each it was asked, or of the
-    effort alone (asked, and one the default model takes): the default runs at
-    it (with no default entry, no model named: the CLI's own). Otherwise
+    effort alone (asked, and one the default model takes): no model is named
+    (the CLI's own runs at it; no default id is pinned). Otherwise
     ``unchosen``, why there is none: the thread then runs on its default and
     says so (§0.105). A question with one option has it as its answer; with
-    none (the catalog lists only its default), the default is."""
+    none (the catalog lists only its own-choice row), an empty setup is (the CLI's own, said nowhere)."""
     if catalog is None or not catalog.models:
         return {"unchosen": NOT_ASKED}
-    default = next((m.id for m in catalog.models if m.is_default), None)
     options = model_options(catalog)
-    model = _sure(result, MODEL_ID, threshold) if len(options) >= MIN_OPTIONS else next(iter(options), default)
+    if not options:                             # only the CLI's own-choice row: nothing was asked, the CLI's own runs
+        return {"setup": {}}
+    model = _sure(result, MODEL_ID, threshold) if len(options) >= MIN_OPTIONS else next(iter(options), None)
     efforts = catalog.all_efforts()
     effort = _sure(result, EFFORT_ID, threshold) if len(efforts) >= MIN_OPTIONS else next(iter(efforts), None)
     if model is None:                           # sure of the work's effort at most, not of its model
         asked = len(efforts) >= MIN_OPTIONS     # an effort nobody chose says nothing about the work
-        if not asked or effort is None or effort not in catalog.efforts(default):
+        if not asked or effort is None or effort not in catalog.efforts(None):
             return {"unchosen": UNSURE}
-        return {"setup": {**({"model": default} if default is not None else {}), "effort": effort}}
+        return {"setup": {"effort": effort}}
     if not catalog.efforts(model):
         return {"setup": {"model": model}}
     if effort is None:

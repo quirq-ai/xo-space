@@ -12,11 +12,12 @@ import unittest
 import unittest.mock
 
 from services.cowork_agent.adapters import contract as c
+from services.cowork_agent.storm.engine.catalog import Catalog
 from services.cowork_agent.adapters.claude_code.runtime import ClaudeRuntime
 from services.cowork_agent.adapters.codex.runtime.core import CodexRuntime
 from tests.fakes import claude, expect, install, scenario
 from tests.fakes import codex as cx
-from services.cowork_agent.storm.engine import Decision, Wake, WouldStopRuns
+from services.cowork_agent.storm.engine import Decision, SessionRefused, Wake, WouldStopRuns
 from services.cowork_agent.storm.engine.engine import BACKGROUND, pool_id
 from services.cowork_agent.storm.jobs.runs import PRIORITY as JOB_PRIORITY
 from tests.storm_engine_kit import AGENT, SID, Desk, Kit, message
@@ -68,6 +69,38 @@ class TurnTests(EngineTestCase):
         self.assertEqual(types[:3], ["session", "session", "session"])        # created, starting, attached
         self.assertEqual([t for t in types if t.startswith("turn.")], ["turn.started", "turn.finished"])
         self.assertIn("step.text", types)
+
+    async def test_view_reports_running_live(self) -> None:
+        kit = self.kit
+        kit.scenario(self.started(*claude.text_turn(SID, "hi"), claude.idle(SID)))
+        engine = await kit.boot()
+        sid = await kit.session()
+        await engine.deliver(sid, message(1, "hello"))
+        await kit.recorder.seen("turn.finished", session_id=sid)
+        live = engine._live[sid]
+        view = await engine.get_session(sid)
+        self.assertEqual((view["running"]["model"], view["running"]["effort"]), live.session.running())
+        listed = [c.ModelInfo(id="m-1", effort_options=(c.EffortOption(id="high", label="High"),))]
+        runtime = unittest.mock.Mock(models=unittest.mock.AsyncMock(side_effect=lambda: listed))
+        runtime.name = view["agent"]
+        Catalog.of(view["agent"], listed)                       # pure: another engine's or test's read labels nothing
+        with unittest.mock.patch.object(live.session, "running", return_value=("m-1", "high")):
+            self.assertIsNone((await engine.get_session(sid))["running"]["effort_label"])      # this engine read none
+            await engine.catalogs.read(runtime)
+            self.assertEqual((await engine.get_session(sid))["running"], {"model": "m-1", "effort": "high", "effort_label": "High"})
+            listed = []
+            await engine.catalogs.read(runtime)                 # an empty read keeps the last good catalog
+            self.assertEqual((await engine.get_session(sid))["running"]["effort_label"], "High")
+            listed = [c.ModelInfo(id="m-1")]                    # listed without that effort: no label
+            await engine.catalogs.read(runtime)
+            self.assertIsNone((await engine.get_session(sid))["running"]["effort_label"])
+
+    async def test_view_running_none_when_cold(self) -> None:
+        kit = self.kit
+        kit.scenario(self.started(*claude.text_turn(SID, "hi"), claude.idle(SID)))
+        engine = await kit.boot()
+        sid = await kit.session()
+        self.assertIsNone((await engine.get_session(sid))["running"])
 
     async def test_a_wake_is_delivered_once_and_waiting_wakes_share_one_turn_in_order(self) -> None:
         kit = self.kit
@@ -880,6 +913,90 @@ class ObservationTests(EngineTestCase):
                          (native, native, AGENT, str(kit.work)))
         self.assertEqual((row["usage"]["input_tokens"], row["usage"]["output_tokens"]), (10, 5))
         self.assertEqual(key.split(":")[1], "demo")                    # the key's project segment, as today's
+
+
+def _grok(**kw) -> c.ModelInfo:
+    return c.ModelInfo(effort_options=c.EffortOption.plain(*kw.pop("effs")), **kw)
+
+
+#: Grok 4.7 takes xhigh, grok-4.5 doesn't (Review focus 3); "g-low" is an old id of "g" at low (Review focus 2).
+SWITCH_MODELS = [_grok(id="grok-4.7", effs=("low", "high", "xhigh"), default_effort="high"),
+                 _grok(id="grok-4.5", effs=("low", "high"), default_effort="high"),
+                 _grok(id="g", effs=("low", "high"), aliases={"g-low": "low"}),
+                 _grok(id="unread", effs=())]                 # takes effort, its CLI didn't say which
+
+
+class ModelSwitchTests(EngineTestCase):
+    async def boot(self):
+        engine = await self.kit.boot()
+        runtime = engine._runtimes(AGENT)
+
+        async def models():
+            return list(SWITCH_MODELS)
+        runtime.models = models
+        return engine
+
+    async def test_model_switch_resets_carried_effort_and_says_so(self) -> None:
+        engine = await self.boot()
+        sid = await self.kit.session(model="grok-4.7", effort="xhigh")
+        view = await engine.update(sid, model="grok-4.5")
+        self.assertEqual((view["model"], view["effort"]), ("grok-4.5", "high"))
+        self.assertEqual(view["effort_label"], "high")                     # the CLI's word (here, as listed)
+        self.assertEqual({k: view["effort_reset"][k] for k in ("from", "to")}, {"from": "xhigh", "to": "high"})
+        self.assertIn("grok-4.5", view["effort_reset"]["why"])
+        self.assertTrue(view["effort_reset"]["applied"])
+        self.assertEqual(self.kit.recorder.of("step.notice", sid), [])   # the thread paths say it, as a message
+        # A carried effort the new model lists is kept, and nothing is said.
+        again = await engine.update(sid, model="grok-4.7")
+        self.assertEqual((again["model"], again["effort"], "effort_reset" in again), ("grok-4.7", "high", False))
+
+    async def test_model_switch_refuses_explicit_unlisted_effort(self) -> None:
+        engine = await self.boot()
+        sid = await self.kit.session(model="grok-4.7", effort="xhigh")
+        with self.assertRaises(SessionRefused) as caught:
+            await engine.update(sid, model="grok-4.5", effort="xhigh")
+        self.assertEqual(caught.exception.code, "unsupported_effort")
+        self.assertIn("low, high", caught.exception.message)
+        view = await engine.get_session(sid)
+        self.assertEqual((view["model"], view["effort"]), ("grok-4.7", "xhigh"))
+
+    async def test_a_refused_reset_is_kept_and_respawns_never_update_refused(self) -> None:
+        kit = self.kit
+        kit.scenario(self.started(*claude.text_turn(SID, "ok"), claude.idle(SID), {"sleep": 5}))
+        engine = await self.boot()
+        sid = await kit.session(model="grok-4.7", effort="xhigh")
+        await engine.deliver(sid, message(1))
+        await kit.recorder.seen("session", session_id=sid, status="warm", count=2)
+        live = engine._live[sid]
+
+        async def update(**now):
+            return c.SupportReport(items=(
+                c.SupportItem(feature="update.model", support="native", mechanism="m", enforced_by="cli"),
+                c.SupportItem(feature="update.effort", support="refused", mechanism="m", enforced_by="none",
+                              note="a sub-agent runs")))
+        live.update = update
+        view = await engine.update(sid, model="grok-4.5")             # no update_refused: effort wasn't sent
+        # Kept as reset, never the old unlisted effort: the process is released and the next turn starts on it.
+        self.assertEqual((view["model"], view["effort"]), ("grok-4.5", "high"))
+        self.assertEqual((view["effort_reset"]["to"], view["effort_reset"]["applied"]), ("high", True))
+        self.assertTrue(live.respawn or live.ended)
+
+    async def test_an_unread_models_effort_passes_for_the_cli_to_judge(self) -> None:
+        engine = await self.boot()
+        sid = await self.kit.session(model="unread")
+        self.assertEqual((await engine.update(sid, effort="ultra"))["effort"], "ultra")
+        with self.assertRaises(SessionRefused) as caught:
+            await engine.update(sid, effort="Not An Id")
+        self.assertEqual(caught.exception.code, "unsupported_effort")
+
+    async def test_resumed_alias_effort_change(self) -> None:
+        engine = await self.boot()
+        sid = await self.kit.session(model="g-low")
+        view = await engine.update(sid, effort="high")             # checked against g, the alias's model
+        self.assertEqual(view["effort"], "high")
+        with self.assertRaises(SessionRefused) as caught:
+            await engine.update(sid, effort="xhigh")
+        self.assertEqual(caught.exception.code, "unsupported_effort")
 
 
 if __name__ == "__main__":

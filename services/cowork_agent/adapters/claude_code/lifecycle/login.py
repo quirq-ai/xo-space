@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 from typing import Mapping
 
-from services.cowork_agent.adapters.claude_code.adapter import ClaudeCodeAdapter
+from services.cowork_agent.adapters.claude_code.adapter import ClaudeCodeAdapter, config_file
 
 #: Variables that would log claude in instead of the person's own login.
 TOKEN_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
@@ -59,12 +59,18 @@ def api_key_login(environ: Mapping[str, str] | None = None) -> bool:
     return bool(_surviving(environ).get("ANTHROPIC_API_KEY"))
 
 
-def _oauth_account(config: Path) -> str | None:
+def _account_record(config: Path) -> dict:
+    """``oauthAccount`` in claude's ``.claude.json``; {} when it is missing or not an object."""
     try:
-        account = json.loads(config.read_text(encoding="utf-8")).get("oauthAccount")
-    except (OSError, ValueError, AttributeError):
-        return None
-    uuid = account.get("accountUuid") if isinstance(account, dict) else None
+        data = json.loads(config.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    account = data.get("oauthAccount") if isinstance(data, dict) else None
+    return account if isinstance(account, dict) else {}
+
+
+def _oauth_account(config: Path) -> str | None:
+    uuid = _account_record(config).get("accountUuid")
     return f"oauth:{uuid}" if isinstance(uuid, str) and uuid else None
 
 
@@ -80,3 +86,33 @@ def login_identity(path: Path) -> bytes:
         oauth = data if isinstance(data, dict) else {}
     key = oauth.get("refreshToken") or oauth.get("accessToken") or ""
     return f"{key}\0{oauth.get('subscriptionType')}".encode()
+
+
+#: Variables that bill a cloud account instead of the person's own login.
+CLOUD_VARS = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")
+
+
+def signed_in_email(environ: Mapping[str, str] | None = None) -> str | None:
+    """Return the native login email only when the saved account matches."""
+    environ = os.environ if environ is None else environ
+    if any(environ.get(var) for var in CLOUD_VARS) or not native_login():
+        return None
+    account = _account_record(config_file())
+    email = account.get("emailAddress")
+    login = _login_uuid(ClaudeCodeAdapter({}).credentials_dir())
+    if login and account.get("accountUuid") not in (None, login):
+        return None
+    return email if isinstance(email, str) and email else None
+
+
+def _login_uuid(claude_home: Path) -> str | None:
+    """``claudeAiOauth.accountUuid`` in the credentials file (newer CLIs write it), never a token."""
+    for name in CREDENTIAL_FILES:
+        try:
+            oauth = json.loads((claude_home / name).read_text(encoding="utf-8")).get("claudeAiOauth")
+        except (OSError, ValueError, AttributeError):
+            continue
+        uuid = oauth.get("accountUuid") if isinstance(oauth, dict) else None
+        if isinstance(uuid, str) and uuid:
+            return uuid
+    return None

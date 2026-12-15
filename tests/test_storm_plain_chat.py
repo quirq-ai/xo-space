@@ -486,8 +486,8 @@ class SettingsTests(PlainChatCase):
     async def test_only_a_real_model_id_is_honoured(self) -> None:
         kit = self.kit
         kit.scenario(self.started(*claude.text_turn(SID, "hi"), claude.idle(SID)))
-        models = [c.ModelInfo(id="haiku", name="Haiku", efforts=("low", "high")),
-                  c.ModelInfo(id="sonnet", name="Sonnet", efforts=("low", "high"))]
+        models = [c.ModelInfo(id="haiku", name="Haiku", effort_options=c.EffortOption.plain("low", "high")),
+                  c.ModelInfo(id="sonnet", name="Sonnet", effort_options=c.EffortOption.plain("low", "high"))]
         engine = await kit.boot()
         with mock.patch.object(ClaudeRuntime, "models", mock.AsyncMock(return_value=models)):
             profile = await self.ok("hi", "c1", model=f"{AGENT}/main")
@@ -497,13 +497,19 @@ class SettingsTests(PlainChatCase):
             real = await self.ok("hi", "c3", model="haiku", effort="low")
         self.assertEqual(((await engine.get_session(real["session_id"]))["model"],
                           (await engine.get_session(real["session_id"]))["effort"]), ("haiku", "low"))
+        # Both sessions' turns end before teardown, which checks no process row is left: otherwise the
+        # second process could be starting (spawn pacing lets it through on the fake clock) as teardown runs.
+        async with kit.pacing():
+            for sid in (profile["session_id"], real["session_id"]):
+                await kit.recorder.seen("turn.finished", session_id=sid)
 
     async def test_a_new_session_keeps_the_catalogs_rules_as_a_continue_does(self) -> None:
         # B4's API reference (§11 item 6): a new plain chat passed "default" to the CLI as a model, and
         # took an effort for a model that has none.
         kit = self.kit
         kit.scenario(self.started(*claude.text_turn(SID, "hi"), claude.idle(SID)))
-        models = [c.ModelInfo(id="default", name="Default", efforts=("low", "high"), is_default=True),
+        models = [c.ModelInfo(id="default", name="Default", effort_options=c.EffortOption.plain("low", "high"), is_default=True,
+                              cli_choice=True),
                   c.ModelInfo(id="quick", name="Quick", takes_effort=False)]
         engine = await kit.boot()
         with mock.patch.object(ClaudeRuntime, "models", mock.AsyncMock(return_value=models)):

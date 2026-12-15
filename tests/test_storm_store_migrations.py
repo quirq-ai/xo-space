@@ -11,6 +11,7 @@ crashing the boot.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import unittest
 from pathlib import Path
@@ -351,7 +352,7 @@ class SchemaThreeTests(_Temp):
                     migrated.execute("UPDATE sessions SET retired_reason = 'tired' WHERE id = 'cse_thread000000'")
 
     async def test_a_store_at_3_passes_the_structure_check_and_reopens(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 11)
+        self.assertEqual(SCHEMA_VERSION, 13)
         migrated = self.older_store(2)
         for path in (self.db, migrated):
             with self.subTest(path.name):
@@ -501,7 +502,7 @@ class SchemaTenTests(_Temp):
         self.assertIsNone(db._structure_difference(conn))
         self.assertEqual(conn.execute("SELECT model, permissions FROM intelligence WHERE scope_id = 'chat_1'")
                          .fetchall(), [("haiku", None)])
-        conn.execute("UPDATE intelligence SET permissions = 'auto_xo' WHERE scope_id = 'chat_1'")
+        conn.execute("UPDATE intelligence SET permissions = 'skip' WHERE scope_id = 'chat_1'")
         with self.assertRaises(sqlite3.IntegrityError):
             conn.execute("UPDATE intelligence SET permissions = 'bypass' WHERE scope_id = 'chat_1'")
 
@@ -529,7 +530,7 @@ class SchemaElevenTests(_Temp):
                 self.assertEqual({t: after[t] for t in self.NEW}, dict.fromkeys(self.NEW, 0))
                 conn = sqlite3.connect(path)
                 self.addCleanup(conn.close)
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
                 self.assertIsNone(db._structure_difference(conn))
                 self.assertEqual(conn.execute("SELECT model, permissions FROM intelligence "
                                               "WHERE scope_id = 'chat_1'").fetchall(), [("haiku", None)])
@@ -547,6 +548,79 @@ class SchemaElevenTests(_Temp):
             conn.execute(row, ("hop_2", "lost"))
         conn.execute("DELETE FROM workspace_requests WHERE id = 'hop_1'")
         self.assertEqual(conn.execute("SELECT count(*) FROM workspace_request_threads").fetchone(), (0,))
+
+
+class SchemaTwelveTests(_Temp):
+    """Schema 12: ``intelligence.effort`` checked by its shape, not the old five ids."""
+
+    async def test_a_store_at_11_keeps_its_pins_and_then_saves_any_cli_effort_id(self) -> None:
+        path = SchemaThreeTests.older_store(self, 11)
+        conn = sqlite3.connect(path)
+        conn.executemany("INSERT INTO intelligence (scope, scope_id, agent, model, effort, routing, set_by, set_at, "
+                         "permissions) VALUES (?, ?, ?, ?, ?, ?, 'person', 't', ?)",
+                         [("chat", "chat_1", "a", "haiku", "high", '{"x": 1}', "auto"),
+                          ("thread", "chat_1:1", None, None, None, None, None),
+                          ("session", "cse_1", "b", "m", "xhigh", None, "skip")])
+        conn.commit()
+        with self.assertRaises(sqlite3.IntegrityError):         # the old check: five ids only
+            conn.execute("UPDATE intelligence SET effort = 'ultra' WHERE scope_id = 'chat_1'")
+        before = conn.execute("SELECT * FROM intelligence ORDER BY scope, scope_id").fetchall()
+        conn.close()
+        counts = row_counts(path)
+        for _ in range(2):                                          # migrated once; the second open changes nothing
+            await (await Store.open(path)).close()
+        self.assertEqual({t: n for t, n in row_counts(path).items() if t in counts}, counts)
+        conn = sqlite3.connect(path)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+        self.assertIsNone(db._structure_difference(conn))
+        self.assertEqual(conn.execute("SELECT * FROM intelligence ORDER BY scope, scope_id").fetchall(), before)
+        self.assertEqual(conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE "
+                                      "'intelligence%'").fetchall(), [("intelligence",)])
+        for effort in ("ultra", "minimal", "none", "x_high-2", "a" * 32):
+            conn.execute("UPDATE intelligence SET effort = ? WHERE scope_id = 'chat_1'", (effort,))
+        for effort in ("Ultra", "-x", "_x", "", "a b", "a" * 33, "ok!"):
+            with self.subTest(effort=effort), self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("UPDATE intelligence SET effort = ? WHERE scope_id = 'chat_1'", (effort,))
+
+
+class SchemaThirteenTests(_Temp):
+    """Schema 13: Auto + XO is gone; a saved one is Auto, and a thread's Auto or Skip session keeps no denies."""
+
+    SESSIONS = (("cse_a", "thread", "auto_reviewed", ["shell"]), ("cse_b", "job", "bypass", ["edit"]),
+                ("cse_c", "thread", "auto", []), ("cse_d", "thread", "accept_edits", ["shell"]),
+                ("cse_e", "project_coordinator", "deny_unasked", ["edit"]), ("cse_f", "try", "deny_unasked", ["edit"]))
+
+    async def test_a_store_at_12_loses_auto_xo_and_the_denies_auto_and_skip_never_apply(self) -> None:
+        path = SchemaThreeTests.older_store(self, 12)
+        conn = sqlite3.connect(path)
+        conn.executemany("INSERT INTO intelligence (scope, scope_id, set_by, set_at, permissions) "
+                         "VALUES (?, ?, 'person', 't', ?)",
+                         [("chat", "chat_1", "auto_xo"), ("thread", "chat_1:1", "skip"), ("session", "cse_1", None)])
+        seq = conn.execute("SELECT coalesce(max(seq), 0) FROM sessions").fetchone()[0]
+        conn.executemany("INSERT INTO sessions (id, seq, role, preset, agent, spec, status, created_at, updated_at) "
+                         "VALUES (?, ?, 'thread', ?, 'x', ?, 'cold', 't', 't')",
+                         [(sid, seq + n + 1, preset, json.dumps({"permissions": {"mode": mode}, "tools": {"deny": deny}}))
+                          for n, (sid, preset, mode, deny) in enumerate(self.SESSIONS)])
+        conn.commit()
+        conn.close()
+        counts = row_counts(path)
+        for _ in range(2):                                          # migrated once; the second open changes nothing
+            await (await Store.open(path)).close()
+        self.assertEqual({t: n for t, n in row_counts(path).items() if t in counts}, counts)
+        conn = sqlite3.connect(path)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
+        self.assertIsNone(db._structure_difference(conn))
+        self.assertEqual(conn.execute("SELECT scope, permissions FROM intelligence ORDER BY scope").fetchall(),
+                         [("chat", "auto"), ("session", None), ("thread", "skip")])
+        spec = "SELECT json_extract(spec, '$.permissions.mode'), json_extract(spec, '$.tools.deny') FROM sessions " \
+               "WHERE id = ?"
+        self.assertEqual([conn.execute(spec, (sid,)).fetchone() for sid, *_ in self.SESSIONS],
+                         [("auto", "[]"), ("bypass", "[]"), ("auto", "[]"), ("accept_edits", '["shell"]'),
+                          ("deny_unasked", '["edit"]'), ("deny_unasked", '["edit"]')])
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("UPDATE intelligence SET permissions = 'auto_xo' WHERE scope_id = 'chat_1'")
 
 
 if __name__ == "__main__":

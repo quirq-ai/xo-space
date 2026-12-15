@@ -157,6 +157,10 @@ class Advisory:
             self._next_read[agent] = now
             self._read_now.set()
 
+    def polls_runtime(self, name: str) -> bool:
+        reader = self._current("cli", self._clis).get(name)
+        return bool(self._tasks and reader and reader.polled)
+
     def request_runtime_read(self, name: str) -> None:
         """Read runtime ``name``'s CLI now: an action changed it, or someone is looking."""
         self._cli_asked.add(name)
@@ -170,6 +174,13 @@ class Advisory:
                and (not reader.polled or name not in self._runtimes)}
         await self._read_clis(due, wait_s, at_once=set(due))
         return self._snapshot.runtimes
+
+    async def read_runtime(self, name: str, wait_s: float) -> RuntimeFacts | None:
+        """Runtime ``name``'s CLI read now, published at once if it changed; None when it can't be read."""
+        reader = self._current("cli", self._clis).get(name)
+        if reader is None:
+            return None
+        return (await self._read_clis({name: reader}, wait_s, at_once={name})).get(name)
 
     # ── what the engine pushes (no I/O, never raises) ─────────────────────
 
@@ -313,11 +324,12 @@ class Advisory:
             except TimeoutError:
                 pass
 
-    async def _read_clis(self, due: Mapping[str, CliReader], timeout_s: float, *, at_once: set[str]) -> None:
+    async def _read_clis(self, due: Mapping[str, CliReader], timeout_s: float, *,
+                         at_once: set[str]) -> dict[str, RuntimeFacts]:
         """Read ``due`` together; each one whose facts changed is published,
         ``since`` now. A polled read that finds a usable runtime unusable (a
         token file caught mid-rewrite) is published only when the next read
-        agrees, unless its read was asked for (``at_once``)."""
+        agrees, unless its read was asked for (``at_once``). Returns the facts read."""
         found = await asyncio.gather(*(self._read_cli(name, reader, timeout_s) for name, reader in due.items()))
         since = iso_at(self._clock())
         for name, facts in zip(due, found):
@@ -334,6 +346,7 @@ class Advisory:
             self._dropping.discard(name)
             self._runtimes[name] = replace(facts, since=since)
         self._publish()
+        return {name: facts for name, facts in zip(due, found) if facts is not None}
 
     @staticmethod
     async def _read_cli(name: str, reader: CliReader, timeout_s: float) -> RuntimeFacts | None:

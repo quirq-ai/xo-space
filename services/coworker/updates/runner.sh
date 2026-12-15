@@ -16,7 +16,8 @@
 #
 # Nothing is recorded about what an install runs: an install is updated when
 # its files differ from the branch head's, and checked against them after the
-# copy (files the branch doesn't track, like venv/ or dist/, don't count).
+# copy (files the branch doesn't track, like venv/ or dist/, don't count). The
+# frontend is also updated when its published or served build isn't the head's.
 set -uo pipefail
 RUN=$1 SPACE_BRANCH=$2 COWORK_BRANCH=$3
 SPACE=${XO_UPDATE_SPACE_DIR:-/opt/xo-space}
@@ -62,6 +63,10 @@ stop() {   # stop the server on port $1, and the agent sessions it started (neve
     [ -n "$kids" ] && kill $kids 2>/dev/null
     [ -z "$(listener "$1")" ]
 }
+serving() {   # the build the frontend on $COWORK_PORT serves now; empty when it is down or unbuilt
+    curl -fsSI --max-time 3 "http://127.0.0.1:$COWORK_PORT/" 2>/dev/null | tr -d '\r' |
+        awk -F': ' 'tolower($1)=="x-xo-ui-version"{print $2}'
+}
 up() {   # up <port> <seconds> <curl args...>: the server on <port> answers
     local port=$1 n=$2; shift 2
     for _ in $(seq "$n"); do curl -fsS -o /dev/null --max-time 3 "$@" && [ -n "$(listener "$port")" ] && return 0; sleep 1; done
@@ -78,13 +83,24 @@ git_ clone -q --depth 1 --branch "$COWORK_BRANCH" "$COWORK_REPO" "$STAGE/cowork"
 SPACE_COMMIT=$(git_ -C "$STAGE/space" rev-parse HEAD) COWORK_COMMIT=$(git_ -C "$STAGE/cowork" rev-parse HEAD)
 DO_SPACE=0 DO_COWORK=0
 differs "$STAGE/space" "$SPACE" && DO_SPACE=1
-differs "$STAGE/cowork" "$COWORK" && DO_COWORK=1
+# The frontend is always built: an install whose files match can still lack the
+# build (an update that stopped after copying), or serve an older one.
+state prepare "Building the frontend"
+( cd "$STAGE/cowork" && npm ci --no-audit --no-fund && npm run build ) || before "the frontend build failed"
+NEW_BUILD=$(head -1 "$STAGE/cowork/dist/current")
+{ differs "$STAGE/cowork" "$COWORK" || [ "$(head -1 "$COWORK/dist/current" 2>/dev/null)" != "$NEW_BUILD" ] ||
+  [ "$(serving)" != "$NEW_BUILD" ]; } && DO_COWORK=1
 [ $DO_SPACE$DO_COWORK = 00 ] && finish ok "Already up to date" 0
 
+# The install's dist/ must take the new build: it may be missing (the frontend
+# then serves its sources), not ours to write, or hold a stopped run's leftovers.
 if [ $DO_COWORK = 1 ]; then
-    state prepare "Building the frontend"
-    ( cd "$STAGE/cowork" && npm ci --no-audit --no-fund && npm run build ) || before "the frontend build failed"
-    NEW_BUILD=$(head -1 "$STAGE/cowork/dist/current")
+    mkdir -p "$COWORK/dist" && [ -w "$COWORK/dist" ] ||
+        before "$COWORK/dist can't be written by $(id -un) ($(ls -ld "$COWORK/dist" 2>&1))"
+    rm -rf "$COWORK/dist"/.new-* || before "could not remove an earlier update's leftovers in $COWORK/dist"
+    if [ -e "$COWORK/dist/$NEW_BUILD" ] && [ ! -f "$COWORK/dist/$NEW_BUILD/.build.json" ]; then
+        rm -rf "$COWORK/dist/$NEW_BUILD" || before "could not remove the incomplete build $COWORK/dist/$NEW_BUILD"
+    fi
 fi
 
 # --- backend -------------------------------------------------------------------
@@ -108,9 +124,10 @@ if [ $DO_COWORK = 1 ]; then
     state frontend "Updating the frontend to ${COWORK_COMMIT:0:8}"
     rsync -a --delete --exclude=/.git --exclude=/dist --exclude=/node_modules \
           --filter='-p __pycache__/' "$STAGE/cowork/" "$COWORK/" || after "copying the frontend failed"
-    { cp -a "$STAGE/cowork/dist/$NEW_BUILD" "$COWORK/dist/.new-$NEW_BUILD" &&
-      python3 -I "$COWORK/tools/build/publish.py" "$COWORK/dist/.new-$NEW_BUILD" "$NEW_BUILD"; } ||
-        after "publishing the new frontend build failed"
+    out=$({ cp -a "$STAGE/cowork/dist/$NEW_BUILD" "$COWORK/dist/.new-$NEW_BUILD" &&
+            python3 -I "$COWORK/tools/build/publish.py" "$COWORK/dist/.new-$NEW_BUILD" "$NEW_BUILD"; } 2>&1) ||
+        { echo "$out"; rm -rf "$COWORK/dist/.new-$NEW_BUILD"; after "publishing the new frontend build failed: $(tail -1 <<<"$out")"; }
+    echo "$out"
     rm -rf "$COWORK/dist/.new-$NEW_BUILD"
     differs "$STAGE/cowork" "$COWORK" && after "the frontend's files don't match ${COWORK_COMMIT:0:8} after copying"
     stop "$COWORK_PORT" || after "the old frontend did not stop"
@@ -118,7 +135,7 @@ if [ $DO_COWORK = 1 ]; then
         exec setsid nohup /usr/bin/python3 serve.py >>"$LOGS/xo-cowork-frontend.log" 2>&1 9>&- ) &
     up "$COWORK_PORT" 30 "http://127.0.0.1:$COWORK_PORT/" ||
         { tail -20 "$LOGS/xo-cowork-frontend.log"; after "the new frontend did not start"; }
-    [ "$(curl -fsSI "http://127.0.0.1:$COWORK_PORT/" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-xo-ui-version"{print $2}')" = "$NEW_BUILD" ] ||
+    [ "$(serving)" = "$NEW_BUILD" ] ||
         after "the frontend is not serving the new build $NEW_BUILD"
     listener "$COWORK_PORT" > "$LOGS/xo-cowork-frontend.pid"
 fi

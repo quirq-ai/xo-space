@@ -66,6 +66,16 @@ A scenario is a JSON object:
                                  ``decision`` isn't D fails; bind values of
                                  the answer (missing ones bind ""). The
                                  answer is recorded as ``hook``
+    ``{"gate_hello": {}}``
+                                 opencode only: connect to XO's gate
+                                 (``$XO_OPENCODE_SOCKET``) the way its plugin
+                                 does and say hello; XO must answer welcome
+    ``{"gate": {"send": OBJ, "expect": OBJ, "bind": {...}}}``
+                                 send OBJ to the gate as one line (bound
+                                 ``"$NAME"`` values filled in), then read one
+                                 line, which must match ``expect``; bind its
+                                 values. Each line read is recorded as ``gate``
+    ``{"gate_close": true}``     close the gate's connection
 
     Or ``runs``, a list of step lists: the n-th invocation that isn't a
     fixed ``argv`` answer plays the n-th (a CLI the runtime starts again on
@@ -84,12 +94,14 @@ that doesn't match writes ``mismatch`` there and on stderr, and exits 97.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import re
 import select
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -110,6 +122,8 @@ class Fake:
             self.bound["launch_mode"] = argv[argv.index("--permission-mode") + 1] \
                 if "--permission-mode" in argv else "default"
         self.stdin = b""                 # read from stdin, not yet taken as a line
+        self.gate: socket.socket | None = None
+        self.gate_buffer = b""
 
     def waiting(self, timeout: float) -> bool:
         """Whether a stdin line (or its end) comes within ``timeout`` seconds."""
@@ -117,15 +131,18 @@ class Fake:
 
     def record(self, **entry: object) -> None:
         # Every line names its process, so runs that overlap never interleave
-        # in ``FakeCli.invocations()``; each line goes in one append, so two
-        # processes' lines never mix.
+        # in ``FakeCli.invocations()``. One append is not enough to keep two
+        # processes' lines apart (a short write lets another line in between:
+        # agy's background usage probe shares the fake), so each line is
+        # written under an exclusive lock on the file.
         data = (json.dumps({"pid": os.getpid(), **entry}) + "\n").encode("utf-8")
         fd = os.open(self.record_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
             while data:
                 data = data[os.write(fd, data):]
         finally:
-            os.close(fd)
+            os.close(fd)                # closing releases the lock
 
     def out(self, line: str) -> None:
         sys.stdout.write(line + "\n")
@@ -263,6 +280,12 @@ class Fake:
                     self.bound[name] = dig(answer, path)
                 except (KeyError, IndexError, TypeError):
                     self.bound[name] = ""
+        elif "gate_hello" in step:
+            self.gate_hello(index, step["gate_hello"])
+        elif "gate" in step:
+            self.gate_exchange(index, self.substitute(step["gate"]), step["gate"].get("bind", {}))
+        elif "gate_close" in step:
+            self.gate.close()
         elif "write" in step:
             path = os.path.join(os.getcwd(), step["write"]["path"])
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -290,6 +313,37 @@ class Fake:
         else:
             self.fail(index, f"unknown step {json.dumps(step)}")
 
+
+    def gate_send(self, message: dict) -> None:
+        self.gate.sendall(json.dumps(message).encode("utf-8") + b"\n")
+
+    def gate_line(self, index: int) -> dict:
+        while b"\n" not in self.gate_buffer:
+            chunk = self.gate.recv(1 << 20)
+            if not chunk:
+                self.fail(index, "the gate closed")
+            self.gate_buffer += chunk
+        raw, _, self.gate_buffer = self.gate_buffer.partition(b"\n")
+        message = json.loads(raw)
+        self.record(gate=message)
+        return message
+
+    def gate_hello(self, index: int, hello: dict) -> None:
+        self.gate = socket.socket(socket.AF_UNIX)
+        self.gate.connect(os.environ["XO_OPENCODE_SOCKET"])
+        self.gate_send({"op": "hello", **hello})
+        if self.gate_line(index).get("op") != "welcome":
+            self.fail(index, "the gate didn't answer welcome")
+
+    def gate_exchange(self, index: int, step: dict, bind: dict) -> None:
+        if "send" in step:
+            self.gate_send(step["send"])
+        if "expect" in step:
+            got = self.gate_line(index)
+            if not matches(step["expect"], got):
+                self.fail(index, f"expected {json.dumps(step['expect'])} from the gate, got {json.dumps(got)[:400]}")
+            for name, path in bind.items():
+                self.bound[name] = dig(got, path)
 
     def take(self, index: int, expected: dict, step: dict) -> None:
         """Read one stdin line; it must match ``expected``. Binds the

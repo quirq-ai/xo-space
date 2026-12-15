@@ -16,6 +16,8 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
+from tests.repo_files import repo_files
+
 REPO = Path(__file__).resolve().parents[1]
 FLAGS = ("--dangerously-skip-permissions", "--allow-dangerously-skip-permissions",
          "--dangerously-bypass-approvals-and-sandbox", "dangerously_skip_permissions",
@@ -26,11 +28,10 @@ SUFFIXES = {".py", ".json", ".sh", ".toml", ".yaml", ".yml", ".js", ".ts", ".md"
 
 def sources() -> list[Path]:
     found = []
-    for path in REPO.rglob("*"):
-        rel = path.relative_to(REPO)
+    for rel in repo_files(REPO):
         if rel.parts and rel.parts[0] in SKIPPED or any(p in SKIPPED for p in rel.parts):
             continue
-        if path.is_file() and path.suffix in SUFFIXES:
+        if rel.suffix in SUFFIXES:
             found.append(rel)
     return found
 

@@ -78,7 +78,8 @@ async def _control(launcher: Launcher, binary: str, *, env: Mapping[str, str],
     try:
         folder = tempfile.TemporaryDirectory(prefix="xo-claude-probe-")
     except OSError as exc:
-        raise RuntimeFailure("cli_missing", f"no temp folder for the claude probe: {exc.strerror or exc}") from exc
+        raise RuntimeFailure("protocol", f"no temp folder for the claude probe: {exc.strerror or exc}",
+                             retryable=True) from exc
     with folder as cwd:
         handle = await spawn_cli(launcher, argv, cwd=cwd, env=env, label="claude initialize probe")
         lines = handle.lines().__aiter__()

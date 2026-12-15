@@ -579,6 +579,15 @@ class EventTests(Case, unittest.IsolatedAsyncioTestCase):
 
 class WatcherLiveTests(Case, unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
+        from watchfiles import watch as changes
+
+        # The live watcher ignores permission errors, which can also hide inotify exhaustion.
+        try:
+            next(changes(self.root, rust_timeout=1, yield_on_timeout=True, ignore_permission_denied=False))
+        except OSError as exc:
+            if "watch limit" in str(exc).lower() or exc.errno == 28:
+                self.skipTest(str(exc))
+            raise
         self.got: list[events.Event] = []
 
         async def collect(batch):

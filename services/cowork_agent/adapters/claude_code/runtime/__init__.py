@@ -29,11 +29,12 @@ from services.cowork_agent.adapters.claude_code.runtime.account import (
 from services.cowork_agent.adapters.claude_code.runtime.command import credential_ask_rules
 from services.cowork_agent.adapters.claude_code.runtime.env import session_env
 from services.cowork_agent.adapters.claude_code.runtime.session import ClaudeSession
-from services.cowork_agent.adapters.kept_check import KeptProbe
+from services.cowork_agent.adapters.kept_check import KeptProbe, saved_models
 from services.cowork_agent.adapters.claude_code.lifecycle import CLI_PATH_ENV, DEFAULT_BINARY, find_binary  # noqa: F401 - re-exported
 from services.cowork_agent.adapters.contract import (
     CONTRACT_VERSION,
     REVIEWED_BY_HOST,
+    EffortOption,
     FeatureList,
     Host,
     Launcher,
@@ -51,7 +52,6 @@ from services.storage.layout import run_dir
 from services.storage.paths import quirq_state_dir
 from utils.commands import spawn_stream
 
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
 #: How long a failed model probe is answered from memory instead of starting
 #: claude again (a missing or hung CLI would otherwise cost a process, and up to
 #: the probe's timeout, on every /api/models call).
@@ -86,7 +86,8 @@ class ClaudeRuntime:
         self._probed = KeptProbe[tuple[str, dict]]("claude's version and login", retry_after_s=0)
         self._models = KeptProbe[list[ModelInfo]](
             "claude's model list", retry_after_s=lambda: MODELS_FAILURE_TTL_S,
-            wait_s=lambda: probe.INITIALIZE_PROBE_TIMEOUT_S + probe.KILL_GRACE_S)
+            wait_s=lambda: probe.INITIALIZE_PROBE_TIMEOUT_S + probe.KILL_GRACE_S, persist="claude_code-models",
+            restore=saved_models)
         self._cli_version: str | None = None
 
     @property
@@ -232,7 +233,7 @@ def _models(raw: object) -> list[ModelInfo]:
     """claude's ``initialize`` model rows. A claude that says per model
     whether it supports effort (``supportsEffort``, 2.1.301) leaves it out
     of a model that has none (Haiku 4.5): that model takes no effort. One
-    that never says lets the feature list's efforts apply to all.
+    that never says marks every model as taking effort.
 
     Each family is one of claude's own aliases (``opus``, ``sonnet``, …: a
     row whose ``resolvedModel`` is another id), and the alias is the model
@@ -247,10 +248,11 @@ def _models(raw: object) -> list[ModelInfo]:
     out = []
     for entry in rows:
         efforts = entry.get("supportedEffortLevels") if isinstance(entry.get("supportedEffortLevels"), list) else []
-        efforts = tuple(e for e in efforts if e in EFFORTS)
+        efforts = tuple(dict.fromkeys(e for e in efforts if isinstance(e, str) and e))
         description = entry.get("description")
-        out.append(ModelInfo(id=entry["value"], name=entry.get("displayName") or entry["value"], efforts=efforts,
-                             is_default=entry["value"] == DEFAULT_MODEL,
+        out.append(ModelInfo(id=entry["value"], name=entry.get("displayName") or entry["value"],
+                             effort_options=EffortOption.plain(*efforts),
+                             is_default=entry["value"] == DEFAULT_MODEL, cli_choice=entry["value"] == DEFAULT_MODEL,
                              takes_effort=not says or entry.get("supportsEffort") is True or bool(efforts),
                              family=_family(entry["value"], aliases), family_default=entry["value"] in aliases,
                              description=description if isinstance(description, str) and description else None))

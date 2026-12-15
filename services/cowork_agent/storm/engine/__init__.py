@@ -19,6 +19,7 @@ from typing import Any
 
 from services.cowork_agent.adapters.contract import Runtime
 from services.cowork_agent.adapters.loader import list_capability_providers, try_load_capability
+from services.cowork_agent.storm.engine.catalog import Catalogs
 from services.cowork_agent.storm.engine.engine import Engine, steered
 from services.cowork_agent.storm.engine.model import (
     AlreadyDecided,
@@ -66,6 +67,14 @@ def current() -> Engine:
         return _engine
     raise _unavailable or EngineUnavailable("engine_not_running", "Storm's engine isn't running in this server "
                                                                   "(it starts with the server); retry shortly.")
+
+
+def catalogs() -> Catalogs:
+    """The running engine's catalogs, so a read labels its views too; a throwaway store when none runs."""
+    try:
+        return current().catalogs
+    except EngineUnavailable:
+        return Catalogs()
 
 
 async def boot(**options: Any) -> Engine | None:

@@ -27,7 +27,7 @@ from services.cowork_agent.storm import chats as chats_pkg
 from services.cowork_agent.storm.chats import check_pin, rows
 from services.cowork_agent.storm.comms import args as a
 from services.cowork_agent.storm.comms.calls import CommsError, ToolCall, current_turn
-from services.cowork_agent.storm.comms.tools import EFFORTS, ID_MAX, NOTE_MAX, TIME_MAX, WORD_MAX
+from services.cowork_agent.storm.comms.tools import ID_MAX, NOTE_MAX, TIME_MAX, WORD_MAX
 from services.cowork_agent.storm.engine import Writes
 from services.cowork_agent.storm.engine.places import project_of
 from services.cowork_agent.storm.jobs import SECRET, created_by, schedule
@@ -117,7 +117,7 @@ async def create_job(t: ToolCall) -> dict[str, Any]:
     named = a.text(t.args, "project", required=False, limit=ID_MAX)
     agent = a.text(t.args, "agent", required=False, limit=WORD_MAX)
     model = a.text(t.args, "model", required=False, limit=WORD_MAX)
-    effort = a.choice(t.args, "effort", EFFORTS)
+    effort = a.effort(t.args)
     if not re.fullmatch(scheduler.NAME_PATTERN, title):
         raise CommsError("invalid_argument", "title is 1-64 characters: letters, digits, space, '_', '.', '-', "
                                              "starting with a letter or digit.")
@@ -138,7 +138,7 @@ async def create_job(t: ToolCall) -> dict[str, Any]:
     if rule is not None:
         payload = {**checked, "schedule": rule}     # as checked: the rule with its zone, an interval as every_seconds
     _agent, runtime = await t.chats.runtime_for(agent, "run this job")
-    await check_pin(runtime, {}, {"model": model, "effort": effort})
+    await check_pin(runtime, {}, {"model": model, "effort": effort}, t.chats.engine.catalogs)
     when = schedule.words({**job, "schedule": rule}, job["every_seconds"])
     chosen = ", ".join(part for part in (agent, model and f"model {model}", effort and f"effort {effort}") if part)
     where = f"{project} with {chosen}" if chosen else project

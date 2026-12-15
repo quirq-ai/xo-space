@@ -18,6 +18,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Query
 
 from routers.cowork_agent.bff.errors import ForbidExtra
+from routers.cowork_agent.bff.fields import EffortId
 from routers.cowork_agent.storm.errors import storm_error
 from services.cowork_agent.storm import engine
 from services.errors import ServiceError
@@ -27,7 +28,7 @@ router = APIRouter()
 
 class SessionUpdate(ForbidExtra):
     model: Optional[str] = None
-    effort: Optional[Literal["low", "medium", "high", "xhigh", "max"]] = None
+    effort: Optional[EffortId] = None
     permission_mode: Optional[Literal["ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass"]] = None
 
 

@@ -167,14 +167,6 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
                                                          "tool_input": {"file_path": "/work/a.py"}}))
                 self.assertEqual(host.requests, [])
 
-    async def test_acp_hook_reviews_in_auto_reviewed(self):
-        host = FakeHost(decision=c.PermissionDecision(allow=False))
-        _cli, session = await self.open("grok_build", host=host, mode="auto_reviewed")
-        await session.send(c.UserInput(text="go"))
-        self.assertFalse(await session.tool_hook({"tool_name": "search_replace", "tool_use_id": "t1",
-                                                  "tool_input": {"file_path": "/work/a.py"}}))
-        self.assertEqual([(r.kind, r.paths) for r in host.requests], [("edit_file", ("/work/a.py",))])
-
     async def test_grok_meta_sent_on_resume(self):
         cli, session = await self.open("grok_build", mode="bypass", resume=SID)
         params = [msg["params"] for msg in cli.sent if msg.get("method") == "session/load"]

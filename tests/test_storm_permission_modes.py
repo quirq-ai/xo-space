@@ -13,7 +13,6 @@ from tests.storm_review_kit import ReviewTestCase
 
 class PermissionModeTests(ReviewTestCase):
     async def start_request(self, mode: c.PermissionMode, *, allowed: bool):
-        self.enterContext(patch.dict(command.MODES, {"auto_reviewed": "auto"}))
         args = {"command": "echo test > .mcp.json"}
         answer = "allow" if allowed else "deny"
         self.kit.scenario([
@@ -66,8 +65,8 @@ class PermissionModeTests(ReviewTestCase):
         self.assertEqual(answer["behavior"], "deny")
         self.assertIn(".mcp.json", answer["message"])
 
-    async def test_auto_reviewed_uses_policy(self) -> None:
-        _, sid = await self.start_request("auto_reviewed", allowed=False)
+    async def test_a_reviewed_mode_uses_policy(self) -> None:
+        _, sid = await self.start_request("ask", allowed=False)
         await self.assert_policy_denied(sid)
 
     async def test_mid_turn_change_keeps_the_turns_policy(self) -> None:
@@ -81,7 +80,7 @@ class PermissionModeTests(ReviewTestCase):
             return await original(host, request)
 
         with patch.object(host_session.EngineHost, "decide_permission", after_update):
-            engine, sid = await self.start_request("auto_reviewed", allowed=False)
+            engine, sid = await self.start_request("ask", allowed=False)
             await asyncio.wait_for(asking.wait(), 15)
             await engine.update(sid, permission_mode="auto")
             updated.set()

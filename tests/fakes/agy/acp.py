@@ -27,7 +27,7 @@ MODES = ["default", "accept-edits", "auto", "plan"]
 
 
 def probes(version: str = VERSION) -> list[dict[str, Any]]:
-    return [answer(["--version"], version), agy.plugin_list(), agy.models(), agy.usage()]
+    return [answer(["--version"], version), agy.plugin_list(), agy.models(), agy.help_text(), agy.usage()]
 
 
 def call(method: str, result: Any, **match: Any) -> list[dict[str, Any]]:
@@ -49,13 +49,13 @@ def refuse(method: str, message: str, code: int = -32002) -> list[dict[str, Any]
 
 
 def opened(sid: str = SID, *, mode: str = "default", model: str = "gemini-3.8-flash-high",
-           level: str | None = "high") -> dict[str, Any]:
+           level: str | None = "high", levels: tuple[str, ...] = ("low", "medium", "high")) -> dict[str, Any]:
     """``session/new``'s answer (``session/load``'s, without the id)."""
     options: list[dict[str, Any]] = [{"id": "model", "category": "model", "type": "select",
                                       "currentValue": model.rsplit("-", 1)[0], "options": []}]
     if level is not None:
         options.append({"id": "thought_level", "category": "thought_level", "type": "select", "currentValue": level,
-                        "options": [{"value": v, "name": v.title()} for v in ("low", "medium", "high")]})
+                        "options": [{"value": v, "name": v.title()} for v in levels]})
     return {"sessionId": sid,
             "modes": {"currentModeId": mode, "availableModes": [{"id": m, "name": m} for m in MODES]},
             "models": {"currentModelId": model,

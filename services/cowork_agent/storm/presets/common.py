@@ -21,6 +21,7 @@ from services.cowork_agent.adapters.contract import (
     FeatureList,
     FeatureSupport,
     McpServer,
+    REVIEWED_BY_HOST,
     PermissionMode,
     SessionSpec,
     SystemPrompt,
@@ -47,7 +48,7 @@ SHARED: Mapping[str, Any] = {"isolation": "user", "thinking": "summary", "runs_d
                              "fork": False, "strict": False}
 
 DEFAULT_SETTING = "auto"
-SETTING_TO_MODE: Mapping[str, PermissionMode] = {"auto": "auto", "auto_xo": "auto_reviewed", "skip": "bypass"}
+SETTING_TO_MODE: Mapping[str, PermissionMode] = {"auto": "auto", "skip": "bypass"}
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,18 @@ class Intelligence:
     model: str | None = None
     effort: Effort | None = None
     takes_effort: bool = True       # False: the model has no effort setting, so none is passed (not the default)
+    efforts: tuple[str, ...] | None = None      # the model's own efforts; None: the catalog wasn't read
+    default_effort: str | None = None           # the model's default among them
+
+    def informed(self, catalog: Any) -> "Intelligence":
+        """This choice with its model's efforts and default from ``catalog`` (no model: the default model's)."""
+        found = (catalog.model(self.model) if self.model is not None
+                 else next((m for m in catalog.models if m.is_default), None))
+        efforts = tuple(catalog.efforts(self.model))
+        # No efforts listed: unread ones (the CLI judges) when the catalog says so, else none to pass.
+        held = found is not None or self.model is None       # a model the catalog doesn't hold keeps its pin
+        return dataclasses.replace(self, efforts=efforts, default_effort=found.default_effort if found else None,
+                                   takes_effort=self.takes_effort and (not held or bool(efforts or catalog.unknown_efforts(self.model))))
 
 
 @dataclass(frozen=True)
@@ -101,17 +114,17 @@ def thread_mode(setting: str | None) -> PermissionMode:
     return SETTING_TO_MODE[DEFAULT_SETTING if setting is None else setting]
 
 
-def default_effort(features: FeatureList, wanted: Effort) -> Effort | None:
-    """The preset's effort when the runtime offers it, else the CLI's own."""
-    return wanted if wanted in offered(features, "effort").values else None
-
-
-def intended_effort(intelligence: Intelligence, features: FeatureList, wanted: Effort) -> Effort | None:
-    """The conversation's effort, else the preset's (``default_effort``);
-    none for a model that takes no effort."""
+def intended_effort(intelligence: Intelligence, wanted: Effort) -> Effort | None:
+    """Prefer the pinned effort, then the preset if supported, then the model default."""
     if not intelligence.takes_effort:
         return None
-    return intelligence.effort or default_effort(features, wanted)
+    if intelligence.effort:
+        return intelligence.effort
+    if intelligence.efforts is None:
+        return None
+    if not intelligence.efforts:
+        return wanted  # unread efforts: the CLI judges the preset's
+    return wanted if wanted in intelligence.efforts else intelligence.default_effort
 
 
 @functools.cache
@@ -149,17 +162,20 @@ NARROWED = ("edit", "create", "shell", "web_fetch", "web_search")
 
 def with_persona(spec: SessionSpec, persona: Persona | None) -> SessionSpec:
     """``spec`` working as ``persona``: its instructions follow the
-    role's prompt, and its tools only narrow the preset's: what
-    ``disallowed_tools`` names, and with a ``tools`` list every word of
-    ``NARROWED`` it leaves out, is denied. A runtime that can't enforce a
-    deny refuses the session through its check, never runs wider. Its
-    runtime, model and effort are the caller's defaults, not set here."""
+    role's prompt. In a mode XO reviews, its tools only narrow the
+    preset's: what ``disallowed_tools`` names, and with a ``tools`` list
+    every word of ``NARROWED`` it leaves out, is denied. A runtime that
+    can't enforce a deny refuses the session through its check, never
+    runs wider. Its runtime, model and effort are the caller's defaults,
+    not set here."""
     if persona is None:
         return spec
     role = spec.system_prompt.text if spec.system_prompt else ""
     section = f"# You work as the agent “{persona.name}”\n\n{persona.body.strip()}" if persona.body.strip() else ""
     prompt = SystemPrompt(text="\n\n".join(p for p in (role, section) if p), mode="append") if section else \
         spec.system_prompt
+    if spec.permissions.mode not in REVIEWED_BY_HOST:   # Auto and Skip: the CLI's own permissions decide
+        return dataclasses.replace(spec, system_prompt=prompt)
     listed = tuple(persona.tools or ())
     left_out = tuple(w for w in NARROWED if w not in listed) if persona.tools is not None else ()   # []: none
     deny = tuple(dict.fromkeys((*spec.tools.deny, *(persona.disallowed_tools or ()), *left_out)))

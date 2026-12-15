@@ -280,15 +280,15 @@ class PlacesTests(_Tree):
         self.assertIsNone(self.places.place("x", None))
         self.assertEqual(self.places.place("/tmp/x", None), Place.OUTSIDE)
 
-    def test_a_manifest_s_project_config_must_be_a_list_of_globs(self) -> None:
-        for value in ('".made-up/**"', '[""]', '[1]', '{"a": 1}'):
-            with self.subTest(value=value):
-                manifest = self.home / "manifest.json"
-                manifest.write_text('{"name": "made_up", "binary": "made-up", "home_dir": "~/.made-up", "env_file": '
-                                    '"x", "config_file": "x", "agents_dir": "x", "project_config_paths": '
-                                    f'{value}}}')
-                with self.assertRaises(ValueError):
-                    agent_registry._build_manifest(manifest)
+    def test_a_manifest_s_project_config_and_own_dirs_must_be_lists_of_strings(self) -> None:
+        for key in ("project_config_paths", "own_dirs"):
+            for value in ('".made-up/**"', '[""]', '[1]', '{"a": 1}'):
+                with self.subTest(key=key, value=value):
+                    manifest = self.home / "manifest.json"
+                    manifest.write_text('{"name": "made_up", "binary": "made-up", "home_dir": "~/.made-up", "env_file": '
+                                        f'"x", "config_file": "x", "agents_dir": "x", "{key}": {value}}}')
+                    with self.assertRaises(ValueError):
+                        agent_registry._build_manifest(manifest)
 
     def test_each_agent_declares_its_project_config_in_its_manifest(self) -> None:
         """ch 16 §2.1 (go/no-go 2, S5): watched whichever agent runs, one with no runtime included."""
@@ -309,6 +309,20 @@ class PlacesTests(_Tree):
         homes = cli_homes()
         self.assertIn(Path.home() / ".claude", homes)
         self.assertIn(Path.home() / ".gemini", homes, "a home_dir below a dot folder protects the whole folder")
+
+    def test_own_dirs_are_a_cli_s_folders_and_nothing_beside_them(self) -> None:
+        # opencode lives in XDG folders: ~/.config is the person's, not the CLI's
+        home = Path.home()
+        homes = cli_homes()
+        for own in (".opencode", ".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache/opencode"):
+            self.assertIn(home / own, homes)
+        for shared in (".config", ".local", ".cache"):
+            self.assertNotIn(home / shared, homes)
+        places = Places(session_folder=home / "project", home=home, state_root=home / ".quirq", cli_homes=homes)
+        self.assertEqual(places.place("~/.config/fish/config.fish", None), Place.HOME_CONFIG)
+        self.assertEqual(places.place("~/.config/gh/hosts.yml", None), Place.SECRET)
+        self.assertEqual(places.place("~/.local/share/opencode/opencode.db", None), Place.CLI_HOME)
+        self.assertEqual(places.place("~/.opencode/bin/opencode", None), Place.CLI_HOME)
 
 
 class RuleTests(unittest.TestCase):

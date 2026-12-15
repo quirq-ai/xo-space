@@ -615,6 +615,25 @@ class ToolTests(JobsTestCase):
         self.assertIn("in demo with model haiku, effort high: every day", item["title"])
         self.assertIn("in demo with model haiku, effort high: Triage", item["detail"]["text"])
 
+    async def test_create_job_accepts_ultra_on_codex(self) -> None:
+        # A Codex-shaped row: ultra is the CLI's own id, which no closed set lists (Effort is the CLI's id).
+        self.kit.scenario(claude.initialize(models=[{"value": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol",
+                                                     "supportsEffort": True,
+                                                     "supportedEffortLevels": ["low", "high", "ultra"]}]))
+        asked = await self.call(self.pc_token, "create_job", **self.args(model="gpt-6.2-sol", effort="ultra"))
+        item = await self.queue.get_item(asked["review_id"])
+        self.assertIn("model gpt-6.2-sol, effort ultra", item["title"])
+
+    async def test_create_job_refuses_unlisted_effort(self) -> None:
+        self.kit.scenario(claude.initialize())
+        refused = await self.refused(self.pc_token, "create_job", **self.args(model="haiku", effort="turbo"))
+        self.assertIn("Effort turbo isn't offered here: low, medium, high, xhigh, max.", refused)
+        refused = await self.refused(self.pc_token, "create_job",
+                                     **self.args(model="claude-haiku-4-5-20251001", effort="low"))
+        self.assertIn("Effort low isn't offered here: none.", refused)
+        self.assertIn("effort", await self.refused(self.pc_token, "create_job", **self.args(effort="High!")))
+        self.assertEqual(self.rows("SELECT count(*) FROM review_items WHERE kind = 'create_job'"), [(0,)])
+
     async def test_cancel_job_turns_a_job_off_at_once_records_who_and_list_jobs_shows_it(self) -> None:
         job = await self.agent_job()
         command = scheduler.create_job({"name": "c", "command": {"argv": ["true"], "timeout": 5}})

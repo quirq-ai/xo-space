@@ -37,13 +37,42 @@ Rules for this module (ch 01 §2):
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, fields
 from datetime import datetime
-from typing import Any, AsyncIterator, ClassVar, Literal, Mapping, Protocol, Sequence
+from typing import Any, AsyncIterator, ClassVar, Iterable, Literal, Mapping, Protocol, Sequence
 
-CONTRACT_VERSION = "1.3"
+CONTRACT_VERSION = "1.4"
 
-Effort = Literal["low", "medium", "high", "xhigh", "max"]
+#: An effort is the CLI's own id for it (``EffortOption.id``); only the catalog says which a model takes.
+Effort = str
+#: The shape of an effort id where text enters (personas, jobs, the API edge); the catalog checks the id itself.
+EFFORT_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]*$"
+EFFORT_ID_MAX = 32
+
+
+def effort_id_ok(eid: object) -> bool:
+    return isinstance(eid, str) and len(eid) <= EFFORT_ID_MAX and re.fullmatch(EFFORT_ID_PATTERN, eid) is not None
+
+
+def merged_efforts(lists: Iterable[Iterable[str]]) -> tuple[str, ...]:
+    """Keep every CLI ordering, placing newly introduced levels first when tied."""
+    before: dict[str, set[str]] = {}
+    for ids in lists:
+        previous = None
+        for eid in ids:
+            parents = before.setdefault(eid, set())
+            if previous is not None and previous != eid:
+                parents.add(previous)
+            previous = eid
+    out = []
+    while before:
+        # Contradictory lists have no valid order. Break a cycle in first-seen order.
+        ready = next((eid for eid in reversed(before) if before[eid].isdisjoint(before)), next(iter(before)))
+        out.append(ready)
+        del before[ready]
+    return tuple(out)
+
 
 #: A neutral tool name, never a CLI's own: "read" "search" "list" "edit"
 #: "create" "delete" "shell" "shell:<exact command prefix>" "web_fetch"
@@ -52,8 +81,8 @@ Effort = Literal["low", "medium", "high", "xhigh", "max"]
 #: hatch.
 ToolRef = str
 
-PermissionMode = Literal["ask", "accept_edits", "plan", "deny_unasked", "auto", "auto_reviewed", "bypass"]
-REVIEWED_BY_HOST = frozenset({"ask", "accept_edits", "plan", "deny_unasked", "auto_reviewed"})
+PermissionMode = Literal["ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass"]
+REVIEWED_BY_HOST = frozenset({"ask", "accept_edits", "plan", "deny_unasked"})
 SandboxLevel = Literal["none", "read_only", "workspace_write", "full_access"]
 
 ToolKind = Literal["create_file", "edit_file", "delete_file", "read", "search", "list", "command",
@@ -92,7 +121,6 @@ class ToolPolicy:
 @dataclass(frozen=True, kw_only=True)
 class PermissionPolicy:
     """``auto``: the CLI's own Auto decides; only the CLI's own requests reach the host.
-    ``auto_reviewed``: the CLI's own Auto, then XO's policy on what reaches the host.
     ``bypass``: the CLI's own skip."""
 
     mode: PermissionMode = "ask"
@@ -266,18 +294,49 @@ class RuntimeInfo:
 
 
 @dataclass(frozen=True, kw_only=True)
+class EffortOption:
+    id: str
+    label: str
+    description: str | None = None
+
+    @staticmethod
+    def plain(*ids: str) -> tuple[EffortOption, ...]:
+        return tuple(EffortOption(id=i, label=i) for i in ids)
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> EffortOption:
+        """An option as ``dataclasses.asdict`` wrote it."""
+        return cls(id=raw["id"], label=raw["label"], description=raw.get("description"))
+
+
+@dataclass(frozen=True, kw_only=True)
 class ModelInfo:
     id: str
     name: str | None = None
-    efforts: tuple[Effort, ...] = ()
+    effort_options: tuple[EffortOption, ...] = ()   # lowest to highest, in the CLI's own order (each adapter puts it so)
+    efforts: tuple[str, ...] = field(init=False)   # derived from effort_options (HTTP rows only)
     default_effort: Effort | None = None
     context_window: int | None = None
     is_default: bool = False
-    takes_effort: bool = True             # False: the model has no effort setting; True with no ``efforts``
-                                          # listed: the runtime's feature list's efforts apply
+    takes_effort: bool = True             # False: the model has no effort setting; it takes only the efforts it lists
     family: str | None = None             # the family of models the runtime puts this one in (None: none)
     family_default: bool = False          # the model the runtime names for its family: exactly one per family
     description: str | None = None        # what the runtime says the model is for, in a sentence
+    # Each alias uniquely identifies a model and an optional implied effort.
+    aliases: Mapping[str, str | None] = field(default_factory=dict)
+    cli_choice: bool = False              # the row is the CLI's own choice of model
+    source: str | None = None             # who serves the model, when it runs locally (a model server's title)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "efforts", tuple(o.id for o in self.effort_options))
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> ModelInfo:
+        """A model as ``dataclasses.asdict`` wrote it (``efforts`` is derived, so it's not read)."""
+        names = {f.name for f in fields(cls) if f.init} - {"effort_options", "aliases"}
+        return cls(**{k: v for k, v in raw.items() if k in names},
+                   effort_options=tuple(EffortOption.from_dict(o) for o in raw.get("effort_options") or ()),
+                   aliases=dict(raw.get("aliases") or {}))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -819,6 +878,7 @@ class Session(Protocol):
     def events(self) -> AsyncIterator[Event]: ...     # one consumer; never raises; ends after SessionClosed
     async def send(self, msg: UserInput) -> str: ...  # turn id; queued or steered while a turn runs
     async def interrupt(self, grace_s: float = 10) -> None: ...
+    def running(self) -> tuple[str | None, str | None]: ...   # the model and effort the CLI runs now; None is its own
     async def update(self, *, model: str | None = None, effort: Effort | None = None) -> SupportReport: ...
     async def stop_run(self, run_id: str) -> None: ...
     async def send_to_run(self, run_id: str, msg: UserInput) -> None: ...   # no route uses it this release (§0.82)

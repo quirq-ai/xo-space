@@ -8,6 +8,7 @@ rewritten, shortened or replaced (its last read bytes no longer where they were)
 read again from its start. Each batch and the place it ends are committed together,
 so a crash resumes where the last commit left off. ``whole`` runtimes' files are
 read again in full when they change, their earlier rows replaced in one transaction.
+``keyed`` runtimes' stores are asked which sources changed, and only those are read again.
 """
 from __future__ import annotations
 
@@ -24,8 +25,7 @@ logger = logging.getLogger(__name__)
 
 TAIL = 1024                         # bytes before the read position that must not change
 BATCH = 16 * 1024 * 1024            # commit at least this often while reading a large file
-
-
+KEYED = "keyed:"                    # a keyed store's stamp starts so, so a read in another mode is never taken for one
 
 
 class Reader:
@@ -57,12 +57,14 @@ class Reader:
             with self.store.lock:
                 known = {p: (i, stamp) for p, i, stamp in
                          self.store.db.execute("select path,id,stamp from files where runtime=?", (rt.name,))}
-            # A whole-store adapter can identify the same conversation after a home move.
+            # A whole or keyed store's adapter can identify the same conversation after a home move.
             identity = getattr(rt.module, "source_identity", None)
             obsolete = {}
-            if rt.read == "whole" and identity:
+            if rt.read != "lines" and identity:
+                own = tuple(f"{p}#" for p in paths) if rt.read == "keyed" else ()     # a store still read: its sources
                 for old_path in known.keys() - set(paths):
-                    obsolete.setdefault(identity(old_path), []).append(known[old_path][0])
+                    if not old_path.startswith(own):
+                        obsolete.setdefault(identity(old_path), []).append(known[old_path][0])
             for path in paths:
                 try:
                     st = os.stat(path)
@@ -75,12 +77,15 @@ class Reader:
                     continue
                 old = known.get(path)
                 try:
-                    stamp = rt.stamp(path, st)
+                    stamp = (KEYED if rt.read == "keyed" else "") + rt.stamp(path, st)
                     replaced = obsolete.get(identity(path), ()) if obsolete else ()
                     if old and old[1] == stamp and not replaced:
                         continue
                     with self.store.lock:
-                        self._read(rt, path, stamp, replaced)
+                        if rt.read == "keyed":
+                            self._read_keyed(rt, path, stamp, replaced, known, st.st_mtime_ns // 1000)
+                        else:
+                            self._read(rt, path, stamp, replaced)
                     changed += 1
                 except Exception as exc:
                     if self.store.is_corrupt(exc):
@@ -117,9 +122,7 @@ class Reader:
             records = list(rt.module.read_whole(path))      # read before the transaction: no lock held on errors
             db.execute("begin immediate")
             try:
-                for previous in replaced:
-                    self.store.forget_file(previous, rt.name)
-                    db.execute("delete from files where id=?", (previous,))
+                self._drop(rt, replaced)
                 fid = self._file(rt, path)[0]
                 self.store.forget_file(fid, rt.name)
                 self._write(rt, fid, records, path)
@@ -184,3 +187,41 @@ class Reader:
                 cursor = new
                 if done:
                     return
+
+    def _read_keyed(self, rt: Runtime, path: str, stamp: str, replaced, known: dict, mtime_us: int) -> None:
+        row = known.get(path)
+        earlier = row[0] if row and not row[1].startswith(KEYED) else None
+        whole = earlier is not None or bool(replaced)
+        changed = [(key, str(version)) for key, version in rt.module.sources(path).items()
+                   if whole or known.get(f"{path}#{key}", (None, None))[1] != str(version)]
+        # A migration replaces every source atomically. Otherwise bound each batch of transcripts.
+        size = max(1, len(changed)) if whole else 32
+        for at in range(0, max(1, len(changed)), size):
+            batch = [(key, version, rt.module.read_source(path, key)) for key, version in changed[at:at + size]]
+            self._replace(rt, path, batch, mtime_us, earlier, replaced, stamp if at + size >= len(changed) else None)
+
+    def _replace(self, rt: Runtime, path: str, sources, mtime_us, earlier, replaced, stamp) -> None:
+        db = self.store.db
+        sources = [(key, version, list(records)) for key, version, records in sources if records is not None]
+        db.execute("begin immediate")
+        try:
+            if earlier is not None:
+                self.store.forget_file(earlier, rt.name)
+            self._drop(rt, replaced)
+            for key, version, records in sources:
+                fid = self._file(rt, f"{path}#{key}")[0]
+                self.store.forget_file(fid, rt.name)
+                self._write(rt, fid, records, path)
+                db.execute("update files set stamp=?,mtime_us=? where id=?", (version, mtime_us, fid))
+            if stamp is not None:
+                db.execute("update files set stamp=?,mtime_us=? where id=?", (stamp, mtime_us, self._file(rt, path)[0]))
+            self.store.commit()
+        except BaseException:
+            self.store.rollback()
+            raise
+        self.stats["files_read"] += len(sources)
+
+    def _drop(self, rt: Runtime, ids) -> None:
+        for fid in ids:
+            self.store.forget_file(fid, rt.name)
+            self.store.db.execute("delete from files where id=?", (fid,))

@@ -17,13 +17,15 @@ from pathlib import Path
 
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.claude_code.runtime import support
+from services.cowork_agent.adapters.contract import REVIEWED_BY_HOST
 from services.cowork_agent.adapters.loader import load_capability
+from services.cowork_agent.adapters.opencode.runtime.config import session_config
 from services.cowork_agent.registry.agent_registry import all_agents
 from services.cowork_agent.storm import composio, presets
 from services.cowork_agent.storm.engine import runtime_providers
 from services.cowork_agent.storm.engine.engine import _admit
 from services.cowork_agent.storm.presets import Intelligence, PresetContext, PresetRefused
-from services.cowork_agent.storm.presets.common import thread_mode
+from services.cowork_agent.storm.presets.common import intended_effort, thread_mode
 from services.cowork_agent.storm.review import Action, PolicyContext, SessionRef, decide
 from services.cowork_agent.storm.review.paths import Places
 from tests.test_agy_wire import SKIP_FLAGS as AGY_SKIP_FLAGS, argv_for as agy_argv_for
@@ -55,13 +57,31 @@ def acp_bypassed(argv: list[str]) -> bool:
     return any(flag in argv for flag in ACP_SKIP_FLAGS) or session["meta"].get("yoloMode") is True
 
 
+def opencode_line(spec: c.SessionSpec) -> list[str]:
+    # opencode's argv is only `acp`: its approvals live in the session config (the ask rule) and the mode
+    config = session_config(spec, plugin=None, prompt_file=None, role="")
+    return ["acp", json.dumps({"mode": spec.permissions.mode, "config": config})]
+
+
+def opencode_bypassed(argv: list[str]) -> bool:
+    line = json.loads(argv[-1])
+    asks = {"action": "*", "resource": "*", "effect": "ask"} in line["config"].get("permissions", [])
+    return any(flag in argv for flag in ACP_SKIP_FLAGS) or line["mode"] == "bypass" or \
+        (line["mode"] in REVIEWED_BY_HOST and not asks)
+
+
 ARGV = {"claude_code": (argv_for, lambda argv: argv[argv.index("--permission-mode") + 1] == "bypassPermissions"),
         "codex": (app_server_for, lambda argv: '"approvalPolicy": "never"' in argv[-1]),
         # agy's line never says bypass: XO's hook answers every call (its mode lives there)
         "antigravity": (agy_argv_for, lambda argv: any(flag in argv for flag in AGY_SKIP_FLAGS)),
-        "grok_build": (acp_line_for("grok_build"), acp_bypassed)}
+        "grok_build": (acp_line_for("grok_build"), acp_bypassed),
+        "opencode": (opencode_line, opencode_bypassed)}
 COMMS = c.McpServer(name="xo_comms", transport="http", url="http://127.0.0.1:5302/mcp/space-comms",
                     bearer_env="XO_COMMS_TOKEN", auto_approve=True, terminal_tools=("reply", "update_status"))
+
+
+#: A model whose catalog was read: it lists the efforts the presets ask for.
+READ = Intelligence(efforts=("low", "medium", "high"), default_effort="high")
 
 
 def ctx(preset: str, **kw) -> PresetContext:
@@ -107,7 +127,7 @@ class PresetSpecTests(unittest.TestCase):
         # The workspace coordinator manages work across projects, so it thinks more (coordinators.EFFORTS).
         for name, effort in (("workspace_coordinator", "medium"), ("project_coordinator", "low")):
             with self.subTest(name):
-                spec = build(name).spec
+                spec = build(name, intelligence=READ).spec
                 self.assertEqual((spec.orchestration, spec.permissions.mode, spec.tools.preset),
                                  ("coordinator", "deny_unasked", "read_only"))
                 self.assertEqual(spec.tools.allow, ("read", "search", "list", "shell:git log", "shell:git show",
@@ -158,14 +178,14 @@ class PresetSpecTests(unittest.TestCase):
     def test_a_thread_keeps_every_tool_and_defaults_to_auto(self) -> None:
         for name in ("thread", "job"):
             with self.subTest(name):
-                native = build(name).spec
+                native = build(name, intelligence=READ).spec
                 self.assertEqual((native.permissions.mode, native.tools, native.orchestration, native.effort),
                                  ("auto", c.ToolPolicy(preset="standard"), "none", "high"))
                 self.assertEqual(native.mcp_servers, (COMMS,))
                 self.assertEqual(build(name, NO_AUTO).spec.permissions.mode, "auto")
 
     def test_thread_mode_from_setting(self) -> None:
-        for setting, mode in ((None, "auto"), ("auto", "auto"), ("auto_xo", "auto_reviewed"), ("skip", "bypass")):
+        for setting, mode in ((None, "auto"), ("auto", "auto"), ("skip", "bypass")):
             with self.subTest(setting=setting):
                 self.assertEqual(thread_mode(setting), mode)
                 self.assertEqual(build("thread", permissions=setting).spec.permissions.mode, mode)
@@ -212,12 +232,32 @@ class PresetSpecTests(unittest.TestCase):
         with self.assertRaises(PresetRefused):
             build("plain_chat", comms=None, request={"comms": True})
 
-    def test_pins_win_and_an_effort_the_runtime_lacks_is_left_to_the_cli(self) -> None:
+    def test_preset_effort_follows_the_model(self) -> None:
+        deepseek = Intelligence("deepseek", efforts=("high", "max"), default_effort=None)
+        grok = Intelligence("grok-4.5", efforts=("low", "high"), default_effort="high")
+        cases = ((deepseek, "medium", None), (grok, "xhigh", "high"), (grok, "low", "low"),
+                 (Intelligence("grok-4.5"), "high", None), (dataclasses.replace(grok, effort="ultra"), "low", "ultra"),
+                 (dataclasses.replace(grok, takes_effort=False), "low", None),
+                 (Intelligence("unread", efforts=(), default_effort=None), "medium", "medium"))
+        for intelligence, wanted, effort in cases:
+            with self.subTest(model=intelligence.model, wanted=wanted):
+                self.assertEqual(intended_effort(intelligence, wanted), effort)
+        self.assertEqual(build("thread", intelligence=grok).spec.effort, "high")
+        self.assertIsNone(build("thread").spec.effort)
+
+    def test_pins_win_and_an_unread_catalog_leaves_effort_to_the_cli(self) -> None:
         pinned = build("thread", intelligence=Intelligence(model="haiku", effort="low")).spec
         self.assertEqual((pinned.model, pinned.effort), ("haiku", "low"))
-        no_effort = dataclasses.replace(CLAUDE, features={k: v for k, v in CLAUDE.features.items() if k != "effort"})
-        self.assertIsNone(build("workspace_coordinator", no_effort).spec.effort)
-        self.assertIsNone(build("thread", no_effort).spec.effort)
+        self.assertIsNone(build("workspace_coordinator").spec.effort)       # catalog unread: the CLI's own
+        self.assertIsNone(build("thread").spec.effort)
+
+
+    def test_an_unlisted_model_never_borrows_the_default_models_effort(self) -> None:
+        from services.cowork_agent.storm.engine.catalog import Catalog
+        catalog = Catalog.of("rt", [c.ModelInfo(id="d", is_default=True, default_effort="high",
+                                                effort_options=c.EffortOption.plain("low", "high"))])
+        self.assertEqual(Intelligence(model="gone").informed(catalog).default_effort, None)
+        self.assertEqual(Intelligence().informed(catalog).default_effort, "high")
 
 
 class PluggableTests(unittest.TestCase):
@@ -245,6 +285,15 @@ class PluggableTests(unittest.TestCase):
                         params = json.loads(argv[-1])
                         self.assertEqual((params["approvalPolicy"], params["sandbox"], params["approvalsReviewer"]),
                                          ("on-request", "workspace-write", "auto_review"))
+
+    def test_the_thread_prompt_and_the_gate_name_the_same_owner_answers(self) -> None:
+        from services.cowork_agent.storm.chats import lifecycle
+        text = resources.files("services.cowork_agent.storm.presets").joinpath("prompts/thread.md").read_text(
+            encoding="utf-8")
+        self.assertIn("that includes a reply, or no_reply_needed when nothing is owed", text)
+        self.assertLessEqual({"reply", "no_reply_needed"}, set(lifecycle.OWNER_ANSWERS))
+        self.assertTrue(all(name in lifecycle.OWED_TEXT for name in ("reply", "no_reply_needed")))
+        self.assertIn("you are the thread it asked for", text)
 
     def test_the_prompts_name_no_cli_and_no_cli_tool(self) -> None:
         agents = [m.name for m in all_agents()]
@@ -318,25 +367,19 @@ class TryAndPersonaTests(unittest.TestCase):
                                              "files."))
         self.assertEqual(build("thread", persona=_Persona(body="  ")).spec.system_prompt, role)
 
-    def test_an_agents_tools_only_narrow(self) -> None:
-        self.assertEqual(build("thread", persona=_Persona()).spec.tools, build("thread").spec.tools)
-        narrowed = build("thread", persona=_Persona(tools=("read", "search", "edit"),
-                                                    disallowed_tools=("web_fetch", "delete"))).spec.tools
-        self.assertEqual(narrowed.preset, "standard")
-        self.assertEqual(narrowed.deny, ("web_fetch", "delete", "create", "shell", "web_search"))
-        self.assertEqual(narrowed.allow, ())
+    def test_an_agents_tools_narrow_only_where_xo_reviews(self) -> None:
+        narrowing = _Persona(tools=("read", "search", "edit"), disallowed_tools=("web_fetch", "delete"))
+        for setting in (None, "auto", "skip"):      # Auto and Skip: the CLI's own permissions decide
+            with self.subTest(setting=setting):
+                self.assertEqual(build("thread", permissions=setting, persona=narrowing).spec.tools,
+                                 build("thread", permissions=setting).spec.tools)
         # A try keeps its own deny set and adds the agent's; nothing widens it.
-        tried = build("try", persona=_Persona(tools=("read", "edit", "shell"))).spec.tools
+        tried = build("try", persona=_Persona(tools=("read", "edit"), disallowed_tools=("delete",))).spec.tools
         self.assertEqual(tried.allow, build("try").spec.tools.allow)
-        self.assertEqual(tried.deny, build("try").spec.tools.deny)     # already denied: each listed once
+        self.assertEqual(tried.deny, (*build("try").spec.tools.deny, "shell"))     # already denied: listed once
 
-    def test_a_narrowed_agent_runs_where_the_runtime_can_deny_and_is_refused_elsewhere(self) -> None:
+    def test_a_narrowed_agent_runs_on_every_runtime_in_auto(self) -> None:
         reader = _Persona(tools=("read", "search", "list"))
         for name, runtime in RUNTIMES.items():
             with self.subTest(name):
-                result = presets.build(ctx("thread", agent=name, persona=reader), runtime.features())
-                if name == "grok_build":    # no deny it can enforce: refused, never run wider
-                    with self.assertRaises(c.SpecRefused):
-                        runtime.check(result.spec)
-                else:
-                    runtime.check(result.spec)
+                runtime.check(presets.build(ctx("thread", agent=name, persona=reader), runtime.features()).spec)

@@ -10,9 +10,10 @@ JSON-RPC call costs codex nothing, K5). Events go to one bounded queue in
 ``seq`` order; the last ones (cancelled calls, ``SessionClosed``) are kept
 apart, so a consumer that stopped reading can never block ``close``.
 
-Every session runs with no sandbox. Trusted ``auto`` and ``bypass`` sessions
-use ``never`` approvals; explicit review modes use ``untrusted``, so codex
-asks about commands and file changes. For those requests, the runtime answers
+``auto`` runs codex's own Auto (``on-request`` approvals answered by its
+reviewer, ``workspace-write`` sandbox); ``bypass`` runs ``never`` approvals
+with no sandbox; explicit review modes use ``untrusted`` with no sandbox, so
+codex asks about commands and file changes. For those requests, the runtime answers
 the way claude's modes do (§0.70, §0.80): a thread's (``accept_edits``) own
 edits in its folder are accepted here, as claude's ``acceptEdits`` does; the
 rest goes to ``Host.decide_permission``. It never answers
@@ -130,6 +131,7 @@ class CodexSession:
         self.state = "starting"
         self.cli_version: str | None = None
         self.model: str | None = spec.model
+        self._effort: str | None = spec.effort      # codex's own reasoningEffort, as thread/start reports it
         self._spec = spec
         self._mode: str = spec.permissions.mode
         self._host = host
@@ -255,6 +257,8 @@ class CodexSession:
         self._wire.root_idle = status.get("type", "idle") == "idle"
         if isinstance(result.get("model"), str):
             self.model = result["model"]
+        if "reasoningEffort" in result:
+            self._effort = result["reasoningEffort"] if isinstance(result["reasoningEffort"], str) else None
         notices: list[Out] = []
         if spec.model and isinstance(result.get("model"), str) and result["model"] != spec.model:
             notices.append(Out(Notice, {"code": "model_unknown",
@@ -864,6 +868,9 @@ class CodexSession:
         if handle is not None:
             await handle.terminate(KILL_GRACE_S)
             await self._await_end(handle)
+
+    def running(self) -> tuple[str | None, str | None]:
+        return self.model, self._spec.effort or self._effort     # each turn/start sends the spec's effort
 
     async def update(self, *, model: str | None = None, effort: Effort | None = None) -> SupportReport:
         """Apply model and effort changes from the next ``turn/start``."""

@@ -14,6 +14,7 @@ back.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import shutil
 import unittest
@@ -132,6 +133,35 @@ class ThreadTests(Case):
         write_file(self.kit.work / SETTINGS, "{}\n")
         sh(self.kit.work, "add", SETTINGS)
         sh(self.kit.work, "commit", "-q", "-m", "project settings")
+
+    async def test_matching_legacy_config_hashes_are_upgraded_without_new_cards(self) -> None:
+        await self.boot(started(*turn("one", 1)))
+        sid = await self.thread()
+        await self.run_turn(sid, 1)
+        sql = "SELECT sha256 FROM integrity_baselines WHERE session_id = ? AND path = ?"
+
+        async def check_upgrade(path: str) -> str:
+            before = self.items(sid)
+            raw = hashlib.sha256(b"file 100644\0" + (self.kit.work / ".git/config").read_bytes()).hexdigest()
+            [(expected,)] = self.kit.rows(sql, (sid, path))
+            await self.engine.write(lambda w: w.execute(
+                "UPDATE integrity_baselines SET sha256 = ? WHERE session_id = ? AND path = ?", (raw, sid, path)))
+            await self.watch._check(self.engine, sid, integrity_watch.INPUT_END)
+            self.assertEqual(self.items(sid), before)
+            self.assertEqual(self.kit.rows(sql, (sid, path)), [(expected,)])
+            self.assertNotEqual(expected, raw)
+            return raw
+
+        original = await check_upgrade("git:config")
+        self.assertEqual(self.items(sid), [])
+        await self.engine.write(lambda w: w.execute(
+            "UPDATE integrity_baselines SET sha256 = ? WHERE session_id = ? AND path = 'git:config'",
+            (original, sid)))
+        sh(self.kit.work, "config", "alias.test", "!echo test")
+        await self.watch._check(self.engine, sid, integrity_watch.INPUT_END)
+        self.assertEqual(len(self.items(sid)), 1)
+        await check_upgrade("reported:git:config")
+        self.assertEqual(self.kit.rows(sql, (sid, "git:config")), [(original,)])
 
     async def test_a_thread_s_mid_input_write_is_reported_and_the_turn_runs(self) -> None:
         await self.boot(started(*writes_settings(), *turn("done", 1), claude.user_message(), *turn("two", 2),

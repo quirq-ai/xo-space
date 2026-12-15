@@ -299,7 +299,8 @@ class CreateTaskTests(_Project):
     async def test_it_still_chooses_the_threads_model_and_effort(self) -> None:
         listed = (await self.rpc(self.pc_token, "tools/list")).json()["result"]["tools"]
         [create] = [tool for tool in listed if tool["name"] == "create_task"]
-        self.assertIn("model", create["inputSchema"]["required"])
+        self.assertNotIn("model", create["inputSchema"]["required"])     # none: the CLI's own
+        self.assertIn("model", create["inputSchema"]["properties"])
         self.assertIn("goal_id", create["inputSchema"]["properties"])
         self.assertEqual(self.rows("SELECT model, effort FROM intelligence WHERE scope = 'thread'"),
                          [tuple(CHOICE.values())])
@@ -852,6 +853,188 @@ class WakeTests(_Project):
         self.assertEqual(self.thread_rows(), [("needs_approval",)])
         self.assertEqual(self.rows("SELECT count(*) FROM hops WHERE kind = 'ask'"), [(0,)])
         self.assertEqual(self.coordinator_wakes(), before)
+
+    # ── the reply gate: the owner's words need an answer the owner sees ──
+
+    async def owner_says(self, text: str) -> dict:
+        said = await self.owner_message(self.chat, text, thread_ts=self.root["id"])
+        await self.kit.engine.write(lambda w: w.wake(self.th, Wake(
+            id=f"msg:{said['id']}", text=text, priority="now", reason="message", origin="person")))
+        return said
+
+    def gates(self) -> list[str]:
+        return [e for (e,) in self.rows("SELECT envelope FROM wakes WHERE id LIKE 'gate:%' ORDER BY rowid")]
+
+    def last_card(self) -> str:
+        return json.loads(self.rows("SELECT card FROM cards ORDER BY seq DESC LIMIT 1")[0][0])["state"]
+
+    async def test_an_owner_message_answered_only_by_a_result_is_nudged_once(self) -> None:
+        await self.input(during=lambda: self.call(self.th_token, "reply", text="On it."))
+        await self.owner_says("Please keep the old URL working too:\n  it is linked from the docs.")
+
+        async def calls() -> None:
+            await self.call(self.th_token, "update_status", text="✓ Kept the old URL")
+            await self.call(self.th_token, "submit_result", summary="Kept the old URL.")
+        await self.input(during=calls)
+        [gate] = self.gates()
+        self.assertIn("The owner is waiting on “Please keep the old URL working too: it is linked from the docs.”",
+                      gate)
+        await self.input(during=lambda: self.call(self.th_token, "reply", text="Done: the old URL still works."))
+        self.assertIn(("agent", "Done: the old URL still works."), self.rows(
+            "SELECT author_kind, text FROM messages WHERE thread_ts = ?", (self.root["id"],)))
+        self.assertEqual(len(self.gates()), 1)
+        self.assertEqual(self.rows("SELECT count(*) FROM events WHERE type = 'turn.unanswered'"), [(0,)])
+        self.assertNotEqual(self.last_card(), "failed")
+
+    async def test_a_call_the_owner_sees_answers_the_owner(self) -> None:
+        await self.input(during=lambda: self.call(self.th_token, "reply", text="On it."))
+        (self.folder / "notes.md").write_text("# Notes")
+
+        async def shared(_said) -> None:
+            await self.call(self.th_token, "share_files", paths=["notes.md"], caption="The notes.")
+            await self.call(self.th_token, "submit_result", summary="Wrote the notes.")
+        answers = {
+            "react": lambda said: self.call(self.th_token, "react", message_id=said["id"], emoji="👍"),
+            "no_reply_needed": lambda _said: self.call(self.th_token, "no_reply_needed", reason="a duplicate"),
+            "share_files": shared,
+            "ask": lambda _said: self.call(self.th_token, "ask", to="founder", kind="question", title="Which URL?",
+                                           why="Two are linked from the docs.", blocking=True),
+        }
+        for tool, answer in answers.items():
+            with self.subTest(tool):
+                said = await self.owner_says("Thanks!")
+                await self.input(during=lambda: answer(said))
+                self.assertEqual(self.gates(), [])
+
+    async def test_a_coordinator_only_round_needs_no_reply(self) -> None:
+        await self.input(during=lambda: self.call(self.th_token, "reply", text="On it."))
+        await self.call(self.pc_token, "message_thread", thread_id=self.root["id"],
+                        note="Hand back the commit; I'll relay it.")
+        await self.input(during=lambda: self.call(self.th_token, "submit_result", summary="Commit abc123."))
+        self.assertEqual(self.gates(), [])
+
+    async def test_an_ignored_owner_nudge_neither_repeats_nor_fails(self) -> None:
+        await self.input(during=lambda: self.call(self.th_token, "reply", text="On it."))
+        await self.owner_says("Is it deployed?")
+        await self.input(during=lambda: self.call(self.th_token, "submit_result", summary="Deployed."))
+        await self.input(during=lambda: self.call(self.th_token, "update_status", text="✓ Deployed"))
+        self.assertEqual(len(self.gates()), 1)
+        self.assertEqual(self.rows("SELECT count(*) FROM wakes WHERE session_id = ? AND state = 'queued'",
+                                   (self.th,)), [(0,)])
+        self.assertEqual(self.rows("SELECT count(*) FROM events WHERE type = 'turn.unanswered'"), [(0,)])
+        self.assertNotEqual(self.last_card(), "failed")
+
+    async def test_a_silent_answer_to_the_owner_nudge_fails_nothing(self) -> None:
+        await self.input(during=lambda: self.call(self.th_token, "reply", text="On it."))
+        await self.owner_says("Is it deployed?")
+        await self.input(during=lambda: self.call(self.th_token, "submit_result", summary="Deployed."))
+        await self.input()                                          # the nudge, answered in plain text
+        self.assertEqual(len(self.gates()), 1)
+        self.assertEqual(self.rows("SELECT count(*) FROM events WHERE type = 'turn.unanswered'"), [(0,)])
+        self.assertNotEqual(self.last_card(), "failed")
+        self.assertEqual(self.rows("SELECT count(*) FROM wakes WHERE id LIKE 'status:%'"), [(0,)])
+
+    async def test_a_nudged_brief_still_wakes_the_coordinator_when_it_goes_quiet(self) -> None:
+        before = self.coordinator_wakes()
+        await self.input(during=lambda: self.call(self.th_token, "update_status", text="○ Fix the login page"))
+        [(brief,)] = self.rows("SELECT id FROM hops WHERE kind = 'brief'")
+        self.assertEqual(len(self.gates()), 1)
+        self.assertEqual(self.coordinator_wakes(), [*before, f"idle:{brief}"])
+
+    async def test_a_silent_owner_input_gets_the_owner_nudge(self) -> None:
+        await self.input()                                          # the brief, on the owner's message
+        [gate] = self.gates()
+        self.assertIn("The owner is waiting on “Fix the login page”", gate)
+        self.assertNotIn("Your last turn ended without", gate)
+
+    async def test_still_working_is_not_owed(self) -> None:
+        await self.input(during=lambda: self.call(self.th_token, "reply", text="On it."))
+        chat_id, ts = self.chat["id"], self.root["id"]
+
+        async def working() -> bool:
+            return await self.kit.engine.store.read(lambda conn: lifecycle._still_working(conn, self.th, chat_id, ts))
+
+        async def sql(statement: str, params: tuple = ()) -> None:
+            await self.kit.engine.write(lambda w: w.execute(statement, params))
+
+        async def ask() -> None:
+            await self.call(self.th_token, "ask", to="coordinator", question="Which URL?")
+
+        async def item() -> None:
+            await self.kit.engine.write(lambda w: self.queue.open_item(w, ItemSpec(
+                kind="question", title="Which URL?", origin="agent", blocking=False, session_id=self.th,
+                chat_id=chat_id, thread_ts=ts)))
+
+        self.assertFalse(await working())
+        cases = {
+            "a queued wake": (lambda: self.kit.engine.write(lambda w: w.wake(self.th, Wake(
+                id="msg:cmsg_queued", text="x", priority="later", reason="message", origin="person"))),
+                lambda: sql("UPDATE wakes SET state = 'consumed' WHERE id = 'msg:cmsg_queued'")),
+            "a wake the next turn took": (lambda: self.kit.engine.write(lambda w: (w.wake(self.th, Wake(
+                id="msg:cmsg_taken", text="x", priority="now", reason="message", origin="person")), w.execute(
+                "INSERT INTO turns (id, session_id, epoch, origin, status, started_at) VALUES "
+                "('turn_next', ?, 1, 'wake', 'running', ?)", (self.th, w.now)), w.execute(
+                "UPDATE wakes SET state = 'taken', turn_id = 'turn_next' WHERE id = 'msg:cmsg_taken'"))),
+                lambda: sql("UPDATE wakes SET state = 'consumed' WHERE id = 'msg:cmsg_taken'")),
+            "an armed timer": (lambda: sql(
+                "INSERT INTO timers (id, kind, chat_id, role, thread_ts, due_at, note, state, asked_by, request_key, "
+                "created_at, updated_at) VALUES ('tmr_ci', 'at', ?, 'thread', ?, '2099-01-01T00:00:00Z', 'Check CI', "
+                "'armed', ?, 'k-ci', ?, ?)", (chat_id, ts, self.th, AT, AT)),
+                lambda: sql("UPDATE timers SET state = 'fired' WHERE id = 'tmr_ci'")),
+            "a background run": (lambda: sql(
+                "INSERT INTO runs (id, seq, session_id, native_run_id, kind, title, background, depth, state, "
+                "started_at, epoch) VALUES ('run_bg', 999999, ?, 'n1', 'subagent', 'Build', 1, 1, 'running', ?, 1)",
+                (self.th, AT)),
+                lambda: sql("UPDATE runs SET state = 'finished' WHERE id = 'run_bg'")),
+            "an open ask": (ask, lambda: sql("UPDATE hops SET state = 'answered' WHERE kind = 'ask'")),
+            "an open question to the owner": (item, lambda: sql(
+                "UPDATE review_items SET state = 'withdrawn' WHERE kind = 'question'")),
+        }
+        for name, (make, undo) in cases.items():
+            with self.subTest(name):
+                await make()
+                self.assertTrue(await working())
+                await undo()
+                self.assertFalse(await working())
+
+    async def test_owner_message_reads_each_wake_kind(self) -> None:
+        from services.cowork_agent.storm.jobs.runs import wake_id
+        chat_id, ts = self.chat["id"], self.root["id"]
+        first = await self.owner_message(self.chat, "List the open PRs", thread_ts=ts)
+        later = await self.owner_message(self.chat, "And the closed ones", thread_ts=ts)
+        agent = (await self.call(self.th_token, "reply", text="On it."))["message_id"]
+        [(brief,)] = self.rows("SELECT id FROM hops WHERE kind = 'brief'")
+
+        def relay(w, *cited: str) -> str:
+            return rows.add_hop(w, chat_id=chat_id, thread_ts=ts, kind="relay", from_role="project-coordinator",
+                                from_session=self.pc, to_role="thread", to_session=self.th, via=["project"],
+                                message_ids=cited)["id"]
+        both, agents = await self.kit.engine.write(lambda w: (relay(w, first["id"], later["id"]), relay(w, agent)))
+        cases = [
+            ([f"msg:{later['id']}"], later["id"]),
+            ([f"msg:{agent}"], None),
+            ([f"try:{ts}"], first["id"]),
+            ([f"deleg:{brief}"], self.root["id"]),
+            ([f"deleg:{both}"], later["id"]),
+            ([f"deleg:{agents}"], None),
+            ([wake_id("job_1", "2026-12-14T09:00:00Z")], None),
+            ([f"deleg:{brief}", f"msg:{first['id']}"], first["id"]),        # the newest wins
+        ]
+        for wakes, expected in cases:
+            with self.subTest(wakes=wakes):
+                found = await self.kit.engine.store.read(
+                    lambda conn: lifecycle._owner_message(conn, wakes, chat_id, ts))
+                self.assertEqual(found and found["id"], expected)
+        found = await self.kit.engine.store.read(lambda conn: lifecycle._owner_message(
+            conn, [f"msg:{later['id']}"], chat_id, ts))
+        self.assertEqual(found["text"], "And the closed ones")
+
+    def test_quote_is_one_short_line(self) -> None:
+        quoted = lifecycle._quote("a\n b " + "x" * 200)
+        self.assertTrue(quoted.startswith("a b x"))
+        self.assertLessEqual(len(quoted), 80)
+        self.assertTrue(quoted.endswith("…"))
+        self.assertEqual(lifecycle._quote("short"), "short")
 
 
 class DigestTests(_Project):

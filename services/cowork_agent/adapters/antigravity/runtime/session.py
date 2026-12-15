@@ -80,12 +80,14 @@ from services.cowork_agent.adapters.antigravity.runtime.tools import (
     protected_any,
 )
 from services.cowork_agent.adapters.antigravity.runtime.wire import DENIED, Out, Wire
+from services.cowork_agent.adapters.kept_check import saved_only
 from services.cowork_agent.adapters.questions import options as question_options
 from services.cowork_agent.adapters.contract import (
     Effort,
     Error,
     Event,
     Host,
+    ModelInfo,
     Notice,
     PermissionDecision,
     PermissionRequest,
@@ -140,7 +142,8 @@ STDERR_KEEP_LINES = 40
 
 HOST_ERROR = "host error"
 DEFAULT_DENY = "Denied by XO."
-DEFER = {"decision": "ask"}
+# agy: "allow" is no objection, so agy's own permission engine decides; "ask" would force a prompt
+AGY_DECIDES = {"decision": "allow"}
 PROTECTED = ("XO refuses this write: {pattern} is a protected path (XO's own state, git's, or an agent's project "
              "config, which runs code). Leave it alone, or ask the person.")
 UNPLACED = "XO can't tell which file this write changes, so it is refused. Name the file's path."
@@ -192,7 +195,9 @@ class AgySession:
 
     def __init__(self, *, session_id: str, spec: SessionSpec, report: SupportReport, host: Host, binary: str,
                  folder: Path, guard: UsageGuard, prepare: Callable[[], Any] | None = None,
-                 usage_refresh: Callable[[], Any] | None = None) -> None:
+                 usage_refresh: Callable[[], Any] | None = None,
+                 models: Callable[[], Any] | None = None) -> None:
+        self._models = models
         self.id = session_id
         self.native_id = ""
         self.report = report
@@ -202,6 +207,7 @@ class AgySession:
         self._spec = spec
         self._mode: str = spec.permissions.mode
         self._effort: str | None = spec.effort
+        self._ran: tuple[str, str | None] | None = None    # (model, level) when agy's init named a level alias
         self._host = host
         self._binary = binary
         self._folder = folder
@@ -302,6 +308,16 @@ class AgySession:
             path = await asyncio.to_thread(transcript_file, self.native_id)
             self._thinking_tail = await asyncio.to_thread(Tail(path).skip_to_end)
 
+    async def _row(self, model: str | None) -> ModelInfo | None:
+        """agy's listed model that ``model`` is, or is an alias of (None when agy's list can't be read)."""
+        if not (model and self._models):
+            return None
+        try:
+            listed = await self._models()
+        except RuntimeFailure:
+            return None
+        return next((m for m in listed if model == m.id or model in m.aliases), None)
+
     def _missing_cwd(self) -> RuntimeFailure:
         return RuntimeFailure("spec_refused", f"the session's folder {self._spec.cwd} doesn't exist; recreate it, "
                                               "or open the session with a folder that exists")
@@ -316,8 +332,11 @@ class AgySession:
         env = await asyncio.to_thread(session_env, spec_env=spec.env, socket=self._server.path if self._server
                                       else None, label=f"agy session {self.id}")
         schema_file = await asyncio.to_thread(self._schema_file)
-        command = a.argv(self._binary, spec, mode=self._mode, resume=resume, model=self.model or spec.model,
-                         effort=self._effort, schema_file=schema_file)
+        model = self.model or spec.model
+        row = await self._row(model)
+        command = a.argv(self._binary, spec, mode=self._mode, resume=resume, model=model, effort=self._effort,
+                         schema_file=schema_file, aliases=row.aliases if row else None,
+                         default_effort=row.default_effort if row else None)
         loop = asyncio.get_running_loop()
         self._init = loop.create_future()
         self._planned = None
@@ -365,6 +384,10 @@ class AgySession:
         details = init.get("init") if isinstance(init.get("init"), Mapping) else {}
         if isinstance(details.get("model"), str) and details["model"]:
             self.model = details["model"]
+        if row is None and self.model:
+            with saved_only():                  # an unpinned session: agy's list as already read, never a probe
+                row = await self._row(self.model)
+        self._ran = (row.id, row.aliases[self.model]) if row and self.model in row.aliases else None
 
     def _schema_file(self) -> str | None:
         if self._spec.output_schema is None:
@@ -824,12 +847,6 @@ class AgySession:
 
         if tool in INTERNAL:
             return approve
-        if tool in PERMISSION_ASKS:
-            return self._deny(call_id, PERMISSION_TOOL)
-        if tool in ("define_subagent", "browser_subagent") or \
-                tool == "invoke_subagent" and args.get("TypeName") not in (None, "", "self"):
-            # a custom type's calls don't reach XO's hook (seen live): XO couldn't check them
-            return self._deny(call_id, DEFINE_REFUSED)
         if not self._coordinator and (call.kind in self._denied_kinds or tool in self._denied_tools
                                       or self._denied_ref(call)):
             return await self._refused(call_id, run, call, args,
@@ -838,9 +855,16 @@ class AgySession:
             return await self._question(call_id, run, args)
         if call.kind == "mcp":
             return await self._mcp_call(call_id, run, call, args)
+        # agy's own Auto or Skip decides everything below; XO's rules are for the modes XO reviews
         native = self._native_answer()
         if native is not None:
             return native
+        if tool in PERMISSION_ASKS:
+            return self._deny(call_id, PERMISSION_TOOL)
+        if tool in ("define_subagent", "browser_subagent") or \
+                tool == "invoke_subagent" and args.get("TypeName") not in (None, "", "self"):
+            # a custom type's calls didn't reach XO's hook (seen live on agy 1.4.10): XO couldn't check them
+            return self._deny(call_id, DEFINE_REFUSED)
         if call.kind in ("read", "list", "search") and call.paths and \
                 await asyncio.to_thread(self._own_files, call.paths, artifacts):
             return approve
@@ -861,8 +885,6 @@ class AgySession:
             return await self._ask(call_id, run, call, args)
         if self._mode == "plan" and call.kind in WRITES:
             return self._deny(call_id, PLAN_ONLY)
-        if self._mode == "auto_reviewed":
-            return dict(DEFER)
         if self._mode == "accept_edits" and call.kind in WRITES and \
                 await asyncio.to_thread(own_edit, call.paths, self._spec.cwd):
             return approve
@@ -878,7 +900,7 @@ class AgySession:
         if self._coordinator or self._mode in REVIEWED_BY_HOST:
             return None
         if self._mode == "auto":
-            return dict(DEFER)
+            return dict(AGY_DECIDES)
         if self._mode == "bypass":
             return {"decision": "auto_approve"}
         return None
@@ -1177,6 +1199,9 @@ class AgySession:
             # the reader was cut off before it could say so: the process is gone all the same
             self._handle = None
             self._process_done.set()
+
+    def running(self) -> tuple[str | None, str | None]:
+        return self._ran or (self.model, self._effort)
 
     async def update(self, *, model: str | None = None, effort: Effort | None = None) -> SupportReport:
         """A new model or effort restarts agy on the same conversation after the turn."""

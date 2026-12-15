@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import utils.commands as commands
+from tests.repo_files import repo_files
 from utils.commands import (
     CommandResult,
     CommandSpec,
@@ -633,11 +634,10 @@ class OneExecutorTests(unittest.TestCase):
     )
 
     def _files(self):
-        for p in ROOT.rglob("*.py"):
-            rel = p.relative_to(ROOT)
-            if any(part in self.SKIP_DIRS for part in rel.parts):
+        for rel in repo_files(ROOT):
+            if rel.suffix != ".py" or any(part in self.SKIP_DIRS for part in rel.parts):
                 continue
-            yield rel.as_posix(), p.read_text(encoding="utf-8", errors="replace")
+            yield rel.as_posix(), (ROOT / rel).read_text(encoding="utf-8", errors="replace")
 
     def test_no_shell_anywhere(self) -> None:
         offenders = [rel for rel, txt in self._files() if rel != self.RUNNER and self.SHELL.search(txt)]

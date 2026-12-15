@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import json
 import logging
 import math
@@ -78,7 +79,7 @@ from services.cowork_agent.storm.control.halt import EVENT as HALT_EVENT
 from services.cowork_agent.storm.control.halt import Halted
 from services.cowork_agent.storm.engine import admission, records
 from services.cowork_agent.storm.engine.admission import Candidate, Pool, Wait
-from services.cowork_agent.storm.engine.catalog import Catalog
+from services.cowork_agent.storm.engine.catalog import Catalog, Catalogs
 from services.cowork_agent.storm.engine.model import (
     IMAGE_INPUT_MAX_BYTES,
     PERSON_MESSAGE,
@@ -192,6 +193,10 @@ RUNS_INTERVAL_S = 1.0
 #: or a retryable failure to open) before the session waits for the person,
 #: like a start that fails for good. A bound on a retry loop, not a cap.
 MAX_FAILED_STARTS = 5
+#: How long a failed start waits for the advisory's read of its runtime.
+RUNTIME_READ_S = 10.0
+#: The least time between two reads of an unavailable runtime that waiting work asks for.
+RUNTIME_RECHECK_S = 5.0
 #: How long a new turn waits for each of its notes (``ports.TurnNote``): a
 #: read of a small log, so this only bounds a stuck disk.
 NOTE_WAIT_S = 2.0
@@ -252,6 +257,7 @@ class Engine:
         #: never raise.
         self.advisory = advisory or space_advisory.current()
         self.xo_ports = xo_ports
+        self.catalogs = Catalogs()              # each runtime's last good catalog, for effort labels
         self.project_config_paths: tuple[str, ...] = ()
         self.main_checkout_config_paths: tuple[str, ...] = ()
         self._runtimes = runtimes
@@ -297,6 +303,8 @@ class Engine:
         # decided, withdrawn or expires, or the person writes.
         self._unparked: dict[str, set[str]] = {}
         self._store_failed: set[str] = set()                 # closed on a failed write; held until settled
+        self._unavailable: dict[str, tuple[str, str]] = {}   # agent → (the runtime fact it lacks, why)
+        self._checking: set[str] = set()
         self._timers: dict[str, Timer] = {}
         self._wakeup = asyncio.Event()
         self._tasks: set[asyncio.Task] = set()
@@ -762,19 +770,8 @@ class Engine:
         return True
 
     async def update(self, session_id: str, *, model: str | None = None, effort: c.Effort | None = None,
-                     permission_mode: c.PermissionMode | None = None) -> dict[str, Any]:
-        """Change the session's model, effort or permission mode where its
-        runtime's feature list allows (ch 17 §2.1). A change applies from the
-        next turn; effort, which restarts the process on some runtimes, waits
-        until no sub-agent is running. The changed spec must pass what a new
-        one does (the runtime's ``check()`` and the preset's ``requires``,
-        ch 01 §6), live or cold, or nothing changes (``spec_refused``). What
-        the runtime refused is reported (``update_refused``); what it took is
-        kept. The catalog's default model means no model override, and a
-        model that takes no effort drops the session's effort; a live
-        process can't clear an override, so it is released between turns
-        and the next turn starts (resumed) without it. A change of permission
-        mode also releases the process between turns."""
+                     permission_mode: c.PermissionMode | None = None, clear: tuple[str, ...] = ()) -> dict[str, Any]:
+        """Apply checked changes next turn. Only explicit clears remove an override."""
         meta = await self.meta(session_id)
         runtime = self._runtime_or_refuse(meta.agent)
         features = runtime.features().features
@@ -785,14 +782,19 @@ class Engine:
         row = await self.store.read(lambda conn: conn.execute("SELECT spec, requires FROM sessions WHERE id = ?",
                                                               (session_id,)).fetchone())
         spec = spec_from_json(row[0])
-        catalog = await self._validate(runtime, features, spec, model, effort, permission_mode)
         changes = {k: v for k, v in (("model", model), ("effort", effort), ("permission_mode", permission_mode))
-                   if v is not None}
-        if catalog is not None and model is not None:
-            # The catalog's default model clears the model override; a model that takes no effort clears the effort.
-            changes["model"], kept, _takes = catalog.running(model, effort or spec.effort)
-            if kept is None and (effort or spec.effort) is not None:
-                changes["effort"] = None
+                   if v is not None or k in clear}
+        catalog = await self._validate(runtime, features, spec, changes)
+        reset: dict[str, Any] | None = None
+        if catalog is not None and "model" in changes:
+            _owner, effort = catalog.resolve(model, effort)         # an alias sends the effort it implies
+            carried = effort or (None if "effort" in clear else spec.effort)
+            if effort is None and (reset := catalog.reset(model, carried)) is not None:
+                carried = reset["to"]                               # the kept effort isn't the new model's: its default
+            # The CLI's own-choice row clears the model override; a model that takes no effort clears the effort.
+            changes["model"], kept, _takes = catalog.running(model, carried)
+            if kept != spec.effort:
+                changes["effort"] = kept
         if not changes:
             return await self.get_session(session_id)
         try:
@@ -805,16 +807,15 @@ class Engine:
         async with (live.lock if live else contextlib.nullcontext()):
             if live is not None and live.session is not None and not live.ended:
                 now = {"model": changes["model"]} if changes.get("model") is not None else {}
-                if changes.get("effort") is not None:
+                if any(changes.get(k, "") is None and getattr(spec, k) is not None for k in ("model", "effort")):
+                    # A running CLI can only clear overrides by resuming with the new spec.
+                    live.pending_effort = None
+                    live.respawn = True
+                elif changes.get("effort") is not None:
                     if live.idle:
                         now["effort"] = changes["effort"]
                     else:
                         live.pending_effort = changes["effort"]
-                if any(changes.get(k, "") is None and getattr(spec, k) is not None for k in ("model", "effort")):
-                    # The contract has no live "clear the override": the process is released between
-                    # turns, and the next one starts (resumed) on the new spec.
-                    live.pending_effort = None
-                    live.respawn = True
                 if permission_mode is not None and permission_mode != live.spec.permissions.mode:
                     live.respawn = True
                 if now:
@@ -824,7 +825,17 @@ class Engine:
                     except c.RuntimeFailure as exc:     # the process just ended: the spec applies at its next start
                         log.info("storm: session %s ended during an update (%s); it applies next time",
                                  session_id, exc.message)
-            applied = {k: v for k, v in changes.items() if f"update.{k}" not in {i.feature for i in refused}}
+            # Resume on the new spec between turns if the live process refused an effort reset.
+            reset_refused = reset is not None and any(i.feature == "update.effort" for i in refused)
+            applied = {k: v for k, v in changes.items()
+                       if f"update.{k}" not in {i.feature for i in refused} or (k == "effort" and reset_refused)}
+            if reset_refused and live is not None:
+                live.pending_effort = None
+                live.respawn = True
+            if reset is not None:
+                reset["applied"] = "effort" in applied
+                # The reset's effort wasn't asked for: its refusal is the reset's, not an update_refused.
+                refused = [i for i in refused if i.feature != "update.effort"]
             if applied:
                 new = _changed(spec, applied)
                 if live is not None:
@@ -842,7 +853,8 @@ class Engine:
             self.became_idle(live)                  # idle now: released at once; else at the turn's end
         if refused:
             raise SessionRefused("update_refused", "; ".join(f"{i.feature}: {i.note}" for i in refused))
-        return await self.get_session(session_id)
+        view = await self.get_session(session_id)
+        return {**view, "effort_reset": reset} if reset is not None else view
 
     async def deliver_decision(self, item_id: str, decision: Decision, call: CallRef,
                                record: Callable[[Writes, Delivery], int]) -> Delivery:
@@ -1400,6 +1412,10 @@ class Engine:
                     said = founder_hold(hold)
                     await self._wait(cand.session_id, Wait("founder", hold.until, None, said, said))
                 continue
+            if live is None and (lack := self._unavailable.get(meta.agent)) is not None:
+                self._recheck_runtime(meta.agent)
+                await self._wait(cand.session_id, Wait("runtime", None, None, lack[1], lack[1]))
+                continue
             pool = await pool_of(live.pool if live is not None else await current_pool(meta.agent))
             if not pool.admits(cand.rank) and pool.state == "warn" and (born := parse_ts(entry["later"])):
                 # Held back as `later`: look again when it ages into `next`.
@@ -1609,9 +1625,14 @@ class Engine:
             self._live.pop(session_id, None)
             self.advisory.forget_session(session_id)    # its process (if one started) isn't the session's now
             message = getattr(exc, "message", None) or str(exc) or type(exc).__name__
-            retryable = getattr(exc, "retryable", True) if isinstance(exc, c.RuntimeFailure) else True
+            needs = _runtime_needs(exc)
+            lacks = needs is not None and await self._runtime_lacks(meta.agent, needs)
+            # A runtime that reads as usable again had a passing gap (its CLI replaced mid-update): start again.
+            retryable = needs is not None or (getattr(exc, "retryable", True) if isinstance(exc, c.RuntimeFailure)
+                                              else True)
             log.warning("storm: session %s could not open (%s): %s", session_id,
-                        "retrying" if retryable else "waiting for the next message", message)
+                        "waiting for its runtime" if lacks else "retrying" if retryable
+                        else "waiting for the next message", message)
 
             def failed(w: Writes) -> None:
                 records.fence(w, session_id, epoch)
@@ -1619,7 +1640,12 @@ class Engine:
                                                                 "retryable": retryable})
             with contextlib.suppress(Exception):
                 await self.write(failed)
-            if retryable:
+            if lacks:
+                waits = "its CLI to be installed" if needs == "installed" else "its sign-in"
+                self._unavailable[meta.agent] = (needs, f"{meta.agent} waits for {waits} ({message})")
+                self._runtime_read(meta.agent, self.advisory.snapshot().runtimes.get(meta.agent))
+                self.kick()
+            elif retryable:
                 await self._start_failed(session_id, message)
             else:
                 self._hold_for_person(session_id, message)
@@ -1909,14 +1935,49 @@ class Engine:
                 halted += await self._halt_pool(pid)
         return halted
 
-    def _usage_changed(self, _snapshot: space_advisory.Snapshot,
+    def _usage_changed(self, snapshot: space_advisory.Snapshot,
                        changed: frozenset[space_advisory.AccountId]) -> None:
         """The advisory's listener: the pools of the accounts whose usage
         facts changed are recomputed, and only those (its version also rises
         with each sample of the machine)."""
-        if changed and not self._closing:
+        if self._closing:
+            return
+        for agent in list(self._unavailable):
+            self._runtime_read(agent, snapshot.runtimes.get(agent))
+        if changed:
             self._spawn(self.refresh_pools(sorted(pool_id(agent, account) for agent, account in changed)),
                         "storm-pools")
+
+    async def _runtime_lacks(self, agent: str, needs: str) -> bool:
+        """Whether a fresh read of ``agent``'s runtime confirms it lacks ``needs``; False when it can't be read."""
+        facts = await self.advisory.read_runtime(agent, RUNTIME_READ_S)
+        return facts is not None and not getattr(facts, needs)
+
+    def _recheck_runtime(self, agent: str) -> None:
+        """Only a runtime outside the advisory's loop needs a retry while work waits."""
+        if agent in self._checking or self.advisory.polls_runtime(agent):
+            return
+        self._checking.add(agent)
+
+        async def read() -> None:
+            try:
+                await self.advisory.read_runtime(agent, RUNTIME_READ_S)
+            finally:
+                self._checking.discard(agent)
+                if agent in self._unavailable:
+                    self.kick()
+        self.run_later(f"runtime:{agent}", RUNTIME_RECHECK_S, read)
+
+    def _runtime_read(self, agent: str, facts: Any) -> None:
+        """Facts read of ``agent``'s runtime: once it has what it lacked, its waiting sessions start."""
+        lack = self._unavailable.get(agent)
+        if lack is None or facts is None or not getattr(facts, lack[0]):
+            return
+        del self._unavailable[agent]
+        self._checking.discard(agent)
+        self._cancel_timer(f"runtime:{agent}")
+        log.info("storm: %s's runtime is usable again; its waiting sessions start", agent)
+        self.kick()
 
     def _compute(self, pid: str) -> Pool:
         """The pool as it stands now (``admission.standing``): the advisory's
@@ -2179,21 +2240,20 @@ class Engine:
         return runtime
 
     async def _validate(self, runtime: c.Runtime, features: Mapping[str, c.FeatureSupport], spec: c.SessionSpec,
-                        model: str | None, effort: str | None, mode: str | None) -> Catalog | None:
-        """Refuse a change the runtime can't take; the catalog read for a
-        model or effort, else None."""
+                        changes: Mapping[str, Any]) -> Catalog | None:
+        model, effort, mode = (changes.get(k) for k in ("model", "effort", "permission_mode"))
         catalog = None
-        if model is not None or effort is not None:
+        carried = "model" in changes and "effort" not in changes and spec.effort is not None
+        if model is not None or effort is not None or carried:
             try:
-                catalog = Catalog(runtime.name, tuple(await runtime.models()),
-                                  features.get("effort", c.FeatureSupport()).values)
+                catalog = await self.catalogs.read(runtime)
             except c.RuntimeFailure as exc:
                 raise SessionRefused("runtime_unavailable", exc.message, status=503) from exc
             if model is not None and catalog.model(model) is None:
                 raise SessionRefused("unsupported_model", f"{model} isn't one of {runtime.name}'s models: "
                                                           f"{', '.join(sorted(m.id for m in catalog.models))}.")
-            efforts = catalog.efforts(model or spec.model)
-            if effort is not None and effort not in efforts:
+            if effort is not None and catalog.problem(changes.get("model", spec.model), effort) is not None:
+                efforts = catalog.efforts(changes.get("model", spec.model))
                 raise SessionRefused("unsupported_effort", f"Effort {effort} isn't offered here: "
                                                            f"{', '.join(efforts) or 'none'}.")
         if mode is not None:
@@ -2211,12 +2271,16 @@ class Engine:
         live = self._live.get(session_id)
         turn = live.facts.turn if live else None
         runtime = self._runtimes(agent)
+        running = live.session.running() if live and live.session else None
         return {
             "id": session_id, "seq": seq, "chat_id": chat_id, "thread_ts": thread_ts, "role": role,
             "preset": preset, "agent": agent, "pool": pool, "model": spec.get("model"), "effort": spec.get("effort"),
+            "effort_label": self.catalogs.label(agent, spec.get("model"), spec.get("effort")),
             "permission_mode": (spec.get("permissions") or {}).get("mode"), "cwd": spec.get("cwd"),
             "native_id": native_id, "state": status, "epoch": epoch, "recycle_pending": bool(recycle),
             "paused": paused, "retired_at": retired_at, "created_at": created_at, "updated_at": updated_at,
+            "running": {"model": running[0], "effort": running[1], "effort_label": self.catalogs.label(agent, *running)}
+            if running else None,
             "current_turn": {"id": turn.id, "origin": turn.origin} if turn else None,
             "live_runs": len(live.facts.runs) if live else 0,
             # An agent is running: a turn or its start or stop, or a sub-agent working on after its turn ended.
@@ -2258,6 +2322,18 @@ def _try(w: Writes, name: str, fn: Callable[[], Any]) -> None:
         log.warning("storm: the review queue could not %s: %s", name, getattr(exc, "message", exc))
     finally:
         w.execute(f"RELEASE {name}")
+
+
+_MISSING_ERRNOS = frozenset({errno.ENOENT, errno.EACCES, errno.ENOEXEC, errno.ETXTBSY})
+
+
+def _runtime_needs(exc: BaseException) -> str | None:
+    """The runtime fact a failed start lacked (``installed`` or ``signed_in``); None for any other failure."""
+    if isinstance(exc, c.RuntimeFailure):
+        return {"cli_missing": "installed", "auth_required": "signed_in"}.get(exc.code)
+    if isinstance(exc, OSError) and exc.errno in _MISSING_ERRNOS:
+        return "installed"
+    return None
 
 
 def _admit(runtime: c.Runtime, spec: c.SessionSpec, requires: Iterable[str], agent: str) -> c.SupportReport:

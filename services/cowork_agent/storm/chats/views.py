@@ -32,7 +32,7 @@ log = logging.getLogger(__name__)
 PERSON = "person"
 UNSET = object()
 #: The permission modes as the person sees them.
-PERMISSION_LABELS = {"auto": "Auto", "auto_xo": "Auto + XO", "skip": "Dangerously Skip"}
+PERMISSION_LABELS = {"auto": "Auto", "skip": "Dangerously Skip"}
 PIN_KEYS = ("agent", "model", "effort")
 
 
@@ -88,11 +88,12 @@ async def update_chat(chats: Chats, chat_id: str, *, routing: Any = UNSET, agent
     engine = chats.engine
     pin = await engine.store.read(lambda conn: _pin(conn, "chat", chat_id))
     wanted = {k: v for k, v in (("agent", agent), ("model", model), ("effort", effort)) if v is not UNSET}
-    stored = wanted
+    stored, reset = wanted, None
     if wanted:
         target = wanted.get("agent", pin.get("agent"))
         _agent, runtime = await chats.runtime_for(target, "run this chat's coordinator")
-        stored = await check_pin(runtime, pin, wanted)
+        stored = await check_pin(runtime, pin, wanted, engine.catalogs)
+        reset = stored.pop("effort_reset", None)
 
     def save(w: Writes) -> None:
         if routing is not UNSET:
@@ -103,6 +104,8 @@ async def update_chat(chats: Chats, chat_id: str, *, routing: Any = UNSET, agent
             _set_pin(w, "chat", chat_id, **stored)
         if permission_mode is not UNSET:
             _set_pin(w, "chat", chat_id, permissions=permission_mode)
+        if reset is not None:
+            rows.add_message(w, chat_id=chat_id, author_kind="system", author_id="xo", text=reset["why"])
         w.append("chat", {"id": chat_id, **({"routing": routing} if routing is not UNSET else {}), **stored,
                           **({"permission_mode": permission_mode or DEFAULT_SETTING}
                              if permission_mode is not UNSET else {})},
@@ -115,23 +118,28 @@ async def update_chat(chats: Chats, chat_id: str, *, routing: Any = UNSET, agent
             await engine.write(save)
             await _apply_permissions(chats, chat, None, was=was)
     if wanted:
-        await _apply_pin(chats, chat, wanted)       # as asked: the engine applies the catalog's meaning too
-    return await get_chat(chats, chat_id)
+        applied = await _apply_pin(chats, chat, wanted)     # as asked: the engine applies the catalog's meaning too
+        if reset is not None:
+            reset["applied"] = applied is not False         # the pin holds it; a live coordinator may refuse it
+    view = await get_chat(chats, chat_id)
+    return with_reset(view, reset)
 
 
-async def _apply_pin(chats: Chats, chat: Mapping[str, Any], wanted: Mapping[str, Any]) -> None:
-    """A model or effort reaches the live coordinator from its next turn;
-    another agent recycles it at its next boundary (ch 10 §3.3)."""
+async def _apply_pin(chats: Chats, chat: Mapping[str, Any], wanted: Mapping[str, Any]) -> bool | None:
+    """Apply requested overrides to the coordinator, including explicit clears."""
     coordinator = await chats.engine.store.read(lambda conn: live_coordinator(conn, chat["id"]))
     if coordinator is None:
-        return
+        return None
     session = await chats.engine.get_session(coordinator)
     if wanted.get("agent") and wanted["agent"] != session["agent"]:
         await chats.recycle_if_due(chat)
-        return
-    changes = {k: wanted[k] for k in ("model", "effort") if wanted.get(k)}
-    if changes:
-        await chats.engine.update(coordinator, **changes)
+        return None
+    changes = {k: wanted[k] for k in ("model", "effort") if k in wanted}
+    if not changes:
+        return None
+    clear = tuple(k for k, value in changes.items() if value is None)
+    result = await chats.engine.update(coordinator, **changes, clear=clear)
+    return (result.get("effort_reset") or {}).get("applied")
 
 
 # ── messages, hops, memory ───────────────────────────────────────────────────
@@ -204,7 +212,8 @@ def _threads(conn, chat_id: str, ts: str | None) -> list[dict[str, Any]]:
     git = {t: json.loads(state) for t, state in conn.execute(
         "SELECT thread_ts, state FROM thread_git WHERE chat_id = ? AND (? IS NULL OR thread_ts = ?)",
         (chat_id, ts, ts)).fetchall()}
-    return [{**t, "card": rows.latest_card(conn, chat_id, t["ts"]), "agent_ms": agent_ms.get(t["session_id"], 0),
+    return [{**t, "card": rows.latest_card(conn, chat_id, t["ts"], include_seq=True),
+             "agent_ms": agent_ms.get(t["session_id"], 0),
              "continued_in": continued_in.get(t["ts"]), "continued_from": continued_from.get(t["ts"]),
              "git": git.get(t["ts"]), "can_delete": rows.deletable(conn, chat_id, t["ts"]),
              **_thread_pin(conn, chat_id, t["ts"])} for t in found]
@@ -220,11 +229,19 @@ async def list_threads(chats: Chats, chat_id: str, ts: str | None = None) -> lis
     found = await chats.engine.store.read(lambda conn: _threads(conn, chat_id, ts))
     live = await chats.engine.get_sessions(t["session_id"] for t in found)
     runs = await run_counts(chats.engine, [t["session_id"] for t in found])
-    return [{**t, "runs": runs[t["session_id"]],
+    return [{**t, "runs": runs[t["session_id"]], "pin": _labelled(chats, t["pin"], live.get(t["session_id"])),
              "busy": bool(live[t["session_id"]]["busy"]) if t["session_id"] in live else False,
-             "session": {k: live[t["session_id"]][k] for k in ("state", "agent", "model", "effort", "live_runs",
-                                                                "paused", "busy", "waiting")}
+             "session": {k: live[t["session_id"]][k] for k in ("state", "agent", "model", "effort", "effort_label",
+                                                                "running", "live_runs", "paused", "busy", "waiting")}
              if t["session_id"] in live else None} for t in found]
+
+
+def _labelled(chats: Chats, pin: Mapping[str, Any], session: Mapping[str, Any] | None) -> dict[str, Any]:
+    """A thread's pin with its effort's CLI label (its session's agent's catalog), when it pins an effort."""
+    if not pin.get("effort"):
+        return dict(pin)
+    agent = pin.get("agent") or (session or {}).get("agent")
+    return {**pin, "effort_label": chats.engine.catalogs.label(agent, pin.get("model"), pin["effort"])}
 
 
 async def _apply_permissions(chats: Chats, chat: Mapping[str, Any], thread_ts: str | None, *,
@@ -289,6 +306,7 @@ async def update_thread(chats: Chats, chat_id: str, ts: str, *, resolved: bool |
         raise ChatRefused("bad_change", "XO pauses a thread itself (the loop breaker); send paused: false to resume "
                                         "it.")
     pin: dict[str, Any] = {}
+    reset: Mapping[str, Any] | None = None
     if intelligence:
         agent = intelligence.get("agent")
         if agent and agent != (thread["session"] or {}).get("agent"):
@@ -314,6 +332,9 @@ async def update_thread(chats: Chats, chat_id: str, ts: str, *, resolved: bool |
             chats.thread_resolved(w, chat_id, ts)
         if pin:
             _set_pin(w, "thread", thread_scope(chat_id, ts), **pin)
+        if reset is not None and reset.get("applied"):
+            rows.add_message(w, chat_id=chat_id, thread_ts=ts, author_kind="system", author_id="xo",
+                             text=reset["why"])
         if permission_mode is not UNSET:
             _set_pin(w, "thread", thread_scope(chat_id, ts), permissions=permission_mode)
             # A row left holding nothing goes, so the thread reads as it did before it had a mode of its own.
@@ -321,13 +342,14 @@ async def update_thread(chats: Chats, chat_id: str, ts: str, *, resolved: bool |
                       "model IS NULL AND effort IS NULL AND routing IS NULL AND permissions IS NULL",
                       (thread_scope(chat_id, ts),))
     if pin:
-        # Checked against the catalog; from the next turn. The pin records what the session runs: no model
-        # for the catalog's default, no effort for a model that takes none.
+        # Persist the overrides the session will use next turn.
         running = await engine.update(session_id, **pin)
+        reset = running.get("effort_reset")
         if "model" in pin:
+            alias = running["model"] is not None and running["model"] != pin["model"]   # an old id, at its level
             pin["model"] = running["model"]
-            if running["effort"] is None:
-                pin["effort"] = None
+            if running["effort"] is None or reset or alias:
+                pin["effort"] = running["effort"]
     async with (chats.permissions_lock(chat_id) if permission_mode is not UNSET else contextlib.nullcontext()):
         was = await engine.store.read(lambda conn: _setting(conn, chat_id, ts)) \
             if permission_mode is not UNSET else None
@@ -338,4 +360,9 @@ async def update_thread(chats: Chats, chat_id: str, ts: str, *, resolved: bool |
         # The rule for the loop breaker's pause (w2-w3 design §6): the person's explicit resume, as here, or
         # their own message in that thread lifts it; nothing else does.
         await engine.resume(session_id)
-    return await get_thread(chats, chat_id, ts)
+    return with_reset(await get_thread(chats, chat_id, ts), reset)
+
+
+def with_reset(view: dict[str, Any], reset: Mapping[str, Any] | None) -> dict[str, Any]:
+    """A chat's or thread's view after a pin change, saying when a kept effort the new model lacks was reset."""
+    return {**view, "effort_reset": reset} if reset is not None else view

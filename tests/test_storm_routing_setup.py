@@ -2,28 +2,31 @@
 ch 10 §3.3, ch 12 §4; owner §0.103, §0.105; B4 PR 21).
 
 The project coordinator chooses them for each ``create_task`` from
-the thread agent's catalog, which its ``tools/list`` states; a decision model
-answers two setup questions over that catalog with every ``start_thread``.
-A choice the catalog lacks, one that can't be checked, or none at all from
-an unsure decision model is never used: the thread runs on its preset's
-default, and one sentence says why, on the thread and to whoever chose. A
-thread never takes its chat's pin; the person's later pin wins. Proven on
-the fake claude, from the spawned thread's argv.
+the thread agent's catalog, which ``list_models`` reads live; a choice the
+catalog lacks is refused with its choices. A decision model answers two
+setup questions over that catalog with every ``start_thread``; its choice
+the catalog lacks, one that can't be checked, or none at all from an unsure
+decision model is never used: the thread runs on its preset's default, and
+one sentence says why, on the thread and to whoever chose. A thread never
+takes its chat's pin; the person's later pin wins. Proven on the fake
+claude, from the spawned thread's argv.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import unittest
 from unittest import mock
 
 import services.decision_models as dm
 from services.cowork_agent.adapters import contract as c
+from services.cowork_agent.adapters.claude_code.runtime import ClaudeRuntime
 from services.cowork_agent.storm import chats as storm_chats
 from services.cowork_agent.storm.chats import ON_DEFAULT, router
 from services.cowork_agent.storm.comms import tools
-from services.cowork_agent.storm.engine.catalog import EFFORTS, Catalog
+from services.cowork_agent.storm.engine.catalog import Catalog
 from services.cowork_agent.storm.presets import Intelligence
 from services.cowork_agent.storm.presets.common import intended_effort
 from tests.fakes import claude
@@ -42,6 +45,8 @@ LIVE_FAMILIES = {"opus": "Opus 5.5: For complex work and everyday tasks",
 NO_EFFORT = "claude-haiku-4-5-20251001"
 #: The preset's default a thread falls back to: the CLI's own model, ``high``.
 DEFAULT = (None, "high")
+#: A thread whose catalog was unreadable or empty: the CLI's own model and effort.
+UNREAD = (None, None)
 #: A thread that replies and goes idle.
 THREAD = [*start("th"), claude.mcp_call("reply", {"text": "Done."}), *done("th")]
 #: The models probe of a claude that exits before answering.
@@ -149,33 +154,34 @@ class CoordinatorChoosesTests(SetupTestCase):
         self.assertEqual(self.pin(ids["demo"], ts), [(NO_EFFORT, None, "router")])
         self.assertEqual(self.notes(ids["demo"], ts), [])
 
-    async def test_an_effort_for_a_model_that_takes_none_runs_the_thread_on_the_default(self) -> None:
-        await self.runs_on_the_default_saying(f"Effort low isn't offered with {NO_EFFORT}", model=NO_EFFORT,
-                                              effort="low")
+    async def test_an_effort_for_a_model_that_takes_none_is_refused_saying_so(self) -> None:
+        self.assertEqual(await self.refused_choice(model=NO_EFFORT, effort="low"),
+                         f"Effort low isn't offered with {NO_EFFORT}; it takes no effort.")
 
-    async def runs_on_the_default_saying(self, wrong: str, **choice: str) -> None:
-        await self.boot_roles({PC: _pc_starting(**choice), TH: THREAD})
-        ids = await self.chat_ids()
-        session, ts = await self.thread_done(ids["demo"], "Fix the login page")
-        self.assertEqual(self.runs_on(session), DEFAULT)
-        [note] = self.notes(ids["demo"], ts)
-        self.assertTrue(note.startswith(f"{wrong}, {ON_DEFAULT}; {AGENT} offers the models default"), note)
-        for named in (*MODEL_IDS, "low, medium, high, xhigh, max"):          # the catalog
-            self.assertIn(named, note)
-        self.assertEqual(self.coordinator_result()["note"], note)             # the caller hears the same sentence
-        self.assertEqual(self.pin(ids["demo"], ts), [])
+    async def refused_choice(self, **choice: str) -> str:
+        """The coordinator's create_task with ``choice``, refused: no thread starts."""
+        await self.boot()
+        chat = await self.project()
+        token = await self.token(await self.coordinator(chat))
+        root = await self.owner_message(chat, "Fix the login page")
+        said = await self.refused(token, "create_task", message_id=root["id"], title="T", instructions="x", **choice)
+        self.assertEqual(self.rows("SELECT count(*) FROM threads"), [(0,)])
+        return said
 
-    async def test_an_invalid_model_runs_the_thread_on_the_default_and_says_why(self) -> None:
-        await self.runs_on_the_default_saying(f"The model gpt-9 isn't one of {AGENT}'s", model="gpt-9", effort="low")
+    async def test_an_invalid_model_is_refused_with_the_offered_models(self) -> None:
+        said = await self.refused_choice(model="gpt-9", effort="low")
+        self.assertEqual(said, f"The model gpt-9 isn't one of {AGENT}'s; choose one of haiku, or leave model out "
+                               "for its default.")                         # one per family, not its own-choice row
 
-    async def test_an_invalid_effort_runs_the_thread_on_the_default_and_says_why(self) -> None:
-        await self.runs_on_the_default_saying("Effort ultra isn't offered with haiku", model="haiku", effort="ultra")
+    async def test_an_invalid_effort_is_refused_with_the_models_efforts(self) -> None:
+        self.assertEqual(await self.refused_choice(model="haiku", effort="ultra"),
+                         "Effort ultra isn't offered with haiku; it takes low, medium, high, xhigh, max.")
 
     async def test_an_unreadable_catalog_runs_the_thread_on_the_default_and_says_why(self) -> None:
         await self.boot_roles({PC: _pc_starting(**CHOICE), TH: THREAD}, probe=UNREADABLE)
         ids = await self.chat_ids()
         session, ts = await self.thread_done(ids["demo"], "Fix the login page")
-        self.assertEqual(self.runs_on(session), DEFAULT)
+        self.assertEqual(self.runs_on(session), UNREAD)
         [note] = self.notes(ids["demo"], ts)
         self.assertTrue(note.startswith(f"{AGENT}'s models can't be read now ("), note)
         self.assertTrue(note.endswith(f", {ON_DEFAULT}."), note)
@@ -183,129 +189,133 @@ class CoordinatorChoosesTests(SetupTestCase):
 
 
 class CatalogToolTests(SetupTestCase):
-    async def listed(self, *, warm: bool = True) -> dict:
-        """The coordinator's create_task listing; ``warm`` reads the
-        catalog unbounded first, so a loaded machine's cold probe can't
-        outlast the listing's wait in a test that needs the catalog."""
+    async def models(self, *, warm: bool = True) -> dict:
+        """The coordinator's list_models for the thread agent; ``warm`` reads
+        the catalog unbounded first, so a loaded machine's cold probe can't
+        outlast the call's wait in a test that needs the catalog."""
         if warm:
             await self.chats.thread_catalog()
         token = await self.token(await self.coordinator(await self.project()))
-        tools_ = (await self.rpc(token, "tools/list")).json()["result"]["tools"]
-        return next(t for t in tools_ if t["name"] == "create_task")
+        return await self.call(token, "list_models", agent=AGENT)
 
-    async def test_the_coordinator_is_shown_exactly_the_catalog_its_handler_takes(self) -> None:
+    async def test_list_models_lists_what_create_task_takes(self) -> None:
         models = [{"value": "big", "displayName": "Big", "supportedEffortLevels": ["low", "high", "max"]},
                   {"value": "small", "displayName": "Small", "supportedEffortLevels": ["low"]}]
         await self.boot()
         self.kit.scenario(claude.initialize(models=models))
-        tool = await self.listed()
-        schema = tool["inputSchema"]
-        self.assertLessEqual({"model", "effort"}, set(schema["required"]))
-        self.assertEqual((schema["properties"]["model"]["enum"], schema["properties"]["effort"]["enum"]),
-                         (["big", "small"], ["low", "high", "max"]))
-        self.assertEqual(schema["properties"]["model"]["maxLength"], tools.WORD_MAX)
-        self.assertIn("The catalog: the models big (Big), small (Small), at effort low, high, max (small only low).",
-                      tool["description"])
-        # What the schema lists, the handler takes; a pair it rules out falls back.
+        listed = await self.models()
+        self.assertEqual([(m["id"], [e["id"] for e in m["efforts"]]) for m in listed["models"]],
+                         [("big", ["low", "high", "max"]), ("small", ["low"])])
+        # What list_models lists, create_task takes; a pair it rules out is refused with the model's efforts.
         chat = await self.chats.project("demo")
         token = await self.token(await self.coordinator(chat))
-        for n, (model, effort, runs_on) in enumerate((("big", "max", ("big", "max")),
-                                                      ("small", "high", (None, "high")))):
-            root = await self.owner_message(chat, f"Task {n}")
-            started = await self.call(token, "create_task", message_id=root["id"], title="T",
-                                      instructions="x", model=model, effort=effort)
-            spec = json.loads(self.rows("SELECT spec FROM sessions WHERE id = ?", (started["session_id"],))[0][0])
-            with self.subTest(model=model, effort=effort):
-                self.assertEqual((spec["model"], spec["effort"]), runs_on)
-                self.assertEqual("note" in started, runs_on == (None, "high"))
-        self.assertIn("Effort high isn't offered with small", started["note"])
+        root = await self.owner_message(chat, "Task")
+        with mock.patch.object(self.kit.engine.catalogs, "read", wraps=self.kit.engine.catalogs.read) as reads:
+            started = await self.call(token, "create_task", message_id=root["id"], title="T", instructions="x",
+                                      model="big", effort="max")
+            self.assertEqual(reads.await_count, 1)
+        spec = json.loads(self.rows("SELECT spec FROM sessions WHERE id = ?", (started["session_id"],))[0][0])
+        self.assertEqual((spec["model"], spec["effort"]), ("big", "max"))
+        self.assertNotIn("note", started)
+        other = await self.owner_message(chat, "Another")
+        self.assertEqual(await self.refused(token, "create_task", message_id=other["id"], title="T",
+                                            instructions="x", model="small", effort="high"),
+                         "Effort high isn't offered with small; it takes low.")
 
-    async def test_the_coordinator_lists_the_whole_catalog_a_decision_model_its_families(self) -> None:
+    async def test_list_models_offers_what_a_decision_model_is_asked(self) -> None:
         await self.boot()
         self.kit.scenario(claude.initialize(models=claude.LIVE_MODELS))
-        tool = await self.listed()
-        every = [row["value"] for row in claude.LIVE_MODELS]
-        self.assertEqual(tool["inputSchema"]["properties"]["model"]["enum"], every)       # all 13 (§0.116)
+        listed = await self.models()
         [model] = [q for q in router.setup_questions(await self.chats.thread_catalog()) if q.id == router.MODEL_ID]
+        self.assertEqual([m["id"] for m in listed["models"]], list(model.options))
         self.assertEqual(model.options, LIVE_FAMILIES)
 
     def probes(self) -> int:
         return sum(claude.PROBE_FLAG in r["argv"] for r in self.kit.fake.invocations())
 
-    async def test_a_slow_catalog_is_listed_as_unread_within_the_wait_and_its_read_runs_on(self) -> None:
-        """A cold models probe can outlast the CLI's wait for its MCP
-        servers: the listing gives up first, and the probe isn't cancelled."""
+    async def test_a_slow_catalog_is_refused_within_the_wait_and_its_read_runs_on(self) -> None:
+        """Listing times out without cancelling the shared read."""
         await self.boot()
         self.kit.scenario(SLOW_PROBE)
-        with mock.patch.object(storm_chats, "CATALOG_WAIT_S", SHORT_WAIT_S), \
-                self.assertLogs("services.cowork_agent.storm.comms", "WARNING"):
+        with mock.patch.object(storm_chats, "CATALOG_WAIT_S", SHORT_WAIT_S):
+            token = await self.token(await self.coordinator(await self.project()))
             began = asyncio.get_running_loop().time()
-            tool = await self.listed(warm=False)
+            said = await self.refused(token, "list_models", agent=AGENT)
             self.assertLess(asyncio.get_running_loop().time() - began, 1.5)
-        self.assertTrue(tool["description"].endswith(tools.UNREAD_CATALOG))
+        self.assertIn("try again shortly", said)
+        listed = (await self.rpc(token, "tools/list")).json()["result"]["tools"]
+        self.assertIn(f"Runtimes now: {AGENT} (default).", next(t for t in listed if t["name"] == "create_task")
+                      ["description"])                                   # the listing never waits for a catalog
         with mock.patch.object(storm_chats, "CATALOG_WAIT_S", 10.0):
-            again = await self.listed(warm=False)               # joins the read still running
-        self.assertEqual(again["inputSchema"]["properties"]["model"]["enum"], MODEL_IDS)
-        self.assertEqual(self.probes(), 1)                      # the first listing's read ran on and answered it
+            again = await self.call(token, "list_models", agent=AGENT)  # joins the read still running
+        self.assertIn("haiku", [m["id"] for m in again["models"]])
+        self.assertEqual(self.probes(), 1)                              # the first call's read ran on and answered it
+
+    async def test_after_a_restart_a_bounded_read_gets_the_saved_list_and_a_live_read_waits(self) -> None:
+        """A bounded read can use the previous run while a live read waits for the CLI."""
+        await self.boot()
+        self.kit.scenario(SLOW_PROBE)                           # installed first: the binary is part of the key
+        await ClaudeRuntime(claude_home=self.kit.home / ".claude").models()
+        with mock.patch.object(storm_chats, "CATALOG_WAIT_S", SHORT_WAIT_S):
+            began = asyncio.get_running_loop().time()
+            catalog = await self.chats.thread_catalog(bounded=True)
+            self.assertLess(asyncio.get_running_loop().time() - began, SHORT_WAIT_S)
+        self.assertIn("haiku", [m.id for m in catalog.models])
+        self.assertEqual(Intelligence().informed(catalog).efforts, catalog.efforts(None))
+        with mock.patch.object(storm_chats, "CATALOG_WAIT_S", SHORT_WAIT_S):
+            began = asyncio.get_running_loop().time()
+            coordinator = await self.coordinator(await self.project())
+            self.assertLess(asyncio.get_running_loop().time() - began, SHORT_WAIT_S + 1)
+        spec = json.loads(self.rows("SELECT spec FROM sessions WHERE id = ?", (coordinator,))[0][0])
+        self.assertEqual(spec["effort"], "low")                 # the project coordinator preset's, not the CLI's own
+        live = await storm_chats.read_catalog(self.kit.engine.runtime(AGENT), self.kit.engine.catalogs)
+        self.assertIn("haiku", [m.id for m in live.models])
+        self.assertEqual(self.probes(), 2)                      # the shared read's probe, which the live read joined
 
     async def test_an_empty_catalog_is_one_nothing_can_be_chosen_from(self) -> None:
         await self.boot()
         self.kit.scenario(claude.initialize(models=[]))
-        tool = await self.listed()
-        self.assertTrue(tool["description"].endswith(tools.UNREAD_CATALOG))
-        self.assertEqual(tool["inputSchema"], tools.TOOLS["create_task"][2])      # no enum: []
-        started = await self.start_without_choice()
-        self.assertEqual(started["note"], f"{AGENT} lists no models now, {ON_DEFAULT}.")
+        self.assertEqual((await self.models())["models"], [])
+        self.assertNotIn("note", await self.start(None))
+        chosen = await self.start(UNREAD, **CHOICE)
+        self.assertEqual(chosen["note"], f"{AGENT} lists no models now, {ON_DEFAULT}.")
 
-    async def start_without_choice(self) -> dict:
+    async def start(self, runs_on: tuple | None, **choice: str) -> dict:
+        """A create_task with ``choice``, and the model and effort the thread runs on (None: not checked)."""
         chat = await self.chats.project("demo")
         token = await self.token(await self.coordinator(chat))
         root = await self.owner_message(chat, "Fix the login page")
-        started = await self.call(token, "create_task", message_id=root["id"], title="T", instructions="x")
+        started = await self.call(token, "create_task", message_id=root["id"], title="T", instructions="x", **choice)
         spec = json.loads(self.rows("SELECT spec FROM sessions WHERE id = ?", (started["session_id"],))[0][0])
-        self.assertEqual((spec["model"], spec["effort"]), DEFAULT)
+        self.assertIsNone(spec["model"])
+        if runs_on is not None:
+            self.assertEqual((spec["model"], spec["effort"]), runs_on)
         return started
 
-    async def test_with_the_catalog_unreadable_an_agent_may_leave_the_choice_out(self) -> None:
+    async def test_with_the_catalog_unreadable_a_choice_runs_the_default_and_says_why(self) -> None:
         await self.boot()
         self.kit.scenario(UNREADABLE)
-        with self.assertLogs("services.cowork_agent.storm.comms", "WARNING"):
-            tool = await self.listed(warm=False)
-        self.assertEqual(tool["inputSchema"]["required"], ["message_id", "title", "instructions"])
-        started = await self.start_without_choice()
+        token = await self.token(await self.coordinator(await self.project()))
+        self.assertTrue((await self.refused(token, "list_models", agent=AGENT)).endswith("try again shortly."))
+        self.assertNotIn("note", await self.start(UNREAD))
+        started = await self.start(UNREAD, **CHOICE)
         self.assertTrue(started["note"].startswith(f"{AGENT}'s models can't be read now ("), started["note"])
 
-    async def test_an_unreadable_catalog_is_said_and_the_schema_keeps_its_limits(self) -> None:
+    async def test_a_model_that_takes_no_effort_refuses_a_pinned_effort(self) -> None:
         await self.boot()
-        self.kit.scenario(UNREADABLE)
-        with self.assertLogs("services.cowork_agent.storm.comms", "WARNING"):
-            tool = await self.listed(warm=False)
-        self.assertTrue(tool["description"].endswith(tools.UNREAD_CATALOG))
-        self.assertEqual(tool["inputSchema"], tools.TOOLS["create_task"][2])
-
-    async def test_a_model_that_takes_no_effort_is_listed_so_and_refuses_a_pinned_effort(self) -> None:
-        await self.boot()
-        tool = await self.listed()
-        self.assertIn(f"({NO_EFFORT} takes no effort). model is required; effort too, unless the model takes none.",
-                      tool["description"])
-        self.assertEqual(tool["inputSchema"]["required"], ["message_id", "title", "instructions", "model"])
         chat = await self.chats.project("demo")
         pinned = await self.http.patch(f"/api/chat/chats/{chat['id']}", json={"model": NO_EFFORT, "effort": "max"})
         self.assertEqual((pinned.status_code, pinned.json()["detail"]["code"]), (400, "unsupported_effort"))
 
-    async def test_an_agent_must_choose_and_only_its_tool_lists_the_catalog(self) -> None:
+    async def test_an_agent_may_leave_the_choice_out_and_only_its_tool_names_the_runtimes(self) -> None:
         await self.boot()
         chat = await self.project()
         token = await self.token(await self.coordinator(chat))
         root = await self.owner_message(chat, "Fix the login page")
-        no_model = await self.refused(token, "create_task", message_id=root["id"], title="T",
-                                      instructions="x", effort="low")
-        self.assertTrue(no_model.startswith(f"Choose the thread's model: {AGENT} offers the models default"),
-                        no_model)
-        self.assertEqual(await self.refused(token, "create_task", message_id=root["id"], title="T",
-                                            instructions="x", model="haiku"),
-                         "Choose the thread's effort: haiku takes low, medium, high, xhigh, max.")
-        self.assertEqual(self.rows("SELECT count(*) FROM threads"), [(0,)])
+        started = await self.call(token, "create_task", message_id=root["id"], title="T", instructions="x",
+                                  effort="low")
+        spec = json.loads(self.rows("SELECT spec FROM sessions WHERE id = ?", (started["session_id"],))[0][0])
+        self.assertEqual((spec["model"], spec["effort"]), (None, "low"))     # the default model, at the effort
         workspace = await self.token(await self.coordinator(await self.chats.workspace()))
         self.assertEqual((await self.rpc(workspace, "tools/list")).json()["result"]["tools"],
                          tools.tools_for("workspace-coordinator"))
@@ -347,6 +357,14 @@ class PersonsPinTests(SetupTestCase):
                                   **CHOICE)
         return chat, root["id"], started["session_id"]
 
+    async def test_role_comparison_does_not_probe_models(self):
+        await self.boot()
+        chat = await self.project()
+        await self.coordinator(chat)
+        with mock.patch.object(self.kit.engine.catalogs, "read", wraps=self.kit.engine.catalogs.read) as reads:
+            await self.chats.recycle_if_due(chat)
+            reads.assert_not_called()
+
     async def test_a_chat_pinned_to_a_model_that_takes_no_effort_runs_its_coordinator_with_none(self) -> None:
         await self.boot()
         chat = await self.project()
@@ -359,6 +377,68 @@ class PersonsPinTests(SetupTestCase):
                                                         (w.now, existing)))
         self.assertEqual(self.runs(await self.coordinator(chat)), (NO_EFFORT, None))   # a new one, by its preset
 
+    def switch_models(self):
+        """haiku at low and max; big lists high and max, and defaults to high; g-high is g at high (an old id)."""
+        models = [c.ModelInfo(id="haiku", effort_options=c.EffortOption.plain("low", "max")),
+                  c.ModelInfo(id="big", effort_options=c.EffortOption.plain("high", "max"), default_effort="high"),
+                  c.ModelInfo(id="g", effort_options=c.EffortOption.plain("low", "high"), aliases={"g-high": "high"})]
+        return mock.patch.object(type(self.kit.engine._runtimes(AGENT)), "models", mock.AsyncMock(return_value=models))
+
+    def system_notes(self, chat_id: str, ts: str | None) -> list[str]:
+        return [t for (t,) in self.rows("SELECT text FROM messages WHERE chat_id = ? AND author_kind = 'system' AND "
+                                        "thread_ts IS ?", (chat_id, ts))]
+
+    async def test_a_thread_switched_to_a_model_without_its_effort_says_the_reset_on_the_thread(self) -> None:
+        await self.boot()
+        chat, ts, session = await self.thread()
+        with self.switch_models():
+            changed = await self.patch(f"/api/chat/chats/{chat['id']}/threads/{ts}", {"intelligence": {"model": "big"}})
+        self.assertEqual({k: changed["effort_reset"][k] for k in ("from", "to")}, {"from": "low", "to": "high"})  # L5
+        self.assertEqual(self.runs(session), ("big", "high"))
+        self.assertEqual(self.pin(chat["id"], ts), [("big", "high", "person")])
+        self.assertIn("big doesn't take effort low, so it runs at effort high, its default.",
+                      self.system_notes(chat["id"], ts))
+
+    async def test_a_thread_pinned_to_an_old_id_pins_the_level_it_runs(self) -> None:
+        await self.boot()
+        chat, ts, session = await self.thread()
+        with self.switch_models():
+            await self.patch(f"/api/chat/chats/{chat['id']}/threads/{ts}", {"intelligence": {"model": "g-high"}})
+        self.assertEqual(self.runs(session), ("g", "high"))
+        self.assertEqual(self.pin(chat["id"], ts), [("g", "high", "person")])
+
+    async def test_a_chat_pins_model_switch_resets_its_effort_and_says_so(self) -> None:
+        await self.boot()
+        chat = await self.project()
+        with self.switch_models():
+            await self.patch(f"/api/chat/chats/{chat['id']}", {"model": "haiku", "effort": "low"})
+            pinned = await self.patch(f"/api/chat/chats/{chat['id']}", {"model": "big"})
+        self.assertEqual({k: pinned["effort_reset"][k] for k in ("from", "to", "applied")},
+                         {"from": "low", "to": "high", "applied": True})                  # the thread's shape
+        self.assertEqual(pinned["pin"], {"agent": None, "model": "big", "effort": "high"})
+        self.assertIn("big doesn't take effort low, so it runs at effort high, its default.",
+                      self.system_notes(chat["id"], None))
+
+    async def test_clearing_a_chats_model_resets_its_effort_against_the_default_model(self) -> None:
+        """M9: clearing the model treats an effort the default model lacks as picking a model does."""
+        await self.boot()
+        chat = await self.project()
+        models = [c.ModelInfo(id="haiku", effort_options=c.EffortOption.plain("low", "max")),
+                  c.ModelInfo(id="big", effort_options=c.EffortOption.plain("high"), default_effort="high",
+                              is_default=True)]
+        with mock.patch.object(type(self.kit.engine._runtimes(AGENT)), "models", mock.AsyncMock(return_value=models)):
+            await self.patch(f"/api/chat/chats/{chat['id']}", {"model": "haiku", "effort": "max"})
+            coordinator = await self.coordinator(chat)
+            cleared = await self.patch(f"/api/chat/chats/{chat['id']}", {"model": None})
+        self.assertEqual(self.runs(coordinator), (None, "high"))
+        self.assertTrue(cleared["effort_reset"]["applied"])
+        self.assertEqual(cleared["pin"], {"agent": None, "model": None, "effort": "high"})
+        self.assertEqual({k: cleared["effort_reset"][k] for k in ("from", "to")}, {"from": "max", "to": "high"})
+        with mock.patch.object(self.kit.engine.catalogs, "read", wraps=self.kit.engine.catalogs.read) as read:
+            await self.patch(f"/api/chat/chats/{chat['id']}", {"model": None, "effort": None})
+            read.assert_not_called()
+        self.assertEqual(self.runs(coordinator), (None, None))
+
     async def test_a_chat_pin_whose_catalog_cant_be_read_builds_as_today(self) -> None:
         await self.boot()
         chat = await self.project()
@@ -368,7 +448,7 @@ class PersonsPinTests(SetupTestCase):
             raise storm_chats.ChatRefused("catalog_slow", f"{agent}'s models weren't read within 5 s", status=503)
         with mock.patch.object(self.chats, "catalog", unreadable), \
                 self.assertLogs("services.cowork_agent.storm.chats", "WARNING"):
-            self.assertEqual(self.runs(await self.coordinator(chat)), (NO_EFFORT, "low"))
+            self.assertEqual(self.runs(await self.coordinator(chat)), (NO_EFFORT, None))
 
     async def test_the_catalogs_default_model_pinned_on_a_chat_is_no_model_override(self) -> None:
         await self.boot()
@@ -422,7 +502,7 @@ class DecisionModelChoosesTests(SetupTestCase):
         setup = {q.id: q.options for q in asked if q.id in (router.MODEL_ID, router.EFFORT_ID)}
         # One option per family claude marks, its alias standing for it (§0.116), not live 2.1.306's 12 models;
         # the default entry is no choice of model (the CLI's own).
-        self.assertEqual(setup, {router.MODEL_ID: LIVE_FAMILIES, router.EFFORT_ID: dict(router.EFFORT_FITS)})
+        self.assertEqual(setup, {router.MODEL_ID: LIVE_FAMILIES, router.EFFORT_ID: {e: e for e in ("low", "medium", "high", "xhigh", "max")}})
         self.assertEqual(self.runs_on(session), ("sonnet", "medium"))
         self.assertEqual(action, {"kind": "start_thread", "setup": {"model": "sonnet", "effort": "medium"}})
         self.assertEqual(self.pin(self.ids["demo"], ts), [("sonnet", "medium", "router")])
@@ -436,7 +516,7 @@ class DecisionModelChoosesTests(SetupTestCase):
             router.EFFORT_ID: _choice(router.EFFORT_ID, "low", 0.9)},
             models=claude.LIVE_MODELS, chat_pin={"model": "haiku", "effort": "max"})
         self.assertEqual(self.runs_on(session), (None, "low"))                 # the CLI's own model, at low
-        self.assertEqual(action, {"kind": "start_thread", "setup": {"model": "default", "effort": "low"}})
+        self.assertEqual(action, {"kind": "start_thread", "setup": {"effort": "low"}})          # no model pinned
         self.assertEqual(self.pin(self.ids["demo"], ts), [(None, "low", "router")])
         self.assertEqual(self.notes(self.ids["demo"], ts), [])
 
@@ -463,15 +543,16 @@ class DecisionModelChoosesTests(SetupTestCase):
         with self.assertLogs("services.cowork_agent.storm.chats", "WARNING"):
             session, ts, action, asked = await self.route_with({}, probe=UNREADABLE)
         self.assertEqual([q.id for q in asked], [router.INTENT_ID])
-        self.assertEqual(self.runs_on(session), DEFAULT)
+        self.assertEqual(self.runs_on(session), UNREAD)
         [note] = self.notes(self.ids["demo"], ts)
         self.assertEqual(note, f"{router.NOT_ASKED}, {ON_DEFAULT}.")         # not "unsure": it wasn't asked
         self.assertEqual(action, {"kind": "start_thread", "note": note})
 
 
-def _catalog(*models: c.ModelInfo, feature_efforts: tuple[str, ...] = ("low", "medium")) -> Catalog:
-    return Catalog.of(AGENT, list(models), c.FeatureList(agent=AGENT, cli_version="1", contract_version="1",
-                                                         features={"effort": c.FeatureSupport(values=feature_efforts)}))
+def _catalog(*models: c.ModelInfo, efforts: tuple[str, ...] = ("low", "medium")) -> Catalog:
+    """A catalog whose models that take effort and list none take ``efforts`` (each model lists its own)."""
+    return Catalog.of(AGENT, [dataclasses.replace(m, effort_options=c.EffortOption.plain(*efforts))
+                              if m.takes_effort and not m.effort_options else m for m in models])
 
 
 class SlowCatalogRoutingTests(SetupTestCase):
@@ -480,19 +561,19 @@ class SlowCatalogRoutingTests(SetupTestCase):
                 self.assertLogs("services.cowork_agent.storm.chats", "WARNING"):
             session, ts, action, asked = await self.route_with({}, probe=SLOW_PROBE)
         self.assertEqual([q.id for q in asked], [router.INTENT_ID])
-        self.assertEqual(self.runs_on(session), DEFAULT)
+        self.assertEqual(self.runs_on(session), UNREAD)
         self.assertEqual(self.notes(self.ids["demo"], ts), [f"{router.NOT_ASKED}, {ON_DEFAULT}."])
 
 
 class SetupDecisionTests(unittest.TestCase):
-    CATALOG = _catalog(c.ModelInfo(id="big", name="Big", efforts=("low", "high")), c.ModelInfo(id="plain"),
+    CATALOG = _catalog(c.ModelInfo(id="big", name="Big", effort_options=c.EffortOption.plain("low", "high")), c.ModelInfo(id="plain"),
                        c.ModelInfo(id="quick", takes_effort=False))
 
     def test_the_catalog_checks_an_effort_with_its_model(self) -> None:
         catalog = self.CATALOG
         self.assertEqual([catalog.efforts(m) for m in ("big", "plain", "quick", None)],
-                         [("low", "high"), ("low", "medium"), (), ("low", "medium")])
-        self.assertEqual(catalog.all_efforts(), ("low", "medium", "high"))
+                         [("low", "high"), ("low", "medium"), (), ("low", "medium", "high")])
+        self.assertEqual(catalog.all_efforts(), ("low", "medium", "high"))          # each model's order kept, lowest to highest
         self.assertEqual([catalog.problem(m, e) for m, e in (("big", "high"), ("plain", "high"), ("nope", None),
                                                              (None, "medium"), ("quick", "low"), ("quick", None))],
                          [None, "unsupported_effort", "unsupported_model", None, "unsupported_effort", None])
@@ -500,11 +581,10 @@ class SetupDecisionTests(unittest.TestCase):
                                              "(big only low, high; plain only low, medium; quick takes no effort)")
 
     def test_a_model_that_takes_no_effort_is_built_with_none(self) -> None:
-        features = c.FeatureList(agent=AGENT, cli_version="1", contract_version="1",
-                                 features={"effort": c.FeatureSupport(values=("high",))})
-        self.assertEqual([intended_effort(i, features, "high") for i in (
-            Intelligence("quick", None, takes_effort=False), Intelligence("big", None), Intelligence("big", "low"))],
-            [None, "high", "low"])
+        listed = dict(efforts=("low", "high"), default_effort="high")
+        self.assertEqual([intended_effort(i, "high") for i in (
+            Intelligence("quick", None, takes_effort=False), Intelligence("big", None, **listed),
+            Intelligence("big", "low", **listed), Intelligence("big", None))], [None, "high", "low", None])
 
     def test_setup_is_taken_only_when_the_model_is_sure_of_each_it_was_asked(self) -> None:
         def route(catalog: Catalog | None = self.CATALOG, **answers: dm.Answer) -> dict:
@@ -515,10 +595,12 @@ class SetupDecisionTests(unittest.TestCase):
         self.assertEqual(route(**sure), {"kind": "start_thread", "setup": {"model": "big", "effort": "high"}})
         unsure = {"kind": "start_thread", "unchosen": router.UNSURE}
         for doubt in ({router.EFFORT_ID: _choice(router.EFFORT_ID, "high", 0.5)},
-                      {router.MODEL_ID: dm.Answer(router.MODEL_ID, "choice", error="timeout")},
                       {router.EFFORT_ID: dm.Answer(router.EFFORT_ID, "choice")}):             # no pick
             with self.subTest(doubt=list(doubt)):
                 self.assertEqual(route(**{**sure, **doubt}), unsure)
+        # Unsure of the model, sure of an effort some model lists (no default model): the CLI's own runs at it.
+        self.assertEqual(route(**{**sure, router.MODEL_ID: dm.Answer(router.MODEL_ID, "choice", error="timeout")}),
+                         {"kind": "start_thread", "setup": {"effort": "high"}})
         self.assertEqual(route(), unsure)                                                     # asked, no answer
         self.assertEqual(route(None), {"kind": "start_thread", "unchosen": router.NOT_ASKED})   # not asked
         # A model that takes no effort needs none; its effort answer isn't used.
@@ -526,13 +608,13 @@ class SetupDecisionTests(unittest.TestCase):
                          {"kind": "start_thread", "setup": {"model": "quick"}})
 
     def test_the_model_question_is_over_the_catalogs_distinct_models(self) -> None:
-        catalog = _catalog(c.ModelInfo(id="default", name="Default (recommended)", is_default=True),
+        catalog = _catalog(c.ModelInfo(id="default", name="Default (recommended)", is_default=True, cli_choice=True),
                            c.ModelInfo(id="big", name="Big 2"), c.ModelInfo(id="big-2-20260101", name="Big 2"),
                            c.ModelInfo(id="small", name="Small 1"), c.ModelInfo(id="plain"))
         [model] = [q for q in router.setup_questions(catalog) if q.id == router.MODEL_ID]
         self.assertEqual(model.options, {"big": "Big 2", "small": "Small 1", "plain": "plain"})
         # A catalog of its default and one model asks nothing of the model: the one model is the answer.
-        pair = _catalog(c.ModelInfo(id="default", is_default=True), c.ModelInfo(id="big"))
+        pair = _catalog(c.ModelInfo(id="default", is_default=True, cli_choice=True), c.ModelInfo(id="big"))
         self.assertEqual([q.id for q in router.setup_questions(pair)], [router.EFFORT_ID])
         result = dm.Result("jev", {router.INTENT_ID: _choice(router.INTENT_ID, "new_task", 0.9),
                                    router.EFFORT_ID: _choice(router.EFFORT_ID, "low", 0.9)})
@@ -540,7 +622,7 @@ class SetupDecisionTests(unittest.TestCase):
                          {"kind": "start_thread", "setup": {"model": "big", "effort": "low"}})
 
     def test_the_model_question_offers_one_option_per_family(self) -> None:
-        catalog = _catalog(c.ModelInfo(id="default", name="Default", is_default=True),
+        catalog = _catalog(c.ModelInfo(id="default", name="Default", is_default=True, cli_choice=True),
                            c.ModelInfo(id="big-1", name="Big 1", family="big"),
                            c.ModelInfo(id="big", name="Big 2", family="big", family_default=True),
                            c.ModelInfo(id="small", name="Small 3", family="small", family_default=True),
@@ -558,9 +640,9 @@ class SetupDecisionTests(unittest.TestCase):
                                        router.EFFORT_ID: _choice(router.EFFORT_ID, "low", 0.9)})
             return router.decide("project", result, 0.6, catalog=catalog)["actions"][0]
         self.assertEqual(route("big", 0.9), {"kind": "start_thread", "setup": {"model": "big", "effort": "low"}})
-        self.assertEqual(route("big", 0.4), {"kind": "start_thread", "setup": {"model": "default", "effort": "low"}})
+        self.assertEqual(route("big", 0.4), {"kind": "start_thread", "setup": {"effort": "low"}})   # no model pinned
         # One family (and the default) asks nothing of the model: the family's model is the answer.
-        one = _catalog(c.ModelInfo(id="default", is_default=True), c.ModelInfo(id="big-1", family="big"),
+        one = _catalog(c.ModelInfo(id="default", is_default=True, cli_choice=True), c.ModelInfo(id="big-1", family="big"),
                        c.ModelInfo(id="big", family="big", family_default=True))
         self.assertEqual([q.id for q in router.setup_questions(one)], [router.EFFORT_ID])
         result = dm.Result("jev", {router.INTENT_ID: _choice(router.INTENT_ID, "new_task", 0.9),
@@ -588,34 +670,59 @@ class SetupDecisionTests(unittest.TestCase):
                                        router.MODEL_ID: _choice(router.MODEL_ID, "big", 0.4),
                                        router.EFFORT_ID: _choice(router.EFFORT_ID, effort, 0.9)})
             return router.decide("project", result, 0.6, catalog=catalog)["actions"][0]
-        named = _catalog(c.ModelInfo(id="auto", is_default=True, efforts=("low", "high")),
-                         c.ModelInfo(id="big", efforts=("low", "high")), c.ModelInfo(id="small"))
-        self.assertEqual(route(named, "high"), {"kind": "start_thread", "setup": {"model": "auto", "effort": "high"}})
-        # No default entry: no model named (the CLI's own), at an effort the feature list offers.
+        named = _catalog(c.ModelInfo(id="auto", is_default=True, effort_options=c.EffortOption.plain("low", "high")),
+                         c.ModelInfo(id="big", effort_options=c.EffortOption.plain("low", "high")), c.ModelInfo(id="small"))
+        # No model is pinned, not even the default's id: the CLI's own runs at the effort.
+        self.assertEqual(route(named, "high"), {"kind": "start_thread", "setup": {"effort": "high"}})
+        # No default entry: no model named (the CLI's own), at an effort some model lists.
         self.assertEqual(route(self.CATALOG, "medium"), {"kind": "start_thread", "setup": {"effort": "medium"}})
         unsure = {"kind": "start_thread", "unchosen": router.UNSURE}
-        self.assertEqual(route(self.CATALOG, "high"), unsure)       # one the default model doesn't take
+        fewer = _catalog(c.ModelInfo(id="auto", is_default=True, effort_options=c.EffortOption.plain("low")),
+                         c.ModelInfo(id="big", effort_options=c.EffortOption.plain("low", "high")), c.ModelInfo(id="small"))
+        self.assertEqual(route(fewer, "high"), unsure)              # one the default model doesn't take
         quiet = _catalog(c.ModelInfo(id="auto", is_default=True, takes_effort=False), c.ModelInfo(id="big"),
                          c.ModelInfo(id="small"))
         self.assertEqual(route(quiet, "low"), unsure)                # the default model takes no effort
         # With one effort the question isn't asked, so being unsure of the model is being unsure (review 23).
         one_effort = _catalog(c.ModelInfo(id="auto", is_default=True), c.ModelInfo(id="big"), c.ModelInfo(id="small"),
-                              feature_efforts=("high",))
+                              efforts=("high",))
         self.assertEqual([q.id for q in router.setup_questions(one_effort)], [router.MODEL_ID])
         self.assertEqual(route(one_effort, "high"), unsure)
 
     def test_a_choice_with_one_option_is_not_asked_but_answered(self) -> None:
-        one = _catalog(c.ModelInfo(id="only", efforts=("low", "high")))
+        one = _catalog(c.ModelInfo(id="only", effort_options=c.EffortOption.plain("low", "high")))
         self.assertEqual([q.id for q in router.setup_questions(one)], [router.EFFORT_ID])
-        both = _catalog(c.ModelInfo(id="only", efforts=("high",)))
+        both = _catalog(c.ModelInfo(id="only", effort_options=c.EffortOption.plain("high")))
         self.assertEqual(router.setup_questions(both), [])
         result = dm.Result("jev", {router.INTENT_ID: _choice(router.INTENT_ID, "new_task", 0.9)})
         self.assertEqual(router.decide("project", result, 0.6, catalog=both)["actions"][0],
                          {"kind": "start_thread", "setup": {"model": "only", "effort": "high"}})
 
     def test_every_effort_has_a_fit_and_the_questions_are_over_the_catalog(self) -> None:
-        self.assertEqual(set(router.EFFORT_FITS), set(EFFORTS))
         questions = {q.id: q.options for q in router.project_questions([], self.CATALOG)}
         self.assertEqual(questions[router.MODEL_ID], {"big": "Big", "plain": "plain", "quick": "quick"})
-        self.assertEqual(list(questions[router.EFFORT_ID]), ["low", "medium", "high"])
+        self.assertEqual(list(questions[router.EFFORT_ID]), ["low", "medium", "high"])     # lowest to highest
+
+    def test_effort_question_handles_ultra(self) -> None:
+        ultra = c.EffortOption(id="ultra", label="Ultra", description="Deepest reasoning")
+        catalog = _catalog(c.ModelInfo(id="sol", effort_options=(*c.EffortOption.plain("low"), ultra)),
+                           c.ModelInfo(id="odd", effort_options=(c.EffortOption(id="turbo", label="Turbo"),)))
+        [effort] = [q for q in router.setup_questions(catalog) if q.id == router.EFFORT_ID]
+        self.assertEqual(effort.options, {"low": "low", "ultra": "Ultra: Deepest reasoning",
+                                          "turbo": "Turbo"})
+
+    def test_a_catalog_of_only_its_own_choice_row_asks_nothing_and_says_nothing(self) -> None:
+        catalog = _catalog(c.ModelInfo(id="default", is_default=True, cli_choice=True))
+        self.assertEqual([q.id for q in router.setup_questions(catalog)], [])
+        result = dm.Result("jev", {router.INTENT_ID: _choice(router.INTENT_ID, "new_task", 0.9)})
+        self.assertEqual(router.decide("project", result, 0.6, catalog=catalog)["actions"][0],
+                         {"kind": "start_thread", "setup": {}})
+
+    def test_router_effort_only_pins_no_model(self) -> None:
+        catalog = _catalog(c.ModelInfo(id="g", is_default=True), c.ModelInfo(id="h"))
+        result = dm.Result("jev", {router.INTENT_ID: _choice(router.INTENT_ID, "new_task", 0.9),
+                                   router.MODEL_ID: _choice(router.MODEL_ID, "h", 0.2),
+                                   router.EFFORT_ID: _choice(router.EFFORT_ID, "medium", 0.9)})
+        self.assertEqual(router.decide("project", result, 0.6, catalog=catalog)["actions"][0],
+                         {"kind": "start_thread", "setup": {"effort": "medium"}})
         self.assertEqual([q.id for q in router.project_questions([], None)], [router.INTENT_ID])

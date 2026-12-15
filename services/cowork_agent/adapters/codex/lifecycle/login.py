@@ -8,6 +8,7 @@ import base64
 import hashlib
 import json
 import os
+import tomllib
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -115,9 +116,29 @@ def credential() -> Credential | None:
     access = tokens.get("access_token") or tokens.get("id_token")
     if not isinstance(access, str) or not access:
         return None
-    claims = _jwt_claims(tokens.get("id_token"))
-    exp = claims.get("exp")
-    return Credential(access=access, refresh=tokens.get("refresh_token") or None,
-                      email=claims.get("email") if isinstance(claims.get("email"), str) else None,
+    exp = _jwt_claims(tokens.get("id_token")).get("exp")
+    return Credential(access=access, refresh=tokens.get("refresh_token") or None, email=_id_email(tokens),
                       expires_ms=int(exp) * 1000 if isinstance(exp, (int, float)) else None,
                       release=lambda: path.unlink(missing_ok=True))
+
+
+def _id_email(tokens: Mapping[str, Any]) -> str | None:
+    email = _jwt_claims(tokens.get("id_token")).get("email")
+    return email if isinstance(email, str) and email else None
+
+
+def signed_in_email(home: Path, environ: Mapping[str, str] | None = None) -> str | None:
+    """The email of codex's ChatGPT login (its ``id_token``); None on an API key."""
+    if api_key_login(home, environ) or _forced_login_method(home) == "api":
+        return None
+    auth = read_auth(home)
+    return _id_email(_tokens(auth)) if auth and not auth.get("unreadable") else None
+
+
+def _forced_login_method(home: Path) -> str | None:
+    """``forced_login_method`` in ``config.toml``: with "api", codex logs a ChatGPT login out at start."""
+    try:
+        value = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")).get("forced_login_method")
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, str) else None

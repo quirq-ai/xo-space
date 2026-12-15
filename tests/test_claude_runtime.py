@@ -76,7 +76,7 @@ class CommandLineTests(unittest.TestCase):
 
     def test_claude_mode_argv(self) -> None:
         expected = {"ask": "default", "accept_edits": "acceptEdits", "plan": "plan", "deny_unasked": "dontAsk",
-                    "auto": "auto", "auto_reviewed": "auto", "bypass": "bypassPermissions"}
+                    "auto": "auto", "bypass": "bypassPermissions"}
         for mode, name in expected.items():
             with self.subTest(mode):
                 argv = argv_for(c.SessionSpec(cwd="/w", permissions=c.PermissionPolicy(mode=mode)))
@@ -270,7 +270,7 @@ class CheckAndFeaturesTests(unittest.TestCase):
         self.assertEqual(listed.features["update.effort"].support, "emulated")
         self.assertEqual(listed.features["send_while_running"].behaviour, "steered")
         self.assertEqual(set(listed.features["permissions.mode"].values),
-                         {"ask", "accept_edits", "plan", "deny_unasked", "auto", "auto_reviewed", "bypass"})
+                         {"ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass"})
 
 
 class BinaryTests(unittest.TestCase):
@@ -454,14 +454,14 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         return [*claude.initialize(), claude.user_message(), claude.init(SID), *after]
 
     async def test_claude_credential_rules_only_when_reviewed(self) -> None:
-        for mode in ("auto", "auto_reviewed", "bypass"):
+        for mode in ("auto", "ask", "bypass"):
             with self.subTest(mode=mode):
                 cli = FakeClaude(claude.initialize())
                 try:
                     await cli.open(permissions=c.PermissionPolicy(mode=mode))
                     settings_path = cli.root / "state" / "run" / "cse_test" / "settings.json"
                     rules = json.loads(settings_path.read_text())["permissions"]["ask"]
-                    if mode == "auto_reviewed":
+                    if mode == "ask":
                         self.assertIn("Read(~/.ssh/**)", rules)
                     else:
                         self.assertEqual(rules, [])
@@ -799,7 +799,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_coordinator_cant_open_in_a_mode_that_acts_unasked(self) -> None:
         self.cli = FakeClaude([])
-        for mode in ("accept_edits", "auto", "auto_reviewed", "bypass"):
+        for mode in ("accept_edits", "auto", "bypass"):
             with self.subTest(mode), self.assertRaises(c.SpecRefused):
                 await self.cli.open(orchestration="coordinator", permissions=c.PermissionPolicy(mode=mode))
         self.assertEqual(self.cli.fake.invocations(), [])
@@ -883,6 +883,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(i.feature, i.support) for i in report.items], [("update.model", "native")])
         sent = [line["request"] for line in self.cli.stdin() if line.get("type") == "control_request"]
         self.assertEqual(sent[1:], [{"subtype": "set_model", "model": "sonnet"}])
+        self.assertEqual(self.cli.session.running()[0], "sonnet")
 
     async def test_effort_restarts_the_process_and_resumes(self) -> None:
         self.cli = FakeClaude([*claude.initialize(), claude.user_message(), claude.init(SID),
@@ -1590,6 +1591,17 @@ class ModelRowsTests(unittest.TestCase):
                 {"value": "c", "supportsEffort": True}]
         self.assertEqual([m.takes_effort for m in _models(said)], [False, True, True])
 
+    def test_claude_effort_options(self) -> None:
+        from services.cowork_agent.adapters.claude_code.runtime import _models
+        models = {m.id: m for m in _models(claude.LIVE_MODELS)}
+        self.assertEqual(models["opus"].efforts, ("low", "medium", "high", "xhigh", "max"))
+        self.assertEqual(models["claude-opus-4-6"].efforts, ("low", "medium", "high", "max"))
+        self.assertEqual(models["claude-opus-4-6"].effort_options[0], c.EffortOption(id="low", label="low"))
+        haiku = models["claude-haiku-4-5-20251001"]
+        self.assertEqual((haiku.takes_effort, haiku.effort_options), (False, ()))
+        self.assertEqual([m.id for m in models.values() if m.cli_choice or m.is_default], ["default"])
+        self.assertTrue(models["default"].cli_choice and models["default"].is_default)
+
     def test_each_alias_is_a_family_named_for_it_and_a_pinned_id_joins_its_own(self) -> None:
         from services.cowork_agent.adapters.claude_code.runtime import _models
         models = {m.id: (m.family, m.family_default) for m in _models(claude.LIVE_MODELS)}
@@ -1614,7 +1626,8 @@ class ModelRowsTests(unittest.TestCase):
 
 class ModelsRouteTests(unittest.TestCase):
     def test_api_models_rows_keep_todays_shape(self) -> None:
-        from services.cowork_agent.adapters.claude_code import models
+        from services.cowork_agent.storm.engine.catalog import Catalogs
+        from services.cowork_agent.storm.engine.catalog_rows import http_models
         from services.cowork_agent.adapters.claude_code import runtime as runtime_pkg
 
         fresh = ClaudeRuntime()
@@ -1622,7 +1635,7 @@ class ModelsRouteTests(unittest.TestCase):
             fake = install("claude", Path(tmp) / "bin", scenario(claude.initialize()))
             with mock.patch.dict(os.environ, {"CLAUDE_CLI_PATH": str(fake.path), "HOME": tmp}), \
                     mock.patch.object(runtime_pkg, "_RUNTIME", fresh):
-                rows = models.list_models()        # called the way the sync route calls it
+                rows = http_models("claude_code", runtime_pkg.runtime(), Catalogs())        # called the way the sync route calls it
         self.assertEqual([r["id"] for r in rows], ["claude_code/default", "claude_code/haiku",
                                                    "claude_code/claude-haiku-4-5-20251001"])
         for row in rows:
@@ -1631,17 +1644,19 @@ class ModelsRouteTests(unittest.TestCase):
             self.assertIn("max_context", row["capabilities"])
 
     def test_api_models_lists_nothing_when_the_cli_is_missing(self) -> None:
-        from services.cowork_agent.adapters.claude_code import models
+        from services.cowork_agent.storm.engine.catalog import Catalogs
+        from services.cowork_agent.storm.engine.catalog_rows import http_models
         from services.cowork_agent.adapters.claude_code import runtime as runtime_pkg
 
         with mock.patch.dict(os.environ, {"CLAUDE_CLI_PATH": "/nonexistent/claude"}), \
                 mock.patch.object(runtime_pkg, "_RUNTIME", ClaudeRuntime()), \
-                self.assertLogs("services.cowork_agent.adapters.claude_code.models", "WARNING"):
-            self.assertEqual(models.list_models(), [])
+                self.assertLogs("services.cowork_agent.storm.engine.catalog_rows", "WARNING"):
+            self.assertEqual(http_models("claude_code", runtime_pkg.runtime(), Catalogs()), [])
 
 
     def test_api_models_lists_nothing_when_the_cli_isnt_executable(self) -> None:
-        from services.cowork_agent.adapters.claude_code import models
+        from services.cowork_agent.storm.engine.catalog import Catalogs
+        from services.cowork_agent.storm.engine.catalog_rows import http_models
         from services.cowork_agent.adapters.claude_code import runtime as runtime_pkg
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1650,8 +1665,8 @@ class ModelsRouteTests(unittest.TestCase):
             binary.chmod(0o644)                    # present, not executable: PermissionError, was a 500
             with mock.patch.dict(os.environ, {"CLAUDE_CLI_PATH": str(binary), "HOME": tmp}), \
                     mock.patch.object(runtime_pkg, "_RUNTIME", ClaudeRuntime()), \
-                    self.assertLogs("services.cowork_agent.adapters.claude_code.models", "WARNING") as logs:
-                self.assertEqual(models.list_models(), [])
+                    self.assertLogs("services.cowork_agent.storm.engine.catalog_rows", "WARNING") as logs:
+                self.assertEqual(http_models("claude_code", runtime_pkg.runtime(), Catalogs()), [])
         self.assertIn("cli_missing", logs.output[0])
 
 
@@ -1660,7 +1675,8 @@ class ModelsRouteConcurrencyTests(unittest.TestCase):
     own event loop, calling at once on a cold cache."""
 
     def call_three(self, steps: list[dict]) -> tuple[list, int]:
-        from services.cowork_agent.adapters.claude_code import models
+        from services.cowork_agent.storm.engine.catalog import Catalogs
+        from services.cowork_agent.storm.engine.catalog_rows import http_models
         from services.cowork_agent.adapters.claude_code import runtime as runtime_pkg
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1668,7 +1684,7 @@ class ModelsRouteConcurrencyTests(unittest.TestCase):
             out: list = [None] * 3
 
             def call(i: int) -> None:
-                out[i] = models.list_models()
+                out[i] = http_models("claude_code", runtime_pkg.runtime(), Catalogs())
 
             with mock.patch.dict(os.environ, {"CLAUDE_CLI_PATH": str(fake.path), "HOME": tmp}), \
                     mock.patch.object(runtime_pkg, "_RUNTIME", ClaudeRuntime()), \
@@ -1687,7 +1703,7 @@ class ModelsRouteConcurrencyTests(unittest.TestCase):
         self.assertEqual(spawns, 1)
 
     def test_three_threads_on_a_hung_cli_all_get_nothing_from_one_spawn(self) -> None:
-        with self.assertLogs("services.cowork_agent.adapters.claude_code.models", "WARNING"):
+        with self.assertLogs("services.cowork_agent.storm.engine.catalog_rows", "WARNING"):
             out, spawns = self.call_three([{"sleep": 30}])
         self.assertEqual(out, [[], [], []])
         self.assertEqual(spawns, 1)

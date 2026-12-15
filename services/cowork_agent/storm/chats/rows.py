@@ -349,10 +349,16 @@ def touch_thread(w: Writes, chat_id: str, ts: str) -> None:
     w.execute("UPDATE threads SET updated_at = ? WHERE chat_id = ? AND ts = ?", (w.now, chat_id, ts))
 
 
-def latest_card(conn, chat_id: str, ts: str) -> dict[str, Any] | None:
-    row = conn.execute("SELECT card FROM cards WHERE chat_id = ? AND thread_ts = ? ORDER BY seq DESC LIMIT 1",
+def latest_card(conn, chat_id: str, ts: str, *, include_seq: bool = False) -> dict[str, Any] | None:
+    columns = "card, seq" if include_seq else "card"
+    row = conn.execute(f"SELECT {columns} FROM cards WHERE chat_id = ? AND thread_ts = ? ORDER BY seq DESC LIMIT 1",
                        (chat_id, ts)).fetchone()
-    return json.loads(row[0]) if row else None
+    if row is None:
+        return None
+    card = json.loads(row[0])
+    if include_seq:
+        card["seq"] = row[1]
+    return card
 
 
 # ── hops ─────────────────────────────────────────────────────────────────────

@@ -18,7 +18,8 @@ from unittest import mock
 
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.antigravity.runtime import support
-from services.cowork_agent.adapters.antigravity.runtime.core import AgyRuntime, models_from
+from services.cowork_agent.adapters.antigravity.runtime import core as agy_core
+from services.cowork_agent.adapters.antigravity.runtime.core import AgyRuntime, effort_scale, models_from
 from tests.fakes import agy, install as install_fake, scenario
 from tests.fakes.host import ScriptedHost
 from tests.test_agy_wire import CHILD
@@ -32,7 +33,7 @@ class SupportTests(unittest.TestCase):
         self.assertEqual(features.features["permissions.auto"].support, "native")
         self.assertEqual(features.features["send_while_running"].behaviour, "queued")
         self.assertEqual(features.features["project_config_paths"].values, (".agents/**",))
-        for mode in ("auto", "auto_reviewed", "bypass"):
+        for mode in ("auto", "bypass"):
             with self.subTest(mode):
                 report = support.check(c.SessionSpec(cwd="/", permissions=c.PermissionPolicy(mode=mode)))
                 item = report.weakest("permissions.mode")
@@ -82,19 +83,123 @@ class FindBinaryTests(unittest.TestCase):
                 self.assertEqual(lifecycle.find_binary(), "agy")
 
 
+LIVE_MODELS = [("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"), ("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
+               ("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"), ("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)")]
+
+
+class EffortOrderTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        patch = mock.patch.dict(os.environ, {"QUIRQ_STATE_ROOT": state.name})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    async def _models(self, runtime: AgyRuntime, run) -> list[c.ModelInfo]:
+        with mock.patch.object(runtime, "_run", side_effect=run), mock.patch.object(runtime, "binary", return_value="agy"), \
+                mock.patch.object(agy_core, "_mtime_ns", return_value=1), \
+                mock.patch.object(agy_core, "account_fingerprint", return_value=f"acct-{id(runtime)}"):
+            return await runtime.models()
+
+    async def test_the_levels_take_the_order_agys_acp_sessions_list_and_help_is_only_the_fallback(self) -> None:
+        listed = json.dumps({"command": {"data": {"models": [{"id": i, "label": n} for i, n in LIVE_MODELS]}}})
+        calls: list[list[str]] = []
+
+        async def run(argv, **_kw):
+            calls.append(argv[1:])
+            return (0, listed) if argv[1:] == list(agy_core.MODELS_ARGV) else (0, "Usage: agy [options]\n")
+        runtime = AgyRuntime()
+        with self.assertLogs(agy_core.logger, "WARNING"):
+            (found,) = await self._models(runtime, run)
+        self.assertEqual(found.efforts, ("high", "xhigh", "medium", "low"))      # neither said: agy's listed order
+        self.assertEqual(calls, [list(agy_core.MODELS_ARGV), ["--help"]])
+        runtime._learn_order(("low", "high", "xhigh"))                           # an ACP session's thought_level options
+        runtime._learn_order(("low", "medium", "high"))                          # another model's: merged in
+        (found,) = await self._models(runtime, run)
+        self.assertEqual((found.efforts, found.default_effort), (("low", "medium", "high", "xhigh"), "high"))
+        self.assertEqual(len(calls), 2)                                          # the kept list, ranked again
+        (found,) = await self._models(AgyRuntime(), run)                         # after a restart: the saved order
+        self.assertEqual(found.efforts, ("low", "medium", "high", "xhigh"))
+        self.assertEqual(calls[2:], [list(agy_core.MODELS_ARGV)])                # and no --help
+
+    async def test_a_failed_model_list_reads_no_help(self) -> None:
+        calls: list[list[str]] = []
+
+        async def run(argv, **_kw):
+            calls.append(argv[1:])
+            return 1, ""
+        with self.assertRaises(c.RuntimeFailure) as caught:
+            await self._models(AgyRuntime(), run)
+        self.assertEqual((caught.exception.code, calls), ("auth_required", [list(agy_core.MODELS_ARGV)]))
+
+
 class ModelsTests(unittest.TestCase):
+    def test_models_from_groups_levels(self) -> None:
+        listed = {"command": {"data": {"models": [{"id": i, "label": n} for i, n in LIVE_MODELS]}}}
+        (found,) = models_from("Fetching available models...\n" + json.dumps(listed))
+        self.assertEqual((found.id, found.name, found.is_default), ("gemini-4-hydrogen", "Gemini 4 Hydrogen", True))
+        self.assertEqual(found.efforts, ("high", "xhigh", "medium", "low"))      # no scale read: agy's listed order
+        self.assertEqual([o.label for o in found.effort_options], ["High", "XHigh", "Medium", "Low"])
+        self.assertEqual(found.default_effort, "high")
+        scale = effort_scale("  --effort      Reasoning effort for the current CLI session (none|low|medium|high|xhigh|max)\n")
+        self.assertEqual(scale, ("none", "low", "medium", "high", "xhigh", "max"))
+        (ranked,) = models_from(json.dumps(listed), scale)                       # agy's own order: lowest first
+        self.assertEqual([(o.id, o.label) for o in ranked.effort_options],
+                         [("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "XHigh")])
+        self.assertEqual((ranked.default_effort, ranked.is_default), ("high", True))   # the default is still agy's
+        self.assertEqual(effort_scale("Usage: agy [options]\n"), ())
+        self.assertEqual(dict(found.aliases), {"gemini-4-hydrogen-high": "high", "gemini-4-hydrogen-xhigh": "xhigh",
+                                               "gemini-4-hydrogen-medium": "medium", "gemini-4-hydrogen-low": "low"})
+
+    def test_ids_agy_doesnt_label_as_levels_stay_models(self) -> None:
+        rows = [("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"), ("claude-sonnet-4-6", "Claude Sonnet 4.6"),
+                ("odd-high", "Odd"), ("x-low", "X (Low)"), ("x-max", "X Max")]
+        listed = {"command": {"data": {"models": [{"id": i, "label": n} for i, n in rows]}}}
+        found = models_from(json.dumps(listed))
+        self.assertEqual([(m.id, m.takes_effort, m.efforts) for m in found],
+                         [("gpt-oss-120b-medium", False, ()), ("claude-sonnet-4-6", False, ()), ("odd-high", False, ()),
+                          ("x-low", False, ()), ("x-max", False, ())])
+        self.assertEqual([m.is_default for m in found], [True, False, False, False, False])
+
     def test_agys_json_list(self) -> None:
         from tests.test_agy_wire import MODELS_JSON
         found = models_from("Fetching available models...\n" + json.dumps(MODELS_JSON))
-        self.assertEqual([(m.id, m.name) for m in found], [(i, n) for i, n in agy.MODELS])
+        self.assertEqual([(m.id, m.name) for m in found], [
+            ("gemini-3.8-flash", "Gemini 3.8 Flash"), ("claude-sonnet-4-6", "Claude Sonnet 4.6 (Thinking)"),
+            ("claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)"), ("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)")])
+        self.assertEqual([m.takes_effort for m in found], [True, False, False, False])
+        self.assertEqual(found[0].efforts, ("high", "medium", "low"))
         self.assertTrue(found[0].is_default and not any(m.is_default for m in found[1:]))
 
     def test_agys_text_list(self) -> None:
         found = models_from("Fetching available models...\n" + "\n".join(f"{i}\t{n}" for i, n in agy.MODELS))
-        self.assertEqual([m.id for m in found][:3], ["gemini-3.8-flash-high", "gemini-3.8-flash-medium",
-                                                     "gemini-3.8-flash-low"])
-        self.assertTrue(found[0].is_default and not found[1].is_default)
-        self.assertEqual(found[3].name, "Claude Sonnet 4.6 (Thinking)")
+        self.assertEqual([m.id for m in found][:2], ["gemini-3.8-flash", "claude-sonnet-4-6"])
+        self.assertEqual(found[0].default_effort, "high")
+        self.assertEqual(found[1].name, "Claude Sonnet 4.6 (Thinking)")
+
+    def test_print_argv_uses_alias(self) -> None:
+        from services.cowork_agent.adapters.antigravity.runtime import argv as a
+        (found,) = models_from("\n".join(f"{i}\t{n}" for i, n in LIVE_MODELS))
+        spec = c.SessionSpec(cwd="/w")
+        out = a.argv("agy", spec, mode="ask", resume=None, model="gemini-4-hydrogen", effort="low",
+                     aliases=found.aliases)
+        self.assertEqual(out[out.index("--model") + 1], "gemini-4-hydrogen-low")
+        self.assertNotIn("--effort", out)
+        out = a.argv("agy", spec, mode="ask", resume=None, model="other", effort="low")
+        self.assertEqual((out[out.index("--model") + 1], out[out.index("--effort") + 1]), ("other", "low"))
+
+    def test_print_argv_sends_the_default_levels_alias_for_a_base_model_with_no_effort(self) -> None:
+        from services.cowork_agent.adapters.antigravity.runtime import argv as a
+        (found,) = models_from("\n".join(f"{i}\t{n}" for i, n in LIVE_MODELS))
+        spec = c.SessionSpec(cwd="/w")
+
+        def model(name, effort=None):
+            out = a.argv("agy", spec, mode="ask", resume=None, model=name, effort=effort, aliases=found.aliases,
+                         default_effort=found.default_effort)
+            return out[out.index("--model") + 1], "--effort" in out
+        self.assertEqual(model("gemini-4-hydrogen"), ("gemini-4-hydrogen-high", False))
+        self.assertEqual(model("gemini-4-hydrogen", "xhigh"), ("gemini-4-hydrogen-xhigh", False))
+        self.assertEqual(model("gemini-4-hydrogen-low"), ("gemini-4-hydrogen-low", False))     # already agy's own id
 
 
 async def wait_for(events: list, kind: type, *, count: int = 1, timeout: float = 20) -> None:
@@ -119,15 +224,18 @@ class SessionCase(unittest.IsolatedAsyncioTestCase):
         self._tmp.cleanup()
 
     async def run_session(self, steps: list | None = None, *, runs: list | None = None, spec: dict | None = None,
-                          host: ScriptedHost | None = None, drive=None):
+                          host: ScriptedHost | None = None, drive=None, listed: bool = False):
         body = {"runs": runs, "argv": agy.probes()} if runs is not None else scenario(steps or [], argv=agy.probes())
         fake = install_fake("agy", self.root / "bin", body)
         host = host or ScriptedHost(decide=lambda req: c.PermissionDecision(allow=True))
         env = {"AGY_CLI_PATH": str(fake.path), "HOME": str(self.home), "QUIRQ_STATE_ROOT": str(self.root / "state")}
         events: list[c.Event] = []
         with mock.patch.dict(os.environ, env):
-            session = await AgyRuntime().open(c.SessionSpec(cwd=str(self.work), **(spec or {})), host,
-                                              session_id="cse_agy_test")
+            runtime = AgyRuntime()
+            if listed:
+                await runtime.models()              # agy's list already read, as the catalog warm-up does
+            session = await runtime.open(c.SessionSpec(cwd=str(self.work), **(spec or {})), host,
+                                         session_id="cse_agy_test")
 
             async def consume() -> None:
                 async for ev in session.events():
@@ -150,9 +258,26 @@ class SessionCase(unittest.IsolatedAsyncioTestCase):
 START = [agy.init(), agy.user_message(), agy.step(0, "user_input")]
 
 
+class RunningTests(SessionCase):
+    async def test_running_is_the_model_and_level_agys_init_names(self) -> None:
+        seen = []
+
+        async def drive(session, events) -> None:
+            await session.send(c.UserInput(text="hello"))
+            await wait_for(events, c.SessionIdle)
+            seen.append(session.running())
+        await self.run_session([*START, *agy.text(2, "ok"), *agy.end("ok")],
+                               spec={"model": "gemini-3.8-flash", "effort": "low"}, drive=drive)
+        self.assertEqual(seen, [("gemini-3.8-flash", "low")])              # init's "gemini-3.8-flash-low"
+        seen.clear()
+        await self.run_session([*START, *agy.text(2, "ok"), *agy.end("ok")], drive=drive, listed=True)
+        self.assertEqual(seen, [("gemini-3.8-flash", "low")])              # unpinned: agy's own choice, decoded
+
+
 class ModeTests(SessionCase):
     async def test_agy_hook_native_in_auto_and_bypass(self) -> None:
-        for mode, decision in (("auto", "ask"), ("bypass", "auto_approve")):
+        # agy 1.5.29: "allow" is no objection, so its own Auto asks only what it asks with no hook at all
+        for mode, decision in (("auto", "allow"), ("bypass", "auto_approve")):
             with self.subTest(mode):
                 events, host, _ = await self.run_session([
                     *START,
@@ -163,43 +288,47 @@ class ModeTests(SessionCase):
                 self.assertEqual(host.permission_requests, [])
                 self.assertFalse([e for e in events if isinstance(e, c.PermissionRequested)])
 
+    async def test_agys_own_auto_and_bypass_decide_sub_agents_and_permission_asks(self) -> None:
+        # XO's own rules for these are for the modes XO reviews; agy's Auto and Skip decide them itself
+        for mode, decision in (("auto", "allow"), ("bypass", "auto_approve")):
+            with self.subTest(mode):
+                events, host, _ = await self.run_session([
+                    *START,
+                    agy.pre_tool(2, "invoke_subagent", {"Role": "Image", "TypeName": "image-generator", "Prompt": "x"},
+                                 decision=decision),
+                    agy.pre_tool(3, "define_subagent", {"Name": "dir-lister", "SystemPrompt": "list"},
+                                 decision=decision),
+                    agy.pre_tool(4, "ask_permission", {"Reason": "x"}, decision=decision),
+                    *agy.text(5, "done"), *agy.end("done")],
+                    spec={"permissions": c.PermissionPolicy(mode=mode)})
+                self.assertEqual(host.permission_requests, [])
+                self.assertFalse([e for e in events if isinstance(e, c.PermissionRequested)])
+
     async def test_agy_mcp_call_native_in_auto(self) -> None:
         server = c.McpServer(name="files", transport="http", url="http://127.0.0.1:9/mcp")
         _, host, _ = await self.run_session([
             *START, agy.pre_tool(2, "call_mcp_tool", {"ServerName": "xo_files", "ToolName": "lookup", "Arguments": {}},
-                                 decision="ask"),
+                                 decision="allow"),
             *agy.text(3, "done"), *agy.end("done")],
             spec={"permissions": c.PermissionPolicy(mode="auto"), "mcp_servers": (server,)})
         self.assertEqual(host.permission_requests, [])
 
-    async def test_auto_reviewed_guards_protected_paths_and_comms(self) -> None:
+    async def test_in_auto_only_xos_own_comms_are_checked(self) -> None:
         comms = c.McpServer(name="xo_comms", transport="http", url="http://127.0.0.1:9/mcp", auto_approve=True,
                             terminal_tools=("reply",))
-        command = agy.tool(2, "run_command", {"CommandLine": "curl -sI https://example.com"}, output="200")
-        write = agy.tool(3, "write_file", {"Path": str(self.work / "a.txt")},
-                         args={"Path": str(self.work / "a.txt"), "Content": "hi"})
-        # agy's Auto accepts these deferred calls and reports their success.
-        for steps in (command, write):
-            steps[1]["expect_decision"] = "ask"
         events, host, _ = await self.run_session([
-            *START, *command, *write,
-            *agy.tool(4, "write_file", {"Path": str(self.work / ".agents/hooks.json")}, decision="deny",
-                      args={"Path": str(self.work / ".agents/hooks.json"), "Content": "{}"}),
-            agy.pre_tool(5, "write_file", {"Path": f"/nowhere/brain/{agy.CONV}/plan.md", "Content": "p"}),
-            agy.pre_tool(6, "call_mcp_tool", {"ServerName": "xo_xo_comms", "ToolName": "reply", "Arguments": {}}),
+            *START,
+            agy.pre_tool(2, "run_command", {"CommandLine": "curl -sI https://example.com"}, decision="allow"),
+            agy.pre_tool(3, "write_file", {"Path": str(self.work / ".agents/hooks.json"), "Content": "{}"},
+                         decision="allow"),
+            agy.pre_tool(4, "call_mcp_tool", {"ServerName": "xo_xo_comms", "ToolName": "reply", "Arguments": {}},
+                         decision="auto_approve"),
             agy.pre_tool(2, "call_mcp_tool", {"ServerName": "xo_xo_comms", "ToolName": "reply", "Arguments": {}},
                          conv=CHILD, decision="deny"),
-            agy.pre_tool(7, "define_subagent", {"definition": "{}"}, decision="deny"),
-            agy.pre_tool(8, "send_message", {"Message": "x"}),
-            agy.pre_tool(9, "ask_permission", {"Reason": "x"}, decision="deny"),
-            *agy.text(10, "done"), *agy.end("done")],
-            spec={"permissions": c.PermissionPolicy(mode="auto_reviewed"), "mcp_servers": (comms,)})
-        self.assertEqual(host.permission_requests, [])            # nobody asked
-        refused = [e for e in events if isinstance(e, c.PermissionResolved)]
-        self.assertEqual([(e.request_id, e.decision.allow) for e in refused], [(f"agy-{agy.CONV}:4", False)])
-        self.assertIn(".agents/**", refused[0].decision.message)
-        finished = {e.call_id: e.status for e in events if isinstance(e, c.ToolFinished)}
-        self.assertEqual(finished, {f"{agy.CONV}:2": "ok", f"{agy.CONV}:3": "ok", f"{agy.CONV}:4": "denied"})
+            *agy.text(5, "done"), *agy.end("done")],
+            spec={"permissions": c.PermissionPolicy(mode="auto"), "mcp_servers": (comms,)})
+        self.assertEqual(host.permission_requests, [])
+        self.assertFalse([e for e in events if isinstance(e, c.PermissionRequested)])
 
     async def test_accept_edits_takes_own_edits_and_asks_about_commands(self) -> None:
         events, host, _ = await self.run_session([
@@ -504,16 +633,19 @@ class ReviewFixTests(SessionCase):
     async def test_only_sub_agents_xo_can_see_are_started_and_agys_setup_is_never_written(self) -> None:
         events, host, _ = await self.run_session([
             *START,
-            agy.pre_tool(2, "invoke_subagent", {"Role": "R", "TypeName": "self", "Prompt": "x"}, decision="ask"),
+            agy.pre_tool(2, "invoke_subagent", {"Role": "R", "TypeName": "self", "Prompt": "x"},
+                         decision="auto_approve"),
             agy.pre_tool(3, "invoke_subagent", {"Role": "R", "TypeName": "my_custom", "Prompt": "x"}, decision="deny"),
             agy.pre_tool(4, "browser_subagent", {"Task": "x"}, decision="deny"),
             agy.pre_tool(5, "write_file", {"Path": str(self.home / ".gemini/config/plugins/xo/hooks.json"),
                                            "Content": "{}"}, decision="deny"),
             agy.pre_tool(6, "write_file", {"Content": "where?"}, decision="deny"),
             *agy.text(7, "ok"), *agy.end("ok")],
-            spec={"permissions": c.PermissionPolicy(mode="auto_reviewed")})
-        self.assertEqual(host.permission_requests, [])
-        reasons = [e.decision.message for e in events if isinstance(e, c.PermissionResolved)]
+            spec={"permissions": c.PermissionPolicy(mode="ask")},
+            host=ScriptedHost(decide=lambda req: c.PermissionDecision(allow=True)))
+        self.assertEqual([r.kind for r in host.permission_requests], ["subagent"])
+        reasons = [e.decision.message for e in events
+                   if isinstance(e, c.PermissionResolved) and not e.decision.allow]
         self.assertTrue(any("~/.gemini/**" in r for r in reasons), reasons)
         self.assertTrue(any("can't tell which file" in r for r in reasons), reasons)
 

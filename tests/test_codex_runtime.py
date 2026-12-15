@@ -62,7 +62,6 @@ def app_server_for(spec: c.SessionSpec) -> list[str]:
 
 PERMISSIONS_BY_MODE = {
     "auto": ("on-request", "workspace-write", "workspaceWrite", "auto_review"),
-    "auto_reviewed": ("on-request", "workspace-write", "workspaceWrite", "auto_review"),
     "bypass": ("never", "danger-full-access", "dangerFullAccess", "user"),
     "ask": ("untrusted", "danger-full-access", "dangerFullAccess", "user"),
     "accept_edits": ("untrusted", "danger-full-access", "dangerFullAccess", "user"),
@@ -108,9 +107,13 @@ class ParamsTests(unittest.TestCase):
         # an opening status update isn't the turn's end (a codex thread once stopped after its checklist)
         self.assertNotIn("After a successful call", params["developerInstructions"])
         self.assertIn("doesn't end the turn by itself", params["developerInstructions"])
-        # the role prompt's hand-offs end a turn too, with no chat line after them
+        # the role prompt's hand-offs end a turn too; the role prompt, not this note, says what follows each call
         self.assertIn("calls your instructions above name for ending a turn", params["developerInstructions"])
-        self.assertIn("after a hand-off, don't add a chat message too", params["developerInstructions"])
+        self.assertNotIn("whole ending", params["developerInstructions"])
+        self.assertNotIn(p.HANDOFF_NOTE, params["developerInstructions"])
+        coordinator = p.instructions(c.SessionSpec(cwd="/w", orchestration="coordinator", mcp_servers=(comms,),
+                                                   system_prompt=c.SystemPrompt(text="role")), "deny_unasked")
+        self.assertGreater(coordinator.index(p.HANDOFF_NOTE), coordinator.index("doesn't end the turn by itself"))
         # codex hands a sub-agent these instructions and the comms server: only the root may use it
         self.assertIn("only you talk through `xo_comms`", params["developerInstructions"])
         self.assertNotIn("`composio`", params["developerInstructions"])
@@ -178,7 +181,7 @@ class CheckAndFeaturesTests(unittest.TestCase):
         for feature in ("orchestration", "permissions.mode", "tools.deny"):
             self.assertIn(report.weakest(feature).enforced_by, ("cli", "host"), feature)
         support.check(c.SessionSpec(cwd="/w", permissions=c.PermissionPolicy(mode="accept_edits")))
-        for mode in ("auto", "auto_reviewed", "bypass"):
+        for mode in ("auto", "bypass"):
             plain = support.check(c.SessionSpec(cwd="/w", strict=True, permissions=c.PermissionPolicy(mode=mode)))
             item = plain.weakest("permissions.mode")
             self.assertEqual((item.support, item.enforced_by), ("native", "cli"))
@@ -204,7 +207,7 @@ class CheckAndFeaturesTests(unittest.TestCase):
         self.assertEqual(listed["send_while_running"].behaviour, "steered")
         self.assertIsNone(listed["interrupt"].behaviour)
         self.assertEqual(listed["project_config_paths"].values, (".codex/**",))
-        self.assertEqual(listed["effort"].values, ("low", "medium", "high", "xhigh", "max"))
+        self.assertEqual((listed["effort"].support, listed["effort"].values), ("native", ()))   # each model lists its own
         self.assertEqual(listed["runs.message"].support, "unsupported")
         self.assertEqual(listed["tool_output_delta"].support, "native")
 
@@ -1049,13 +1052,15 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e.code for e in self.cli.of(c.Notice)], ["credentials_changed"])
 
     async def test_update_applies_from_the_next_turn(self) -> None:
-        steps = [*cx.started(T), *cx.text_turn(T, "tu", "x", model="gpt-6-luna", effort="low",
-                                               approvalPolicy="untrusted")]
+        steps = [*cx.started(T, reply={"reasoningEffort": "medium"}),
+                 *cx.text_turn(T, "tu", "x", model="gpt-6-luna", effort="low", approvalPolicy="untrusted")]
         self.cli = FakeCodex(steps)
         await self.cli.open(permissions=c.PermissionPolicy(mode="ask"))
+        self.assertEqual(self.cli.session.running(), (cx.MODEL, "medium"))       # what thread/start reported
         report = await self.cli.session.update(model="gpt-6-luna", effort="low")
         self.assertEqual({i.feature: i.support for i in report.items},
                          {"update.model": "native", "update.effort": "native"})
+        self.assertEqual(self.cli.session.running(), ("gpt-6-luna", "low"))
         await self.turn()
         self.assertEqual(self.cli.mismatches(), [])
 
@@ -1236,8 +1241,32 @@ class ModelsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m.id for m in models], ["gpt-6.1-sol", "gpt-6-luna"])
         sol = models[0]
         self.assertEqual((sol.is_default, sol.efforts, sol.default_effort, sol.takes_effort, sol.family),
-                         (True, ("low", "medium", "high", "xhigh", "max"), "medium", True, None))
+                         (True, ("low", "medium", "high", "xhigh", "max", "ultra"), "medium", True, None))
         self.assertEqual(sol.description, "Latest workhorse model for coding and everyday work.")
+
+    def test_models_from_keeps_ultra_and_descriptions(self) -> None:
+        words = {"low": "Fast responses with lighter reasoning",
+                 "medium": "Balances speed and reasoning depth for everyday tasks",
+                 "high": "Greater reasoning depth for complex problems",
+                 "xhigh": "Extra high reasoning depth for complex problems",
+                 "max": "Maximum reasoning depth for the hardest problems",
+                 "ultra": "Maximum reasoning with automatic task delegation"}
+        row = {"id": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "isDefault": True, "defaultReasoningEffort": "low",
+               "supportedReasoningEfforts": [{"reasoningEffort": k, "description": v} for k, v in words.items()]}
+        [sol] = models_from([row])
+        self.assertEqual(sol.efforts, ("low", "medium", "high", "xhigh", "max", "ultra"))
+        self.assertEqual(sol.effort_options[3].label, "xhigh")      # codex gives no label: its id
+        self.assertEqual(sol.effort_options[5].description, "Maximum reasoning with automatic task delegation")
+        self.assertEqual(sol.default_effort, "low")
+
+    def test_default_and_words_are_codexs_own(self) -> None:
+        row = {"id": "m", "defaultReasoningEffort": "ultra",
+               "supportedReasoningEfforts": [{"reasoningEffort": "high"}, {"reasoningEffort": "ultra"}, "turbo"]}
+        [m] = models_from([row])
+        self.assertEqual(m.default_effort, "ultra")
+        self.assertEqual([(o.id, o.label) for o in m.effort_options], [("high", "high"), ("ultra", "ultra"), ("turbo", "turbo")])
+        [n] = models_from([{**row, "defaultReasoningEffort": "max"}])
+        self.assertIsNone(n.default_effort)                         # one codex doesn't list isn't a default
 
     async def test_the_probe_starts_no_thread_and_reads_the_rate_limits(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1291,34 +1320,39 @@ class ModelsTests(unittest.IsolatedAsyncioTestCase):
 
 class ModelsRouteTests(unittest.TestCase):
     def test_api_models_rows_keep_todays_shape(self) -> None:
-        from services.cowork_agent.adapters.codex import models
+        from services.cowork_agent.storm.engine.catalog import Catalogs
+        from services.cowork_agent.storm.engine.catalog_rows import http_models
         from services.cowork_agent.adapters.codex.runtime import core as runtime_mod
 
         with tempfile.TemporaryDirectory() as tmp:
             fake = install("codex", Path(tmp) / "bin", scenario(cx.models_probe()))
             with mock.patch.dict(os.environ, {"CODEX_CLI_PATH": str(fake.path), "HOME": tmp}), \
                     mock.patch.object(runtime_mod, "_RUNTIME", CodexRuntime(home=Path(tmp) / ".codex")):
-                rows = models.list_models()        # called the way the sync route calls it
+                rows = http_models("codex", runtime_mod.runtime(), Catalogs())        # called the way the sync route calls it
         self.assertEqual([r["id"] for r in rows], ["codex/gpt-6.1-sol", "codex/gpt-6-luna"])
         for row in rows:
             self.assertEqual(set(row), {"id", "name", "provider_id", "capabilities", "pricing", "metadata"})
             self.assertEqual((row["provider_id"], row["pricing"]), ("codex", {"prompt": 0, "completion": 0}))
             self.assertIn("max_context", row["capabilities"])
-        self.assertEqual(rows[0]["metadata"], {"model": "gpt-6.1-sol", "efforts": ["low", "medium", "high", "xhigh",
-                                                                                   "max"], "default": True})
+        meta = rows[0]["metadata"]
+        self.assertEqual(meta["efforts"], ["low", "medium", "high", "xhigh", "max", "ultra"])
+        self.assertEqual([o["id"] for o in meta["effort_options"]], meta["efforts"])
+        self.assertEqual((meta["model"], meta["default"], meta["offered"]), ("gpt-6.1-sol", True, True))
 
     def test_api_models_lists_nothing_when_the_cli_is_missing(self) -> None:
-        from services.cowork_agent.adapters.codex import models
+        from services.cowork_agent.storm.engine.catalog import Catalogs
+        from services.cowork_agent.storm.engine.catalog_rows import http_models
         from services.cowork_agent.adapters.codex.runtime import core as runtime_mod
 
         with mock.patch.dict(os.environ, {"CODEX_CLI_PATH": "/nonexistent/codex"}), \
                 mock.patch.object(runtime_mod, "_RUNTIME", CodexRuntime()), \
-                self.assertLogs("services.cowork_agent.adapters.codex.models", "WARNING") as logs:
-            self.assertEqual(models.list_models(), [])
+                self.assertLogs("services.cowork_agent.storm.engine.catalog_rows", "WARNING") as logs:
+            self.assertEqual(http_models("codex", runtime_mod.runtime(), Catalogs()), [])
         self.assertIn("cli_missing", logs.output[0])
 
     def test_three_threads_at_once_get_the_models_from_one_spawn(self) -> None:
-        from services.cowork_agent.adapters.codex import models
+        from services.cowork_agent.storm.engine.catalog import Catalogs
+        from services.cowork_agent.storm.engine.catalog_rows import http_models
         from services.cowork_agent.adapters.codex.runtime import core as runtime_mod
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1326,7 +1360,7 @@ class ModelsRouteTests(unittest.TestCase):
             out: list = [None] * 3
 
             def call(i: int) -> None:
-                out[i] = models.list_models()
+                out[i] = http_models("codex", runtime_mod.runtime(), Catalogs())
 
             with mock.patch.dict(os.environ, {"CODEX_CLI_PATH": str(fake.path), "HOME": tmp}), \
                     mock.patch.object(runtime_mod, "_RUNTIME", CodexRuntime(home=Path(tmp) / ".codex")):

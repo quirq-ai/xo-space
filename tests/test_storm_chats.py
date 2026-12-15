@@ -12,7 +12,9 @@ from unittest import mock
 
 import services.decision_models as dm
 from services import project_management
+from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.storm.chats import ChatRefused, memory, router
+from services.cowork_agent.storm.engine.catalog import Catalog
 from services.decision_models import keys
 from tests.fakes import claude
 from tests.storm_comms_kit import CHOICE, CommsTestCase
@@ -207,6 +209,21 @@ class ChatRouteTests(CommsTestCase):
         self.assertEqual(routed.json()["routing"], {"mode": "off", "decision_model": None})
         cleared = await self.http.patch(f"/api/chat/chats/{chat['id']}", json={"routing": None})
         self.assertIsNone(cleared.json()["routing"])
+
+    async def test_a_cli_effort_outside_the_old_five_is_pinned_and_stored(self) -> None:
+        chat = await self.project()
+        catalog = Catalog.of("x", [c.ModelInfo(id="haiku", name="Haiku",
+                                               effort_options=c.EffortOption.plain("minimal", "ultra"))])
+        with mock.patch("services.cowork_agent.storm.chats.read_catalog", return_value=catalog):
+            for effort in ("ultra", "minimal"):
+                pinned = await self.http.patch(f"/api/chat/chats/{chat['id']}", json={"model": "haiku", "effort": effort})
+                self.assertEqual((pinned.status_code, pinned.json()["pin"]["effort"]), (200, effort), pinned.text)
+
+    async def test_continue_thread_takes_ultra(self) -> None:
+        url = "/api/chat/chats/cht_none/threads/1.0/continue"
+        self.assertNotEqual((await self.http.post(url, json={"effort": "ultra"})).status_code, 422)
+        self.assertEqual((await self.http.post(url, json={"effort": "Low; rm"})).status_code, 422)
+        self.assertEqual((await self.http.patch("/api/chat/chats/cht_none", json={"effort": "ultra"})).status_code, 404)
 
     async def test_memory_is_read_only_through_the_api(self) -> None:
         chat = await self.project()
@@ -447,8 +464,8 @@ class PermissionSettingTests(CommsTestCase):
         self.assertEqual((await self.patch_chat(None))["permission_mode"], "auto")
         thread = (await self.http.get(f"/api/chat/chats/{self.chat['id']}/threads/{ts}")).json()
         self.assertIsNone(thread["permission_mode"])
-        self.assertEqual((await self.patch_thread(ts, "auto_xo"))["permission_mode"], "auto_xo")
-        self.assertEqual(self.mode(session), "auto_reviewed")
+        self.assertEqual((await self.patch_thread(ts, "skip"))["permission_mode"], "skip")
+        self.assertEqual(self.mode(session), "bypass")
         cleared = await self.patch_thread(ts, None)
         self.assertEqual((cleared["permission_mode"], cleared["pin"]["model"]), (None, "haiku"))
         self.assertEqual(self.mode(session), "auto")                  # follows the project again
@@ -544,23 +561,23 @@ class PermissionSettingTests(CommsTestCase):
         with mock.patch.object(self.kit.engine, "update", slow_first):
             first = asyncio.create_task(self.patch_chat("skip"))
             await asyncio.sleep(0.05)
-            await self.patch_chat("auto_xo")
+            await self.patch_chat("auto")
             await first
-        self.assertEqual(calls, ["bypass", "auto_reviewed"])
-        self.assertEqual(self.saved(), [("chat", "auto_xo")])
-        self.assertEqual(self.mode(session), "auto_reviewed")
+        self.assertEqual(calls, ["bypass", "auto"])
+        self.assertEqual(self.saved(), [("chat", "auto")])
+        self.assertEqual(self.mode(session), "auto")
 
     async def test_permissions_row_is_not_a_model_pin(self) -> None:
         from services.cowork_agent.storm.chats import thread_scope
         from services.cowork_agent.storm.presets import Intelligence
         root = await self.owner_message(self.chat, "Fix it")
         session = await self.chats.start_thread(self.chat, root["id"], "Fix", Intelligence(None, None),
-                                                lambda w, session_id, note: session_id, permissions="auto_xo")
+                                                lambda w, session_id, note: session_id, permissions="skip")
         self.assertEqual(self.rows("SELECT agent, model, effort, permissions FROM intelligence WHERE scope = 'thread'"),
-                         [(None, None, None, "auto_xo")])
+                         [(None, None, None, "skip")])
         thread = (await self.http.get(f"/api/chat/chats/{self.chat['id']}/threads/{root['id']}")).json()
-        self.assertEqual((thread["pin"], thread["permission_mode"]), ({}, "auto_xo"))
-        self.assertEqual(self.mode(session), "auto_reviewed")
+        self.assertEqual((thread["pin"], thread["permission_mode"]), ({}, "skip"))
+        self.assertEqual(self.mode(session), "bypass")
         self.assertIsNone(self.rows("SELECT json_extract(spec, '$.model') FROM sessions WHERE id = ?", (session,))[0][0])
         pin = await self.chats._pin("thread", thread_scope(self.chat["id"], root["id"]))
         self.assertEqual({k: pin.get(k) for k in ("agent", "model", "effort")},
@@ -592,13 +609,13 @@ class LivePermissionTests(CommsTestCase):
         await self.kit.until(lambda: live(a) is not None and live(a).session is not None and not live(a).idle, 30)
         b_ts, b = started["B"]
         response = await self.http.patch(f"/api/chat/chats/{chat['id']}/threads/{b_ts}",
-                                         json={"permission_mode": "auto_xo"})
+                                         json={"permission_mode": "auto"})
         self.assertEqual(response.status_code, 200, response.text)
         response = await self.http.patch(f"/api/chat/chats/{chat['id']}", json={"permission_mode": "skip"})
         self.assertEqual(response.status_code, 200, response.text)
         mode = lambda sid: self.rows("SELECT json_extract(spec, '$.permissions.mode') FROM sessions "  # noqa: E731
                                      "WHERE id = ?", (sid,))[0][0]
-        self.assertEqual((mode(a), mode(b)), ("bypass", "auto_reviewed"))
+        self.assertEqual((mode(a), mode(b)), ("bypass", "auto"))
         self.assertEqual(self.rows("SELECT json_extract(data, '$.permission_mode') FROM events WHERE session_id = ? "
                                    "AND type = 'session' AND json_extract(data, '$.reason') = 'updated'", (a,)),
                          [("bypass",)])

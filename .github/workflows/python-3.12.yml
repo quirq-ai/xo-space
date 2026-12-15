@@ -76,9 +76,6 @@ jobs:
       - name: Test suite (pytest)
         run: venv/bin/python -m pytest -q -p no:cacheprovider
 
-      - name: Import gate + route parity (every agent runtime)
-        run: venv/bin/python scripts/check_route_parity.py
-
       - name: install.sh harness
         run: bash tests/install_sh_harness.sh
 

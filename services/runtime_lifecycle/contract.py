@@ -5,7 +5,7 @@ old URLs are data in its manifest; this is the behaviour only code can give."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import AsyncIterator, Callable, Literal, Mapping
+from typing import Any, AsyncIterator, Callable, Literal, Mapping
 
 from services.errors import ServiceError
 
@@ -59,10 +59,13 @@ class LifecycleSpec:
     login_polled: bool = True                             # False: ``logged_in`` runs the CLI; the advisory asks the runtime
     account: Callable[[], str | None] = lambda: None      # the signed-in account's label, never a credential
     via_api_key: Callable[[], bool] = lambda: False       # by an API key or cloud credentials (billed per use)
+    email: Callable[[], str | None] = lambda: None        # who the CLI's own login is, for display; None when a key overrides it
+    workspace: Callable[[], str | None] = lambda: None    # the workspace or organisation the login is in, as the CLI names it
     sign_in: SignIn | None = None                         # None: signed in from a terminal only
     update_note: Callable[[str | None], str | None] = lambda version: None
     credential: Callable[[], Credential | None] = lambda: None
     legacy: Legacy = Legacy()
+    command: Callable[[str], Mapping[str, Any] | None] = lambda action: None   # an action's entry when it depends on the CLI's state
 
 
 class LifecycleError(ServiceError):

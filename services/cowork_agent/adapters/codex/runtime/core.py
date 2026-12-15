@@ -34,9 +34,10 @@ from services.cowork_agent.adapters.codex.runtime.account import (
 from services.cowork_agent.adapters.codex.runtime.env import codex_home, credential_vars, session_env
 from services.cowork_agent.adapters.codex.runtime.rpc import Rpc, classify, initialize_params
 from services.cowork_agent.adapters.codex.runtime.session import CodexSession
-from services.cowork_agent.adapters.kept_check import KeptProbe
+from services.cowork_agent.adapters.kept_check import KeptProbe, saved_models
 from services.cowork_agent.adapters.contract import (
     CONTRACT_VERSION,
+    EffortOption,
     FeatureList,
     Host,
     Launcher,
@@ -82,7 +83,7 @@ class CodexRuntime:
         self._versions = KeptProbe[str]("codex's version", retry_after_s=0)
         self._models = KeptProbe[list[ModelInfo]](
             "codex's model list", retry_after_s=lambda: MODELS_FAILURE_TTL_S,
-            wait_s=lambda: PROBE_TIMEOUT_S * 3 + KILL_GRACE_S)
+            wait_s=lambda: PROBE_TIMEOUT_S * 3 + KILL_GRACE_S, persist="codex-models", restore=saved_models)
         self._cli_version: str | None = None
 
     @property
@@ -172,7 +173,8 @@ class CodexRuntime:
         try:
             folder = tempfile.TemporaryDirectory(prefix="xo-codex-probe-")
         except OSError as exc:
-            raise RuntimeFailure("cli_missing", f"no temp folder for the codex probe: {exc.strerror or exc}") from exc
+            raise RuntimeFailure("protocol", f"no temp folder for the codex probe: {exc.strerror or exc}",
+                                 retryable=True) from exc
         with folder as cwd:
             handle = await _spawn(self._launcher, [binary, "app-server", "--listen", "stdio://"], cwd=cwd, env=env,
                                   label=label)
@@ -259,9 +261,20 @@ class CodexRuntime:
                                        limit=limit)
 
 
+def _effort_options(offered: Sequence[Any]) -> tuple[EffortOption, ...]:
+    out: list[EffortOption] = []
+    for entry in offered:
+        eid = entry.get("reasoningEffort") if isinstance(entry, dict) else entry
+        if not isinstance(eid, str) or not eid or any(o.id == eid for o in out):
+            continue
+        description = entry.get("description") if isinstance(entry, dict) else None
+        out.append(EffortOption(id=eid, label=eid,
+                                description=description if isinstance(description, str) and description else None))
+    return tuple(out)
+
+
 def models_from(rows: Sequence[Any]) -> list[ModelInfo]:
-    """``model/list`` rows: hidden ones left out; the efforts the contract
-    names (codex's ``ultra`` has no contract value yet)."""
+    """``model/list`` rows: hidden ones left out; every effort codex lists, in its own words."""
     out = []
     for row in rows:
         if not isinstance(row, dict) or row.get("hidden"):
@@ -271,13 +284,13 @@ def models_from(rows: Sequence[Any]) -> list[ModelInfo]:
             continue
         offered = row.get("supportedReasoningEfforts") if isinstance(row.get("supportedReasoningEfforts"), list) \
             else []
-        names = [e.get("reasoningEffort") if isinstance(e, dict) else e for e in offered]
-        efforts = tuple(e for e in support.EFFORTS if e in names)
+        options = _effort_options(offered)
+        ids = {o.id for o in options}
         default = row.get("defaultReasoningEffort")
         description = row.get("description")
-        out.append(ModelInfo(id=model_id, name=row.get("displayName") or model_id, efforts=efforts,
-                             default_effort=default if default in support.EFFORTS else None,
-                             is_default=bool(row.get("isDefault")), takes_effort=bool(names),
+        out.append(ModelInfo(id=model_id, name=row.get("displayName") or model_id, effort_options=options,
+                             default_effort=default if default in ids else None,
+                             is_default=bool(row.get("isDefault")), takes_effort=bool(offered),
                              description=description if isinstance(description, str) and description else None))
     return out
 

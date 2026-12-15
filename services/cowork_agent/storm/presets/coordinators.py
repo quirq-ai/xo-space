@@ -46,7 +46,7 @@ def build(ctx: PresetContext, features: FeatureList) -> PresetResult:
     spec = SessionSpec(
         cwd=ctx.cwd,
         model=ctx.intelligence.model,
-        effort=intended_effort(ctx.intelligence, features, EFFORTS.get(ctx.preset, EFFORT)),
+        effort=intended_effort(ctx.intelligence, EFFORTS.get(ctx.preset, EFFORT)),
         system_prompt=role_prompt(ctx.preset),
         tools=ToolPolicy(preset="read_only", allow=(*READ_SET, f"mcp:{ctx.comms.name}/*"), deny=DENY),
         permissions=PermissionPolicy(mode="deny_unasked"),

@@ -9,12 +9,17 @@ only place the service looks at one, and it names none. The contract:
                           own dict for that file, kept by the service across reads and restarts);
              ``"whole"``  stores rewritten in place: ``read_whole(path)`` is called again only
                           when the file changed, and its records replace the file's earlier ones;
+             ``"keyed"``  one store holding many sources (a database of conversations):
+                          ``sources(path)`` gives ``{key: version}`` and ``read_source(path, key)``
+                          is called again only for a key whose version changed, its records
+                          replacing that source's earlier ones (None: the source is gone). A
+                          source that disappears keeps its records;
              absent       the runtime answers the usage views itself (``dashboard``,
                           ``summary_card``, ``analytics``, ``summary``, ``list_sessions``,
                           ``get_session``, ``aggregate_for_sync``); the service passes its answers on.
 ``discover()``  every file holding the runtime's usage (``READ`` runtimes).
-``stamp(path)``  optional, ``"whole"`` runtimes: what changes when the usage the file
-             stands for changes, when that is more than the file itself (a store's
+``stamp(path)``  optional, ``"whole"`` and ``"keyed"`` runtimes: what changes when the usage the
+             file stands for changes, when that is more than the file itself (a store's
              ``-wal``, a transcript beside it, the index naming its parent).
 ``RUNTIME``  how Space describes it: ``label``, ``provider``, ``cost`` ("reported": the
              runtime records what each call cost; "estimated": ``price(call)`` prices it;
@@ -41,7 +46,7 @@ from services.cowork_agent.adapters.loader import list_capability_providers, try
 logger = logging.getLogger(__name__)
 
 CAPABILITY = "usage"
-READS = ("lines", "whole")
+READS = ("lines", "whole", "keyed")
 _COSTS = ("reported", "estimated", "unavailable")
 
 
@@ -89,8 +94,10 @@ def _describe(name: str, module: ModuleType) -> Runtime:
         raise TypeError("READ = 'lines' needs read_lines(path, lines, state)")
     if read == "whole" and not callable(getattr(module, "read_whole", None)):
         raise TypeError("READ = 'whole' needs read_whole(path)")
-    if read != "whole" and getattr(module, "stamp", None) is not None:
-        raise TypeError("stamp(path) is for READ = 'whole' runtimes")
+    if read == "keyed" and not all(callable(getattr(module, name, None)) for name in ("sources", "read_source")):
+        raise TypeError("READ = 'keyed' needs sources(path) and read_source(path, key)")
+    if read not in ("whole", "keyed") and getattr(module, "stamp", None) is not None:
+        raise TypeError("stamp(path) is for READ = 'whole' or 'keyed' runtimes")
     if read is not None and not callable(getattr(module, "discover", None)):
         raise TypeError("a runtime the service reads needs discover()")
     info = getattr(module, "RUNTIME", None) or {}

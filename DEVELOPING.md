@@ -155,6 +155,7 @@ Capabilities in use today:
 | `agents` | `/api/agents` CRUD | ✓ | ✓ | ✓ | ✓ | ✓ | no |
 | `session_prompts` | one session's user prompts, for the Space detail view | no | ✓ | ✓ | no | no | no |
 | `skill_roots` | where the runtime loads skills (`LABEL`, `roots(project)`), for `GET /api/xo-projects/{id}/skills` and project installs; without it, `<home_dir>/skills` only (grok_build has one too) | no | ✓ | ✓ | no | ✓ | no |
+| `model_servers` | local OpenAI-compatible model servers a runtime can use (`saved`, `detect`, `check`, `try_model`, `save`, `remove`), for `/api/chat/runtimes/{name}/model-servers`; without it, 404 (opencode has one) | no | no | no | no | no | no |
 
 `POST /api/chat/prompt` (`routers/cowork_agent/chat.py`, routed by
 `services/cowork_agent/storm/plain.py`) runs an agent that has a `runtime` on
@@ -276,6 +277,9 @@ No core file changes. To add agent `foo`:
 1. **`config/agents/foo/manifest.json`**: `name`, `binary`, `home_dir`,
    `env_file`, `config_file`, `agents_dir`, `api` block, `commands` templates,
    `providers`/`channels` recipes. (Copy an existing manifest and adjust.)
+   A CLI that keeps its files beside the person's (XDG folders such as
+   `~/.config/<cli>`) lists them in `own_dirs`; otherwise the top folder of
+   `home_dir` is protected as the CLI's own.
 2. **`config/agents/foo/capabilities.json`**: the Models/Data/Channels/Secrets
    UI flags that drive `xo.json`.
 3. **`services/cowork_agent/adapters/foo/adapter.py`**: `class FooAdapter(BaseAgentAdapter)`

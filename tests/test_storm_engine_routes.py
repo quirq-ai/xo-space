@@ -75,6 +75,22 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((missing.status_code, missing.json()["detail"]["code"]), (404, "session_not_found"))
         self.assertEqual((await self.client.get("/api/chat/sessions", params={"limit": 0})).status_code, 422)
 
+    async def test_ultra_passes_the_edge(self) -> None:
+        kit = self.kit
+        runtime = NoEffortChange(claude_home=kit.home / ".claude")
+        kit.engine = await storm_engine.boot(runtimes=lambda a: runtime if a == AGENT else None, providers=[AGENT],
+                                             clock=kit.clock)
+        sid = await kit.session()
+        reply = await self.client.patch(f"/api/chat/sessions/{sid}", json={"effort": "ultra"})
+        self.assertEqual(reply.status_code, 501)            # past validation, refused by the feature list
+
+    async def test_bad_effort_shape_is_422(self) -> None:
+        sid = "cse_x"
+        for bad in ("Low; rm", "x" * 33, ""):
+            with self.subTest(bad):
+                self.assertEqual((await self.client.patch(f"/api/chat/sessions/{sid}", json={"effort": bad}))
+                                 .status_code, 422)
+
     async def test_patch_changes_what_the_feature_list_allows(self) -> None:
         kit = self.kit
         runtime = NoEffortChange(claude_home=kit.home / ".claude")
@@ -169,6 +185,38 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((response.status_code, response.json()["detail"]["code"]), (404, "unknown_runtime"))
         self.assertEqual((await self.client.get("/api/chat/runtimes/..%2F/models")).status_code, 404)
 
+    async def _models_body(self, models: list, last_used: bool = False) -> dict:
+        class Fake:
+            async def models(self):
+                return models
+
+            def features(self):
+                listed = {"models": c.FeatureSupport(support="native", behaviour="default_is_last_used")} if last_used else {}
+                return mock.Mock(features=listed)
+        with mock.patch("routers.cowork_agent.storm.runtimes.load_runtime", return_value=Fake()):
+            return (await self.client.get(f"/api/chat/runtimes/{AGENT}/models")).json()
+
+    async def test_models_route_marks_offered(self) -> None:
+        body = await self._models_body([
+            c.ModelInfo(id="own", name="Own", cli_choice=True),
+            c.ModelInfo(id="a", name="A", effort_options=c.EffortOption.plain("low"), family="f"),
+            c.ModelInfo(id="b", name="B", effort_options=c.EffortOption.plain("low"), family="f", family_default=True)])
+        self.assertEqual({m["id"]: m["offered"] for m in body["models"]}, {"own": False, "a": False, "b": True})
+
+    async def test_models_route_alias_rows(self) -> None:
+        body = await self._models_body([c.ModelInfo(
+            id="m", name="M", effort_options=c.EffortOption.plain("low", "high"), aliases={"m-high": "high", "m-plain": None})])
+        self.assertEqual([m["id"] for m in body["models"]], ["m"])                 # models holds only real models
+        [row] = body["models"]
+        self.assertEqual(row["aliases"], {"m-high": "high", "m-plain": None})      # an old id -> the effort it implies
+        self.assertTrue(row["offered"])
+        self.assertNotIn("alias_of", row)
+
+    async def test_models_route_last_used_flag(self) -> None:
+        models = [c.ModelInfo(id="m", name="M")]
+        self.assertIs((await self._models_body(models, last_used=True))["default_is_last_used"], True)
+        self.assertIs((await self._models_body(models))["default_is_last_used"], False)
+
     def test_storm_paths_shadow_nothing(self) -> None:
         """H3: no other route answers a storm path or sits under a storm
         parameter route, and literal segments come before parameter routes.
@@ -177,7 +225,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         import server
         from fastapi.routing import iter_route_contexts
         from routers.cowork_agent import chat, remote_control, usage
-        from routers.cowork_agent.runtimes import lifecycle
+        from routers.cowork_agent.runtimes import lifecycle, model_servers
         paths = server.app.openapi()["paths"]
         mine: dict[str, set[str]] = {}
         hidden: set[str] = set()
@@ -187,7 +235,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
                     yield from declared(route.original_router)
                 else:
                     yield route
-        for router in (*storm_routers, chat.router, lifecycle.router):
+        for router in (*storm_routers, chat.router, lifecycle.router, model_servers.router):
             for route in declared(router):
                 if not route.include_in_schema:     # the comms endpoint, for the CLIs only (ch 17 §2.9)
                     hidden.add(route.path)

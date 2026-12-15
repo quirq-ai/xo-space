@@ -101,16 +101,27 @@ class ContinueTests(CommsTestCase):
         self.assertIn("model, effort or both", await self.refused(self.pc_token, "change_thread_setup",
                                                                   thread_id=self.root["id"]))
 
+    async def test_a_model_change_that_resets_the_effort_says_so_on_the_thread(self) -> None:
+        from services.cowork_agent.adapters import contract as c
+        models = [c.ModelInfo(id="haiku", effort_options=c.EffortOption.plain("low")),
+                  c.ModelInfo(id="big", effort_options=c.EffortOption.plain("high"), default_effort="high")]
+        with mock.patch.object(type(self.kit.engine._runtimes(AGENT)), "models", mock.AsyncMock(return_value=models)):
+            changed = await self.call(self.pc_token, "change_thread_setup", thread_id=self.root["id"], model="big")
+        self.assertEqual((changed["model"], changed["effort"]), ("big", "high"))
+        notes = [t for (t,) in self.rows("SELECT text FROM messages WHERE thread_ts = ? AND author_kind = 'system'",
+                                         (self.root["id"],))]
+        self.assertIn("big doesn't take effort low, so it runs at effort high, its default.", notes)
+
     async def test_continuation_keeps_thread_override(self) -> None:
         response = await self.http.patch(f"/api/chat/chats/{self.chat['id']}/threads/{self.root['id']}",
-                                         json={"permission_mode": "auto_xo"})
+                                         json={"permission_mode": "skip"})
         self.assertEqual(response.status_code, 200, response.text)
         moved = await self.call(self.pc_token, "continue_thread", thread_id=self.root["id"], agent=AGENT,
                                 reason="the owner asked", context_message_ids=[self.asked["id"]])
         thread = (await self.http.get(f"/api/chat/chats/{self.chat['id']}/threads/{moved['thread_id']}")).json()
-        self.assertEqual(thread["permission_mode"], "auto_xo")
+        self.assertEqual(thread["permission_mode"], "skip")
         self.assertEqual(self.rows("SELECT json_extract(spec, '$.permissions.mode') FROM sessions WHERE id = ?",
-                                   (moved["session_id"],)), [("auto_reviewed",)])
+                                   (moved["session_id"],)), [("bypass",)])
 
     async def test_a_runtime_the_project_doesnt_allow_is_refused_before_anything_changes(self) -> None:
         self.assertIn("has no storm runtime", await self.refused(

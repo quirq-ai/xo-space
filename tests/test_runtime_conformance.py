@@ -59,6 +59,7 @@ from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.loader import try_load_capability
 from services.cowork_agent.storm.engine import runtime_providers
 from tests.fakes import agy, claude, install, scenario
+from tests.fakes.opencode import cases as oc
 from tests.fakes import acp_native
 from tests.fakes.agy import acp
 from tests.fakes import codex as cx
@@ -247,11 +248,26 @@ def _agy_transcript(home: Path) -> tuple[str, str]:
     return write_transcripts(home)
 
 
+def _opencode_transcript(home: Path) -> tuple[str, str]:
+    import sqlite3
+    from tests.fakes.opencode import db
+    share = home / ".local" / "share"
+    os.environ.pop("XDG_DATA_HOME", None)       # the runtime reads HOME's share folder
+    root, child = db.write_session(share, with_child=True)
+    conn = sqlite3.connect(db.path_in(share))
+    done = {"time": {"created": db.T0, "completed": db.T0 + 1}, "agent": "general", "content": []}
+    db.add_message(conn, child, "msg_c2", "assistant", 2, done, [
+        db.tool_part("call_c", "shell", "completed", {"command": "ls"}, "a.txt\n"), {"type": "text", "text": "child done"}])
+    conn.commit()
+    conn.close()
+    return root, child
+
+
 #: Filled in by each runtime's PR (claude_code in B2, codex in C1, antigravity in C2).
 BINDINGS: dict[str, Binding] = {
     "grok_build": Binding(fake_cli="grok_build", cli_path_env="GROK_CLI_PATH", scenarios=acp_native.cases(),
                           transcript=acp_native.transcript,
-                          catalog=lambda: scenario([], argv=acp_native.catalog())),
+                          catalog=lambda: scenario(acp_native.models_probe(), argv=acp_native.catalog())),
     "claude_code": Binding(fake_cli="claude", cli_path_env="CLAUDE_CLI_PATH", scenarios=_claude_scenarios(),
                            transcript=_claude_transcript,
                            catalog=lambda: scenario(claude.initialize(models=claude.LIVE_MODELS))),
@@ -259,6 +275,8 @@ BINDINGS: dict[str, Binding] = {
                      transcript=_codex_transcript, catalog=lambda: scenario(cx.models_probe())),
     "antigravity": Binding(fake_cli="agy", cli_path_env="AGY_CLI_PATH", scenarios=_agy_scenarios(),
                            transcript=_agy_transcript, catalog=lambda: scenario([], argv=agy.probes())),
+    "opencode": Binding(fake_cli="opencode", cli_path_env="OPENCODE_CLI_PATH", scenarios=oc.cases(),
+                        transcript=_opencode_transcript, catalog=oc.catalog),
 }
 #: A runtime on another of its CLI's transports, driven through the session
 #: cases as ``<agent>+<variant>``.
@@ -522,7 +540,7 @@ class ConformanceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.found = runtimes()
         if not self.found:
-            self.skipTest("no adapter ships a runtime yet (the claude_code runtime arrives in B2)")
+            self.fail("no adapter ships a runtime: the registry or the adapters' discovery is broken")
 
     def test_every_runtime_has_a_binding(self) -> None:
         for agent, _ in self.found:
@@ -580,7 +598,7 @@ class SessionConformanceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.found = runtimes()
         if not self.found:
-            self.skipTest("no adapter ships a runtime yet")
+            self.fail("no adapter ships a runtime: the registry or the adapters' discovery is broken")
         self.found += [(name, type(runtime)()) for agent, runtime in list(self.found)
                        for name in VARIANTS if name.split("+")[0] == agent]
 
@@ -746,7 +764,7 @@ class TranscriptConformanceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.found = runtimes()
         if not self.found:
-            self.skipTest("no adapter ships a runtime yet")
+            self.fail("no adapter ships a runtime: the registry or the adapters' discovery is broken")
 
     async def test_a_run_reads_as_the_contract_s_items(self) -> None:
         for agent, runtime in self.found:
