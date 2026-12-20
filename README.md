@@ -128,6 +128,7 @@ git clone https://github.com/quirq-ai/xo-space && cd xo-space
 | `UVICORN_RELOAD` | Auto-restart on code changes — turn on when hacking on the server | `false` |
 | `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` | Optional. The agent CLI normally uses its own login; set one only if it isn't already authenticated. Leave commented rather than blank | unset |
 | `XO_API_KEY` | Links this install to your XO account | unset |
+| `XO_VOICE_API_BASE` | The quirq inference gateway's base URL (ending in `/v1`) for the coworker's voice mode, which opens sessions with `XO_API_KEY` (a key with the inference scope). Unset: voice mode is off | unset |
 
 Agent-specific knobs (`CLAUDE_CLI_PATH`, `CODEX_CLI_PATH`, the OpenClaw/Hermes gateway URLs and tokens, Google Drive/Vercel connector settings) are documented in [`.env.example`](.env.example). Roots, the state directory and watcher timing: [INSTALLATION.md](INSTALLATION.md#configuration).
 
