@@ -58,14 +58,19 @@ def relay(server, path):
     reader = conn.makefile("rb")
 
     def answers():
-        for line in reader:
-            try:
-                msg = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(msg, dict) and isinstance(msg.get("message"), dict):
-                write(msg["message"], lock)
-        os._exit(0)                      # the session ended: so does this server
+        try:
+            for line in reader:
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(msg, dict) and isinstance(msg.get("message"), dict):
+                    write(msg["message"], lock)
+        finally:
+            # The session ended, or refused this relay (a reset, when the
+            # refusal closed the socket on a line it hadn't read): either
+            # way this server ends, never left waiting on agy's stdin.
+            os._exit(0)
 
     threading.Thread(target=answers, daemon=True).start()
     for line in sys.stdin:
@@ -74,8 +79,11 @@ def relay(server, path):
         except ValueError:
             continue
         if isinstance(msg, dict):
-            conn.sendall(json.dumps({"v": PROTOCOL, "type": "mcp", "server": server, "message": msg}).encode()
-                         + b"\n")
+            try:
+                conn.sendall(json.dumps({"v": PROTOCOL, "type": "mcp", "server": server, "message": msg}).encode()
+                             + b"\n")
+            except OSError:
+                os._exit(0)              # the connection is gone: as above
 
 
 def main():
