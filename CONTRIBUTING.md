@@ -1,8 +1,8 @@
 # Contributing to xo-space
 
 Thanks for helping. `xo-space` is the open-source local control plane for AI
-coding agents — Claude Code, Codex, OpenClaw, Hermes, Antigravity, and Grok
-Build — plus the Space UI that shows what those agents did to your
+coding agents — Claude Code, Codex, OpenClaw, Hermes, Antigravity, Grok
+Build, and OpenCode — plus the Space UI that shows what those agents did to your
 projects. This guide is the short path from "I found something" to "it's
 merged". The engineering detail lives in [DEVELOPING.md](DEVELOPING.md); this
 file tells you how to work with us.
@@ -139,7 +139,7 @@ the clone itself your workspace and puts state in `./.quirq` — both are
 gitignored. To boot a specific backend:
 
 ```bash
-AGENT_NAME=claude_code venv/bin/python server.py   # or codex, openclaw, hermes, antigravity
+AGENT_NAME=claude_code venv/bin/python server.py   # or codex, openclaw, hermes, antigravity, grok_build, opencode, grokbot
 ```
 
 The server runs its boot hooks (`config/agents/<name>/setup.sh`,
@@ -153,7 +153,8 @@ These are the invariants the architecture depends on. They are enforced in
 review, and some by tests.
 
 1. **The modularity invariant.** Core code never names a specific agent
-   (`claude_code`, `codex`, `openclaw`, `hermes`, `antigravity`). Agent-specific
+   (`claude_code`, `codex`, `openclaw`, `hermes`, `antigravity`, `grok_build`,
+   `opencode`, `grokbot`). Agent-specific
    code lives in exactly two trees: `services/cowork_agent/adapters/<name>/`
    and `config/agents/<name>/`. Everything else
    resolves the active agent from `AGENT_NAME` through one seam,
@@ -229,7 +230,7 @@ venv/bin/python -m unittest discover -s tests -t .
 
 # 2. Import gate: the app must build under every runtime, and route counts
 #    differ by design — read them, don't assert them.
-for a in claude_code codex openclaw hermes antigravity grokbot; do
+for a in claude_code codex openclaw hermes antigravity grokbot grok_build opencode; do
   AGENT_NAME=$a venv/bin/python -c "import server; print('$a', len(server.app.openapi()['paths']))"
 done
 
