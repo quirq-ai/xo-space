@@ -585,7 +585,9 @@ class ClaudeSession:
         content = await asyncio.to_thread(_content_blocks, msg)
         async with self._attach_lock:
             await self._settle()
-            await self._check_login()
+            if await self._check_login():         # a fresh process takes this message (the engine recycles)
+                raise RuntimeFailure("credentials_changed", "the claude login changed since this process started; "
+                                     "it restarts before this message", retryable=True)
             async with self._emit_lock:
                 if self._ending or self._handle is None:
                     raise RuntimeFailure("process_died", f"session {self.id} has ended; open it again to resume")
@@ -776,19 +778,21 @@ class ClaudeSession:
         if not self._finished.is_set():
             await self._ended(await handle.wait(), None)
 
-    async def _check_login(self) -> None:
+    async def _check_login(self) -> bool:
         """At a turn boundary: has the person connected or disconnected a
         claude login since this process started? Reported once per change as
         a ``Notice`` with code ``credentials_changed``; the engine recycles the
         session at its next boundary (§0.79)."""
         if self._fingerprint is None:
-            return
+            return False
         now = await asyncio.to_thread(login_fingerprint, self._claude_home)
-        if now != self._fingerprint:
-            self._fingerprint = now
-            await self._deliver([Out(Notice, {"code": "credentials_changed",
-                                              "message": "the claude login changed since this process started; "
-                                                         "recycle the session to use it"})])
+        if now == self._fingerprint:
+            return False
+        self._fingerprint = now
+        await self._deliver([Out(Notice, {"code": "credentials_changed",
+                                          "message": "the claude login changed since this process started; "
+                                                     "recycle the session to use it"})])
+        return True
 
 
 async def _cancel_and_wait(task: asyncio.Task, timeout: float) -> None:

@@ -139,6 +139,29 @@ def test_model_server_keys_redacted_across_rotation(monkeypatch, home):
     assert redact(old) == old
 
 
+def test_a_key_saved_after_open_holds_the_next_message_for_a_fresh_process(monkeypatch, home):
+    """The stale-key case: a session opened on one key; the key is saved again
+    in Settings; its next message isn't sent to that process."""
+    ms = runtime_module.model_servers
+    ms._write([], {ms.key_env("home"): "localDemoKeyBefore"})
+    fake = installed(monkeypatch, home, cases.handshake(hello=True))
+
+    async def run():
+        session = await OpencodeRuntime().open(spec(home), ScriptedHost(), session_id="cse_oc")
+        try:
+            ms._write([], {ms.key_env("home"): "localDemoKeyAfter"})
+            with pytest.raises(c.RuntimeFailure) as caught:
+                await session.send(c.UserInput(text="hello"))
+            return caught.value
+        finally:
+            await session.close()
+    failure = asyncio.run(run())
+    assert (failure.code, failure.retryable) == ("credentials_changed", True)
+    prompts = [line for run in fake.invocations() for line in run.get("stdin", [])
+               if isinstance(line, dict) and line.get("method") == "session/prompt"]
+    assert prompts == []
+
+
 def test_replacement_prompt_writes_no_role_file(home):
     gate = OpencodeGate()
     try:

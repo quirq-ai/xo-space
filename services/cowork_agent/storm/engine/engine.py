@@ -1308,9 +1308,11 @@ class Engine:
         ``live``) hold the old login and are recycled at their next idle
         boundary. One started since has the new login and is left alone."""
         agent = live.meta.agent
-        now_pool = await self._current_pool(agent)
         targets = [other for other in self._live.values()
                    if other.meta.agent == agent and other.attached_at <= live.attached_at and not other.recycle]
+        for other in targets:
+            other.recycle = True        # taken now: the same change reported twice recycles once
+        now_pool = await self._current_pool(agent)
         if targets:
             await self._recycle(targets, lambda w, ids: w.append(
                 "pool", {"pool": live.pool, "recycle": ids, "reason": "credentials_changed", "now": now_pool}))
@@ -1698,9 +1700,10 @@ class Engine:
         reason). A limit closes the pool; a message the CLI didn't take into
         its running turn (``steering``: that turn) waits for the turn's end,
         which admits it as a new turn, and nothing is steered into that turn
-        again; any other failure that may pass backs the session off (ch 07
-        §5.1), and one that won't waits for the person's next message,
-        saying why: never an immediate retry."""
+        again; a changed login (``credentials_changed``) recycles the process
+        and waits for a fresh one; any other failure that may pass backs the
+        session off (ch 07 §5.1), and one that won't waits for the person's
+        next message, saying why: never an immediate retry."""
         log.warning("storm: sending to session %s failed: %s", live.meta.id, exc.message)
         if exc.code == "rate_limited":
             # The runtime's own word on a limit, reported as any other (a window it doesn't name).
@@ -1718,6 +1721,13 @@ class Engine:
             await live.write(drop)
         elif exc.code == "process_died":
             live.dying = True           # not again: the pump records the end, then it starts afresh
+        elif exc.code == "credentials_changed":
+            # Its login changed since its process started: recycled now (its notice may have marked it while
+            # the send was under way, the session busy), and a fresh process takes the input. Nothing backs off.
+            if steering is not None:
+                live.unsteered_turn = steering
+            await self.credentials_changed(live)
+            self.became_idle(live)
         elif steering is not None:
             live.unsteered_turn = steering
         elif exc.retryable:

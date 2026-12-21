@@ -10,6 +10,7 @@ capture (B2 ``s16_5``) shows: no idle after the first.
 
 from __future__ import annotations
 
+import json
 import unittest
 import unittest.mock
 
@@ -402,6 +403,35 @@ class EndTests(Case):
         # Heard in order: input 1's idle, the repeat (were it passed on), input 2's idle.
         await kit.recorder.wait(lambda: sum(isinstance(e, c.SessionIdle) for e in kit.recorder.ephemerals) >= 2)
         self.assertEqual(sum(isinstance(e, c.SessionIdle) for e in kit.recorder.ephemerals), 2)
+
+
+class LoginChangeTests(Case):
+    async def test_a_login_changed_before_a_message_restarts_its_process_first(self) -> None:
+        """The runtime finds the change as the message comes: the message is
+        held, the process recycled, and a fresh one (the new login) takes it;
+        no turn runs on the old process. The same account signs in again (its
+        pool stays), as when a key is replaced."""
+        kit = self.kit
+        (kit.home / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": "acct-1"}}))
+        creds = kit.home / ".claude" / ".credentials.json"
+        creds.write_text(json.dumps({"claudeAiOauth": {"refreshToken": "old"}}))
+        kit.scenario(started(*claude.text_turn(SID, "one"), claude.idle(SID), {"sleep": 30}))
+        engine = await kit.boot()
+        sid = await kit.session()
+        await engine.deliver(sid, message(1, text="first"))
+        await kit.recorder.seen("turn.finished", session_id=sid)
+        await kit.recorder.seen("session", session_id=sid, status="warm")
+        creds.write_text(json.dumps({"claudeAiOauth": {"refreshToken": "new"}}))
+        async with kit.pacing():                                    # the fresh process's start
+            await engine.deliver(sid, message(2, text="second"))
+            await kit.recorder.seen("turn.finished", session_id=sid, count=2)
+        self.assertEqual(len(kit.runs()), 2)
+        old, fresh = (json.dumps(run["stdin"]) for run in kit.runs())
+        self.assertNotIn("second", old)
+        self.assertIn("second", fresh)
+        self.assertIn(("cold", "recycle"), self.statuses(sid))
+        self.assertEqual([e.data["recycle"] for e in kit.recorder.of("pool")], [[sid]])     # recycled once
+        self.assertEqual(kit.rows("SELECT state FROM wakes WHERE id = 'msg:cmsg_2'"), [("consumed",)])
 
 
 if __name__ == "__main__":

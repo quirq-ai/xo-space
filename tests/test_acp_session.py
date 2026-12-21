@@ -110,6 +110,84 @@ class FakeHost:
         return self.answer
 
 
+class Signed:
+    """A dialect whose login (``login_fingerprint``) a test changes; ``broken``: it can't be read."""
+
+    tool_kinds: dict = {}
+    internal_tools = frozenset()
+    steer = None
+
+    def __init__(self):
+        self.login, self.broken = "a", False
+
+    def requests(self):
+        return {}
+
+    def tool_name(self, call):
+        return call.get("name")
+
+    def invoked(self, name, args):
+        return name, args
+
+    def login_fingerprint(self):
+        if self.broken:
+            raise OSError("unreadable")
+        return self.login
+
+
+class LoginCheckTests(unittest.IsolatedAsyncioTestCase):
+    """What an ACP process signed in with is checked at each turn boundary, as
+    claude's is; a change found as a message comes holds it for a fresh one."""
+
+    async def open(self):
+        cli, dialect = FakeCli(), Signed()
+        spec = c.SessionSpec(cwd="/work", permissions=c.PermissionPolicy(mode="bypass"))
+        session = AcpSession("cse_1", spec, FakeHost(), None, cli, dialect=dialect, fingerprint="a")
+        self.addAsyncCleanup(session.close, 1)
+        await session.start("1.0", {}, identity="login")
+        return cli, dialect, session
+
+    async def events(self, session, until):
+        seen = []
+        async with asyncio.timeout(5):
+            async for event in session.events():
+                seen.append(event)
+                if isinstance(event, until):
+                    return seen
+
+    async def test_a_change_between_turns_holds_the_message_for_a_fresh_process(self):
+        cli, dialect, session = await self.open()
+        dialect.login = "b"
+        with self.assertRaises(c.RuntimeFailure) as caught:
+            await session.send(c.UserInput(text="go"))
+        self.assertEqual((caught.exception.code, caught.exception.retryable), ("credentials_changed", True))
+        notice = (await self.events(session, c.Notice))[-1]
+        self.assertEqual(notice.code, "credentials_changed")
+        self.assertEqual([m for m in cli.sent if m.get("method") == "session/prompt"], [])
+        self.assertEqual(session.state, "idle")
+
+    async def test_a_change_during_a_turn_is_reported_before_its_idle(self):
+        cli, dialect, session = await self.open()
+        await session.send(c.UserInput(text="go"))
+        await asyncio.sleep(0)
+        dialect.login = "b"
+        cli.finish()
+        seen = [type(e) for e in await self.events(session, c.SessionIdle)]
+        self.assertLess(seen.index(c.TurnFinished), seen.index(c.Notice))
+        self.assertLess(seen.index(c.Notice), seen.index(c.SessionIdle))       # the engine marks the recycle first
+
+    async def test_no_change_or_an_unreadable_one_sends_as_before(self):
+        cli, dialect, session = await self.open()
+        dialect.broken = True
+        await session.send(c.UserInput(text="go"))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        self.assertEqual(len([m for m in cli.sent if m.get("method") == "session/prompt"]), 1)
+        cli.finish()
+        seen = await self.events(session, c.SessionIdle)
+        self.assertEqual([e for e in seen if isinstance(e, c.Notice)], [])
+
+
 class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
     async def open(self, agent=None, *, host=None, models=None, interject=None, mode="ask", resume=None):
         cli = FakeCli(models=models, interject=interject)

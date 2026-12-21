@@ -8,6 +8,7 @@ rather than polling it."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
@@ -53,6 +54,26 @@ def decided(result: CommandResult | None) -> bool:
 def login_files(env: Mapping[str, str]) -> tuple[Path, ...]:
     """The file its sign-in writes: its tokens, in its home (``GROK_HOME``)."""
     return (Path(env.get("GROK_HOME") or "~/.grok").expanduser() / "auth.json",)
+
+
+def login_fingerprint(env: Mapping[str, str]) -> str:
+    """A digest that changes when the login changes, not when grok refreshes
+    its tokens: each stored login's name and email (never a token), plus the
+    key and home variables. Blocking."""
+    try:
+        logins = json.loads(login_files(env)[0].read_text())
+        stored = sorted((str(name), str(login.get("email")) if isinstance(login, dict) else "")
+                        for name, login in logins.items()) if isinstance(logins, dict) else [("unreadable", "")]
+    except FileNotFoundError:
+        stored = [("absent", "")]
+    except (OSError, ValueError):
+        stored = [("unreadable", "")]
+    digest = hashlib.sha256()
+    for name, email in stored:
+        digest.update(name.encode() + b"\0" + email.encode() + b"\0")
+    for var in EXTRA_ENV + AUTH_ENV:
+        digest.update(var.encode() + b"=" + env.get(var, "").encode() + b"\0")
+    return digest.hexdigest()
 
 
 def _probe(*, keys: bool) -> CommandResult | None:

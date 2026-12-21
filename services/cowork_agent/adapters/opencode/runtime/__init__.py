@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -16,6 +17,7 @@ from services.cowork_agent.adapters.kept_check import KeptProbe, saved_models, s
 from services.cowork_agent.registry.agent_registry import get_agent
 from services.cowork_agent.adapters.opencode import history, lifecycle, local_models, model_servers
 from services.cowork_agent.adapters.opencode.lifecycle import BINARIES, PATH_ENV
+from services.cowork_agent.adapters.opencode.lifecycle import logins
 from services.cowork_agent.adapters.opencode.lifecycle.logins import active_logins
 from services.cowork_agent.adapters.opencode.runtime import limits, probe, support, tools
 from services.cowork_agent.adapters.opencode.runtime.config import global_files, role_text, session_config, write_config
@@ -30,6 +32,23 @@ MODELS_FAILURE_TTL_S = 30
 KEEP_WAITING_S = 5
 MODEL_STATE = Path("opencode") / "model.json"
 COMMS_WAIT_S = 10
+
+
+def config_fingerprint(servers, keys) -> str:
+    """A digest of what an OpenCode process signs in with: the model servers
+    and their keys it was given, its provider variables and its active logins
+    (their ids, never a credential). A token refresh moves none of them.
+    Raises ``OSError`` while its login database can't be read. Blocking."""
+    found = logins.read_active()
+    if found is None:
+        raise OSError("OpenCode's login database can't be read now")
+    env = base_env(names=known_env())
+    digest = hashlib.sha256(json.dumps(servers, sort_keys=True).encode() + b"\0")
+    for name, value in sorted({**keys, **{n: env.get(n, "") for n in known_env()}}.items()):
+        digest.update(name.encode() + b"=" + value.encode() + b"\0")
+    for login in sorted(found, key=lambda login: login.id):
+        digest.update(f"{login.id}\0{login.integration}\0{login.method}\0".encode())
+    return digest.hexdigest()
 
 
 # One role file per session, in its run folder: OpenCode reads a new path as new instructions, so restarts reuse it.
@@ -69,6 +88,9 @@ class OpencodeRuntime(AcpRuntime):
 
     def requests(self):
         return {"elicitation/create": elicit}
+
+    def login_fingerprint(self):
+        return config_fingerprint(*model_servers.snapshot())
 
     def features(self):
         return support.features(super().features())
@@ -142,6 +164,7 @@ class OpencodeRuntime(AcpRuntime):
             raise c.RuntimeFailure("protocol", fix, retryable=True)
         env = await asyncio.to_thread(lambda: base_env(names=self.extra_env + known_env()))
         env.update(spec.env)
+        fingerprint = await self.spawn_fingerprint(lambda: config_fingerprint(servers, keys))
         gate = OpencodeGate(tuple(s.name for s in spec.mcp_servers if s.terminal_tools))
         session = None
 
@@ -156,7 +179,8 @@ class OpencodeRuntime(AcpRuntime):
         except BaseException:
             await gate.close()
             raise
-        session = OpencodeSession(session_id, spec, host, report, process, guard=gate, dialect=self)
+        session = OpencodeSession(session_id, spec, host, report, process, guard=gate, dialect=self,
+                                  fingerprint=fingerprint)
         try:
             await session.start(self.version, {}, identity=self.identity)
             if not await gate.activated():

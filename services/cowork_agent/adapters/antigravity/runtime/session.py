@@ -1096,7 +1096,9 @@ class AgySession:
         self._require_live()
         self._guard.check(self.model)
         async with self._send_lock:
-            await self._check_login()
+            if await self._check_login():         # a fresh process takes this message (the engine recycles)
+                raise RuntimeFailure("credentials_changed", "the agy login changed since this session started; "
+                                     "it restarts before this message", retryable=True)
             await self._withdraw_plan(end_input=False)        # the person moved on before deciding it
             if self._handle is not None and self._planned is not None:
                 await self._process_done.wait()               # a stop is under way: the next process takes this
@@ -1311,18 +1313,20 @@ class AgySession:
 
     # ── turn boundaries ──────────────────────────────────────────────────
 
-    async def _check_login(self) -> None:
+    async def _check_login(self) -> bool:
         """Has the person connected, disconnected or switched the agy login
         since this session started? Reported once per change; the engine
         recycles the session at its next boundary (§0.79)."""
         if self._fingerprint is None:
-            return
+            return False
         now = await asyncio.to_thread(login_fingerprint)
-        if now is not None and now != self._fingerprint:      # None: agy gave no answer this time
-            self._fingerprint = now
-            await self._deliver([Out(Notice, {"code": "credentials_changed",
-                                              "message": "the agy login changed since this session started; "
-                                                         "recycle the session to use it"})])
+        if now is None or now == self._fingerprint:      # None: agy gave no answer this time
+            return False
+        self._fingerprint = now
+        await self._deliver([Out(Notice, {"code": "credentials_changed",
+                                          "message": "the agy login changed since this session started; "
+                                                     "recycle the session to use it"})])
+        return True
 
     def _refresh_usage_later(self) -> None:
         """agy's usage report, read in the background (its own short agy

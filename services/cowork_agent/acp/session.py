@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import dataclasses
+import logging
 import mimetypes
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -48,6 +49,8 @@ class ApiFailure(c.RuntimeFailure):
     def __init__(self, error_code, message):
         super().__init__("protocol", message, retryable=True)
         self.error_code = error_code
+
+log = logging.getLogger(__name__)
 
 
 class _Plain:
@@ -121,7 +124,7 @@ def mcp_servers(spec: c.SessionSpec) -> list[dict]:
 
 
 class AcpSession:
-    def __init__(self, session_id, spec, host, report, process, *, guard=None, dialect=None):
+    def __init__(self, session_id, spec, host, report, process, *, guard=None, dialect=None, fingerprint=None):
         self.id = session_id
         self.spec = spec
         self.host = host
@@ -152,6 +155,8 @@ class AcpSession:
         #: The models ``session/new`` (or ``session/load``) offered: ACP's ``currentModelId`` and
         #: ``availableModels``, each as the CLI lists it (``AcpRuntime.context`` reads its window there).
         self.models = {}
+        #: What its process signed in with as it spawned (``AcpRuntime.login_fingerprint``); None: no check.
+        self._fingerprint = fingerprint
         self._rpc = AcpConnection(process, on_update=self._update, on_request=self._request)
         self._watcher = asyncio.create_task(self._watch(process))
 
@@ -420,7 +425,29 @@ class AcpSession:
     def _tool_kind(call):
         return ACP_KINDS.get(call.get("kind"), "other")
 
+    async def _check_login(self):
+        """At a turn boundary: has what its process signs in with changed since
+        it spawned? Reported once per change as a ``Notice`` with code
+        ``credentials_changed``; the engine recycles the session (§0.79)."""
+        if self._fingerprint is None:
+            return False
+        try:
+            now = await asyncio.to_thread(self._dialect.login_fingerprint)
+        except Exception:  # noqa: BLE001 - an unreadable setting never holds a turn back
+            log.warning("acp session %s: its login fingerprint can't be read", self.id, exc_info=True)
+            return False
+        if now == self._fingerprint:
+            return False
+        self._fingerprint = now
+        self._emit(c.Notice, code="credentials_changed",
+                   message="the login or model settings changed since this process started; "
+                           "recycle the session to use them")
+        return True
+
     async def send(self, msg):
+        if await self._check_login():         # a fresh process takes this message (the engine recycles)
+            raise c.RuntimeFailure("credentials_changed", "the login or model settings changed since this process "
+                                   "started; it restarts before this message", retryable=True)
         if self.state in ("running", "waiting_host") and self._dialect.steer and not msg.images:
             # A message sent mid-turn joins the running turn when the CLI takes one (``steer``).
             text = "\n\n".join(part for part in (msg.context, msg.text) if part)
@@ -493,6 +520,8 @@ class AcpSession:
             for key in self._open_tools:
                 self._emit(c.ToolFinished, call_id=key, status="cancelled")
             self._open_tools.clear()
+            if self.state in ("running", "waiting_host"):
+                await self._check_login()     # before its idle: the engine marks the recycle first
             self._emit(c.SessionIdle)
             self._turn = None
             if self.state in ("running", "waiting_host"):

@@ -50,6 +50,12 @@ def active_logins(path: Path | None = None) -> list[Login]:
     return list(kept[1])
 
 
+def read_active(path: Path | None = None) -> list[Login] | None:
+    # the active logins as the database holds them now; None while it can't be read (never "no login")
+    path = path or db_path()
+    return _read(path) if path.exists() else []
+
+
 def saved_logins(path: Path | None = None) -> list[Login]:
     # every saved login, active or not: signing out removes them all, so OpenCode can't fall back to another
     return _read(path or db_path(), active_only=False) or []

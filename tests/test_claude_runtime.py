@@ -875,9 +875,12 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         creds.write_text(json.dumps({"claudeAiOauth": {"refreshToken": "old", "accessToken": "a2"}}))
         self.assertEqual([e for e in self.cli.of(c.Notice) if e.code == "credentials_changed"], [])
         creds.write_text(json.dumps({"claudeAiOauth": {"refreshToken": "new", "accessToken": "a3"}}))
-        await self.cli.session.send(c.UserInput(text="two"))
-        await wait_for_event(self.cli.events, c.TurnFinished, count=2)
+        with self.assertRaises(c.RuntimeFailure) as caught:          # held: a fresh process takes it
+            await self.cli.session.send(c.UserInput(text="two"))
+        self.assertEqual((caught.exception.code, caught.exception.retryable), ("credentials_changed", True))
+        await wait_for_event(self.cli.events, c.Notice)
         self.assertEqual(len([e for e in self.cli.of(c.Notice) if e.code == "credentials_changed"]), 1)
+        self.assertEqual(len(self.cli.of(c.TurnStarted)), 1)       # "two" never reached the old process
 
     async def test_update_model_live(self) -> None:
         self.cli = FakeClaude([*claude.initialize(), *claude.host_control("set_model"), {"sleep": 30}])

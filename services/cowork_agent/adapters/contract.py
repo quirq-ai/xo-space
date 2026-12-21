@@ -95,7 +95,7 @@ EnforcedBy = Literal["cli", "hook", "host", "prompt", "none"]
 
 FailureCode = Literal["unsupported", "cli_missing", "cli_too_old", "auth_required", "rate_limited",
                       "overage_blocked", "spec_refused", "session_not_found", "process_died",
-                      "protocol", "timeout"]
+                      "protocol", "timeout", "credentials_changed"]
 
 
 # ── SessionSpec: what a session needs, as intent (ch 01 §3) ─────────────────

@@ -385,7 +385,9 @@ class AcpSession(AgySession):
         self._require_live()
         self._guard.check(self.model)
         async with self._send_lock:
-            await self._check_login()
+            if await self._check_login():         # a fresh process takes this message (the engine recycles)
+                raise RuntimeFailure("credentials_changed", "the agy login changed since this session started; "
+                                     "it restarts before this message", retryable=True)
             await self._withdraw_plan(end_input=False)
             self._restart = False                        # settings change over ACP: nothing restarts
             if self._handle is not None and self._planned is not None:

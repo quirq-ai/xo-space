@@ -67,6 +67,9 @@ class GrokRuntime(AcpRuntime):
                 return await model_probe.models(binary, cwd=folder)
         return list(await self._models.get(key, read))
 
+    def login_fingerprint(self):
+        return lifecycle.login_fingerprint(base_env(names=self.extra_env + self.auth_env))
+
     def tool_name(self, call):
         tool = (call.get("_meta") or {}).get("x.ai/tool")
         name = tool.get("name") if isinstance(tool, dict) else None

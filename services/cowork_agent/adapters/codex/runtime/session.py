@@ -773,7 +773,9 @@ class CodexSession:
         self._guard.check()
         items = await asyncio.to_thread(p.user_input, msg)
         async with self._send_lock:
-            await self._check_login()
+            if await self._check_login():         # a fresh process takes this message (the engine recycles)
+                raise RuntimeFailure("credentials_changed", "the codex login changed since this process started; "
+                                     "it restarts before this message", retryable=True)
             if self._ending or self._handle is None:
                 raise RuntimeFailure("process_died", f"session {self.id} has ended; open it again to resume")
             await self._withdraw_plan(end_input=False)    # the person moved on before deciding it
@@ -986,19 +988,21 @@ class CodexSession:
             self._plan_task = None
         await self._deliver(self._wire.release_idle())
 
-    async def _check_login(self) -> None:
+    async def _check_login(self) -> bool:
         """At a turn boundary: has the person connected, disconnected or
         switched the codex login since this process started? Reported once
         per change as a ``Notice`` with code ``credentials_changed``; the
         engine recycles the session at its next boundary (§0.79)."""
         if self._fingerprint is None:
-            return
+            return False
         now = await asyncio.to_thread(login_fingerprint, self._codex_home)
-        if now != self._fingerprint:
-            self._fingerprint = now
-            await self._deliver([Out(Notice, {"code": "credentials_changed",
-                                              "message": "the codex login changed since this process started; "
-                                                         "recycle the session to use it"})])
+        if now == self._fingerprint:
+            return False
+        self._fingerprint = now
+        await self._deliver([Out(Notice, {"code": "credentials_changed",
+                                          "message": "the codex login changed since this process started; "
+                                                     "recycle the session to use it"})])
+        return True
 
 
 def _native(feature: str, mechanism: str) -> SupportItem:
