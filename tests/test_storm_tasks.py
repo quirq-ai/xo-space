@@ -1042,6 +1042,33 @@ class DigestTests(_Project):
         self.assertIsNone(await notes.note(self.kit.engine, thread_meta, None, since))
 
 
+    async def test_the_workspace_coordinator_starts_each_turn_with_the_space(self) -> None:
+        """12-21: it runs the whole Space, so every turn starts with its state
+        (a brief), told even when nothing changed."""
+        notes = SinceLastTurn()
+        workspace = await self.chats.workspace()
+        ws = await self.coordinator(workspace)
+        meta = await self.kit.engine.meta(ws)
+        since = self.rows("SELECT created_at FROM sessions WHERE id = ?", (ws,))[0][0]
+        await self.call(self.th_token, "report", text="Found the bad URL.")
+        await self.call(self.th_token, "ask", to="founder", kind="approval", title="Deploy to staging",
+                        why="to check it live")
+        text = await notes.note(self.kit.engine, meta, None, since)
+        self.assertTrue(text.startswith("<space"), text)
+        for said in ("Project “demo”: 1 open task, 1 item waiting on the owner.", "“Fix login”",
+                     "Latest report", "Found the bad URL."):
+            self.assertIn(said, text)
+        self.assertNotIn("<since-last-turn", text)          # it forwarded nothing: no request to follow
+        await self.call(self.th_token, "submit_result", summary="Login posts to /api/login.")
+        self.assertIn("Ended since your last turn: “Fix login”", await notes.note(self.kit.engine, meta, None, since))
+        self.kit.clock.advance(5)
+        await self.kit.engine.write(lambda w: w.execute(
+            "INSERT INTO turns (id, session_id, epoch, origin, status, started_at) VALUES "
+            "('turn_w2', ?, 1, 'person', 'finished', ?)", (ws, w.now)))
+        again = await notes.note(self.kit.engine, meta, None, since)
+        self.assertIn("Project “demo”", again)               # the state, every turn
+        self.assertNotIn("Ended since your last turn", again)
+
 class ReplayTests(CommsTestCase):
     """One task, replayed on the fake CLI: the coordinator is woken by the
     owner's message and the thread's result, and that turn reads what its

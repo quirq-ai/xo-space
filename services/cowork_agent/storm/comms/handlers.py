@@ -5,10 +5,10 @@ from __future__ import annotations
 
 from typing import Mapping
 
-from services.cowork_agent.storm.comms import catalog_tools, jobs, owner, personas, runtimes, talk, timers, work
+from services.cowork_agent.storm.comms import catalog_tools, jobs, owner, personas, runtimes, talk, timers, work, workspace
 from services.cowork_agent.storm.comms.calls import Handler
 
-HANDLERS: Mapping[str, Handler] = {
+_OWN: Mapping[str, Handler] = {
     "post_message": talk.post_message, "reply": talk.reply, "update_status": talk.update_status,
     "react": talk.react, "no_reply_needed": talk.no_reply_needed, "no_such_project": talk.no_such_project,
     "forward_to_project": talk.forward_to_project, "create_task": talk.create_task,
@@ -31,3 +31,6 @@ HANDLERS: Mapping[str, Handler] = {
     "manage_runtime": runtimes.manage_runtime, "list_models": catalog_tools.list_models,
     "wake_me": timers.wake_me, "cancel_wake": timers.cancel_wake, "lease": timers.lease, "release": timers.release,
 }
+#: The workspace coordinator runs a project's thread tools in the project it names (``comms/workspace.py``).
+HANDLERS: Mapping[str, Handler] = {name: workspace.wrap(name, handler) if name in (*workspace.PROXIED, *workspace.OPTIONAL)
+                                   else handler for name, handler in _OWN.items()}

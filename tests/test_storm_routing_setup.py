@@ -307,9 +307,13 @@ class CatalogToolTests(SetupTestCase):
                                   effort="low")
         spec = json.loads(self.rows("SELECT spec FROM sessions WHERE id = ?", (started["session_id"],))[0][0])
         self.assertEqual((spec["model"], spec["effort"]), (None, "low"))     # the default model, at the effort
-        workspace = await self.token(await self.coordinator(await self.chats.workspace()))
-        self.assertEqual((await self.rpc(workspace, "tools/list")).json()["result"]["tools"],
-                         tools.tools_for("workspace-coordinator"))
+        # 12-21: the workspace starts threads in any project, so its create_task names the runtimes too.
+        space = await self.chats.workspace()
+        workspace = await self.token(await self.coordinator(space))
+        listed = (await self.rpc(workspace, "tools/list")).json()["result"]["tools"]
+        self.assertEqual(listed, tools.tools_for("workspace-coordinator", await self.chats.thread_agents(space),
+                                                 (await self.chats.runtime_policy(space)).preferences))
+        self.assertIn("Runtimes now: ", next(t for t in listed if t["name"] == "create_task")["description"])
 
     async def test_the_persons_later_pin_wins_over_the_routers_choice(self) -> None:
         await self.boot()

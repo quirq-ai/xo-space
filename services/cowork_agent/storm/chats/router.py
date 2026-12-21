@@ -62,6 +62,8 @@ def action_of(call: Mapping[str, Any]) -> str | None:
     return ACTION_OF.get(call.get("tool"))
 
 INTENT_ID, THREAD_ID, PROJECTS_ID = "intent", "thread", "projects"
+#: The workspace's first question: is the message work for a project, or the workspace coordinator's to answer?
+ASKS_ID = "asks"
 #: The setup questions: a new thread's model and effort (ch 11 §3.3, §0.105).
 MODEL_ID, EFFORT_ID = "model", "effort"
 #: A choice question needs two options at least (Sage takes 2 to 120); with
@@ -81,6 +83,12 @@ INTENTS = {
     "chat": "a greeting, thanks, or a remark that asks for nothing",
 }
 NO_THREAD = "none"
+#: What a message to the workspace asks for. Only work is forwarded; the rest is the workspace coordinator's own.
+WORKSPACE_ASKS = {
+    "work": "asks for work to be done in a project: change its code or files, build, fix, run or ship something there",
+    "answer": "asks a question, an opinion, advice, a plan, a status or a comparison, even about a project",
+    "chat": "a greeting, thanks, or a remark that asks for nothing",
+}
 
 
 class RouterRefused(ServiceError):
@@ -284,9 +292,17 @@ def project_questions(threads: list[Mapping[str, Any]], catalog: Catalog | None 
 
 
 def workspace_questions(projects: Mapping[str, str]) -> list:
-    return [dm.Tags(PROJECTS_ID, "The content is a message to a workspace that holds these projects. Tag every "
-                                 "project the message asks to change or asks about. Do not tag a project it only "
-                                 "mentions in passing.", dict(projects))] if projects else []
+    """Whether the message is work, and for which projects: only work for a
+    project is forwarded (12-21: "unless the user tags a project or writes
+    something that needs to go to the project, the workspace answers")."""
+    if not projects:
+        return []
+    return [dm.Choice(ASKS_ID, "The content is a message the owner sent to the coordinator of a workspace that holds "
+                               "several projects. What does it ask for?", dict(WORKSPACE_ASKS)),
+            dm.Tags(PROJECTS_ID, "The content is a message to a workspace that holds these projects. Tag every "
+                                 "project the message asks to do work in: change its code or files, build, fix, run "
+                                 "or ship something there. Do not tag a project it only asks a question about or "
+                                 "mentions.", dict(projects))]
 
 
 def decide(kind: str, result: dm.Result, threshold: float, *, catalog: Catalog | None) -> dict[str, Any]:
@@ -296,13 +312,19 @@ def decide(kind: str, result: dm.Result, threshold: float, *, catalog: Catalog |
     route: dict[str, Any] = {"provider": result.provider, "actions": [], "reasons": [],
                              "usage": {"input_tokens": result.input_tokens}}
     if kind == rows.WORKSPACE:
+        asks = result.answers.get(ASKS_ID)
+        if asks is None or asks.abstains(threshold) or asks.chosen != "work":
+            route["reasons"].append(asks.error if asks and asks.error else
+                                    "unsure whether it asks for work" if asks is None or asks.abstains(threshold) else
+                                    f"{asks.chosen}: the workspace coordinator answers it")
+            return route
         answer = result.answers.get(PROJECTS_ID)
         chosen = sorted(k for k, v in (answer.applies if answer else {}).items() if v is True)
         if answer is None or answer.error or not chosen:
             route["reasons"].append(answer.error if answer and answer.error else "no project clearly applies")
             return route
         route["actions"] = [{"kind": "forward", "project": p} for p in chosen]
-        route["confidence"] = min(answer.probabilities.get(p, 0.0) for p in chosen)
+        route["confidence"] = min([asks.probability or 0.0, *(answer.probabilities.get(p, 0.0) for p in chosen)])
         return route
     intent = result.answers.get(INTENT_ID)
     if intent is None or intent.abstains(threshold):

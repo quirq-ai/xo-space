@@ -90,6 +90,7 @@ class Caller:
     cwd: str
     decision: str | None = None    # a router decision XO calls for this session under (no turn of its own)
     unchosen: str | None = None    # why that decision brings no model and effort for a thread it starts
+    acting_for: str | None = None  # the workspace coordinator's session, calling as this project coordinator
 
 
 async def resolve(engine: Engine, token: str) -> Caller:
@@ -244,11 +245,14 @@ def _append(w: Writes, caller: Caller, tool: str | None, *, ok: bool, **data: An
         # the call is compare-and-set on its epoch (ch 07 §9.2).
         raise TokenRefused("epoch_stale", STALE, status=409)
     on_behalf = {"decision": caller.decision} if caller.decision else {}
-    # The agent's own call that ends its turn; a decision's call for it has no turn to end.
-    ends = {"ends_turn": True} if ok and tool == ENDS_CLEANLY and not caller.decision else {}
+    if caller.acting_for:
+        on_behalf["acting_for"] = caller.acting_for
+    own_turn = not (caller.decision or caller.acting_for)
+    # The agent's own call that ends its turn; a call made for it (a decision's, the workspace's) has no turn.
+    ends = {"ends_turn": True} if ok and tool == ENDS_CLEANLY and own_turn else {}
     w.append("comms.call", {"tool": tool, "kind": tools.kind(tool) if tool else None, "role": caller.role, "ok": ok,
                             **on_behalf, **ends, **data}, chat_id=caller.chat_id, session_id=caller.session_id,
-             thread_ts=caller.thread_ts, turn_id=None if caller.decision else current_turn(w, caller.session_id),
+             thread_ts=caller.thread_ts, turn_id=current_turn(w, caller.session_id) if own_turn else None,
              epoch=caller.epoch)
 
 

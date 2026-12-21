@@ -1,10 +1,19 @@
 """The workspace and project coordinators (design ch 10 §4.2, §4.3).
 
 A coordinator works in the real folder (§0.26): the projects root, or its
-project's folder. It is read-only on every runtime: orchestration
+project's folder.
+
+A project coordinator is read-only on every runtime: orchestration
 ``coordinator``, mode ``deny_unasked``, the read tools plus comms. Each
 runtime delivers that its own way (ch 10 §4.3's table); this module only
 states the intent.
+
+The workspace coordinator runs the Space (the owner's choice of 12-18): it
+answers the owner itself, organizes the workspace folder and directs the
+work in every project. So it works as a thread does: every tool its CLI
+offers (files, shell, the web), in a thread's permission mode (``auto``: the
+CLI's own check decides), with no orchestration of the CLI's own, the same
+on every runtime. Its comms server is still the only one XO adds.
 
 ``shell:git status`` (ch 10 §4.3) is not in a project coordinator's allow
 list: claude's allow list for coordinators is exactly ch 02 §3.4's read set
@@ -24,6 +33,7 @@ from services.cowork_agent.storm.presets.common import (
     intended_effort,
     fingerprint,
     role_prompt,
+    thread_mode,
 )
 
 #: What a coordinator runs unasked: reading, and talking through comms.
@@ -34,15 +44,19 @@ DENY = ("edit", "create", "delete", "web_fetch", "web_search", "worktree", "sche
 REQUIRES = ("orchestration", "tools.deny", "permissions.mode")
 #: A coordinator thinks little and delegates (PoC coordinator.json, D49).
 EFFORT = "low"
-#: The workspace coordinator answers the owner from reading and manages work across projects: more thought.
+#: The workspace coordinator answers the owner and runs the work across projects: more thought.
 #: A chat's own setting still wins.
 EFFORTS = {"workspace_coordinator": "medium"}
+#: What the workspace coordinator needs a runtime to enforce: a thread's.
+WORKSPACE_REQUIRES = ("mcp_servers",)
 
 
 def build(ctx: PresetContext, features: FeatureList) -> PresetResult:
     if ctx.comms is None:
         raise PresetRefused("comms_required", "A coordinator speaks only through xo_comms; build it with its comms "
                                               "server.")
+    if ctx.preset == "workspace_coordinator":
+        return _workspace(ctx)
     spec = SessionSpec(
         cwd=ctx.cwd,
         model=ctx.intelligence.model,
@@ -55,3 +69,20 @@ def build(ctx: PresetContext, features: FeatureList) -> PresetResult:
         **SHARED,
     )
     return PresetResult(spec=spec, role=ROLES[ctx.preset], requires=REQUIRES, fingerprint=fingerprint(spec))
+
+
+def _workspace(ctx: PresetContext) -> PresetResult:
+    """The workspace coordinator: a thread's tools and mode, its own prompt and effort."""
+    spec = SessionSpec(
+        cwd=ctx.cwd,
+        model=ctx.intelligence.model,
+        effort=intended_effort(ctx.intelligence, EFFORTS["workspace_coordinator"]),
+        system_prompt=role_prompt(ctx.preset),
+        tools=ToolPolicy(preset="standard"),
+        permissions=PermissionPolicy(mode=thread_mode(ctx.permissions)),
+        orchestration="none",
+        mcp_servers=(ctx.comms,),
+        **SHARED,
+    )
+    return PresetResult(spec=spec, role=ROLES[ctx.preset], requires=WORKSPACE_REQUIRES,
+                        fingerprint=fingerprint(spec))
