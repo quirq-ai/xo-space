@@ -93,6 +93,15 @@ class RuleTests(unittest.TestCase):
             with self.subTest(unknown=unknown):
                 self.assertIsNone(recycle.replace_at(unknown, WINDOW))
 
+    def test_a_share_value_covers_every_window_the_runtime_doesnt_list(self) -> None:
+        listed = features("1000000:300000:inferred", "*:40%:inferred")
+        self.assertEqual(recycle.replace_at(listed, 1_000_000), 300_000)       # a listed window wins
+        self.assertEqual(recycle.replace_at(listed, 200_000), 80_000)
+        self.assertEqual(recycle.replace_at(listed, 40_000), 16_000)
+        self.assertIsNone(recycle.replace_at(listed, None))
+        self.turns(70_000, 81_000, window=200_000)
+        self.assertEqual(self.state(listed), (True, False))
+
     def test_reaching_the_point_asks_for_the_note_and_the_next_input_replaces(self) -> None:
         self.turns(100_000, 849_999)
         self.assertEqual(self.state(features()), (False, False))
@@ -150,11 +159,12 @@ class DeclaredTests(unittest.TestCase):
         """The 11-12 measurement: claude compacts about 33k under a 1M
         window (22 seen), codex at 244,800 on a 258,400 one (151 seen); no
         compaction was seen on claude's 200k or codex's 475k windows, whose
-        points are inferred (the founder, 11-12); agy and the ACP runtimes
-        (grok_build, opencode) were never seen compacting, so they say unknown."""
+        points are inferred (the founder, 11-12); agy and grok_build were never
+        seen compacting, so they say unknown. opencode runs any model, so its
+        point is a share of any window (40%, codex's rule; 2026-12-21)."""
         declared = {"claude_code": ("1000000:300000:measured", "200000:110000:inferred"),
                     "codex": ("258400:103360:measured", "475000:190000:inferred"),
-                    "antigravity": (), "grok_build": (), "opencode": ()}
+                    "antigravity": (), "grok_build": (), "opencode": ("*:40%:inferred",)}
         found = {name: load_runtime(name) for name in runtime_providers()}
         self.assertEqual(set(found), set(declared))
         for name, runtime in found.items():
@@ -164,9 +174,12 @@ class DeclaredTests(unittest.TestCase):
                 self.assertEqual(entry.support, "native" if declared[name] else "unsupported")
                 for value in entry.values:
                     window, tokens, basis = value.split(":")
+                    self.assertIn(basis, ("measured", "inferred"))
+                    if window == "*":
+                        self.assertLess(float(tokens.rstrip("%")), 85)   # below OpenCode-style window − 15%
+                        continue
                     self.assertEqual(recycle.replace_at(runtime.features(), int(window)), int(tokens))
                     self.assertLess(int(tokens), int(window))
-                    self.assertIn(basis, ("measured", "inferred"))
 
 
 class _Coordinators(CommsTestCase):

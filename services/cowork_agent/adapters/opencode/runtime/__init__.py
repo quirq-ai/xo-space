@@ -47,6 +47,11 @@ class OpencodeRuntime(AcpRuntime):
     takes_effort = True
     tool_kinds = tools.TOOL_KINDS
     steer = staticmethod(steer)
+    #: OpenCode compacts once a prompt reaches its window less max(15%, 16k): 170k of 200k, the window it
+    #: assumes for a model that names none (OpenCode 2.6, packages/core/src/session/compaction.ts). A
+    #: coordinator is replaced at 40% of the window its turns report (codex's rule), inferred for any window:
+    #: OpenCode runs any model, so no list of windows fits.
+    replace_at = ("*:40%:inferred",)
 
     def __init__(self):
         super().__init__()

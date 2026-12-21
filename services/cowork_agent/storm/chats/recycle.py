@@ -107,15 +107,19 @@ def input_ended(conn, session_id: str) -> bool:
 
 def replace_at(features: FeatureList | None, window: int | None) -> int | None:
     """The context size, in tokens, at which a coordinator whose turn
-    reported ``window`` is nearly full; None when its runtime's feature list
+    reported ``window`` is nearly full: the point listed for that window,
+    else a ``*`` value's share of it; None when its runtime's feature list
     names no point for that window (or the turn reported none)."""
     entry = features.features.get(REPLACE_AT) if features is not None else None
     if entry is None or entry.support != "native" or not isinstance(window, int):
         return None
-    for value in entry.values:
-        listed, tokens, _basis = value.split(":")
-        if int(listed) == window:
+    rows = [value.split(":") for value in entry.values]
+    for listed, tokens, _basis in rows:
+        if listed != "*" and int(listed) == window:
             return int(tokens)
+    for listed, tokens, _basis in rows:
+        if listed == "*" and tokens.endswith("%"):     # any other window: a share of it
+            return int(window * float(tokens[:-1]) / 100)
     return None
 
 

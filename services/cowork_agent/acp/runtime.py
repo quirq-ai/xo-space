@@ -45,6 +45,9 @@ class AcpRuntime:
     #: (it failed, timed out or wasn't taken): the send fails as retryable and the engine holds the
     #: message for the turn's end, steering nothing more into that turn. None: no message mid-turn.
     steer = None
+    #: Its ``context.replace_at`` values (contract 1.2): ``"window:tokens:basis"``, or ``"*:<n>%:basis"`` for
+    #: any other window. Empty: no size-based coordinator replacement.
+    replace_at = ()
 
     def requests(self):
         """The requests it sends beyond ACP's own: method → ``async handler(session, params) -> result``.
@@ -140,6 +143,9 @@ class AcpRuntime:
         features["system_prompt"] = c.FeatureSupport(support="emulated", note="Appended session context")
         features["effort"] = c.FeatureSupport(support="native" if self.takes_effort else "unsupported",
                                                note="each model lists its own efforts (the catalog)")
+        if self.replace_at:
+            features["context.replace_at"] = c.FeatureSupport(support="native", values=tuple(self.replace_at),
+                                                              note="below where the CLI compacts on its own")
         features["project_config_paths"] = c.FeatureSupport(values=self.config_globs)
         features["main_checkout_config_paths"] = c.FeatureSupport(values=self.config_globs)
         features["auth_env"] = c.FeatureSupport(values=self.auth_env)
