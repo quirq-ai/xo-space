@@ -254,6 +254,19 @@ def test_a_slow_server_counts_as_down(monkeypatch, home):
     assert asyncio.run(local_models.fixes()) == {"xo-home": ms.UNREACHABLE.format(title="Ollama", base_url=OLLAMA)}
 
 
+def test_a_server_that_lists_in_a_few_seconds_is_up(home):
+    # A tailnet server lists in ~1 s and slower on a cold first call; the up check waits as long as connecting did.
+    with serve(up()):
+        save()
+    servers = up()
+
+    async def slow(request):
+        await asyncio.sleep(2)
+        return servers(request)
+    with serve(slow):
+        assert asyncio.run(local_models.fixes()) == {"xo-home": None}
+
+
 def test_the_up_check_reads_only_the_model_list(home):
     with serve(up()):
         save()
