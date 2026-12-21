@@ -11,8 +11,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from services.cowork_agent.adapters.antigravity import lifecycle as agy_lifecycle
-from services.cowork_agent.adapters.antigravity.lifecycle import login as agy
 from services.cowork_agent.adapters.claude_code import lifecycle as claude_lifecycle
 from services.cowork_agent.adapters.claude_code.lifecycle import login as claude
 from services.cowork_agent.adapters.codex import lifecycle as codex_lifecycle
@@ -118,24 +116,6 @@ class CodexTest(Temp):
         self.auth()
         with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.dir)}):
             self.assertEqual(codex_lifecycle.SPEC.email(), EMAIL)
-
-
-class AgyTest(Temp):
-    def env(self, **extra) -> dict:
-        return {"HOME": str(self.dir), **extra}
-
-    def test_the_token_file_says_its_email(self) -> None:
-        self.write(".gemini/antigravity-cli/antigravity-oauth-token",
-                   {"auth_method": "oauth", "id_token_email": EMAIL, "token": {"refresh_token": "r"}})
-        self.assertEqual(agy.signed_in_email(self.env()), EMAIL)
-        self.assertIs(agy_lifecycle.SPEC.email, agy.signed_in_email)
-
-    def test_a_key_login_says_nothing(self) -> None:
-        self.write(".gemini/antigravity-cli/antigravity-oauth-token", {"id_token_email": EMAIL})
-        self.assertIsNone(agy.signed_in_email(self.env(AGY_ADC_AUTH="1")))
-
-    def test_no_token_file_says_nothing(self) -> None:
-        self.assertIsNone(agy.signed_in_email(self.env()))
 
 
 class GrokTest(Temp):

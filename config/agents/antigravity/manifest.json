@@ -36,9 +36,9 @@
     "max_output": 16384
   },
   "auth": {
-    "token_file": "~/.gemini/antigravity-cli/antigravity-oauth-token",
-    "method": "consumer-oauth",
-    "note": "agy authenticates via a consumer Google OAuth token file (self-refreshing). There is no headless `agy login`/`agy auth status` subcommand; first-time login is an interactive browser flow. Login state is read from the token file."
+    "token_file": "~/.gemini/antigravity-cli/antigravity-oauth-token-unified",
+    "method": "google-oauth",
+    "note": "agy keeps its own Google sign-in (self-refreshing; agy 1.6 as a unified session in antigravity-oauth-token-unified, older ones in antigravity-oauth-token). Login state is asked of agy (`agy login --status`); sign-in is `agy login --no-browser`."
   },
   "runtime_setup": {
     "session_globs": [

@@ -58,10 +58,10 @@ from utils.commands import spawn_stream
 MODELS_FAILURE_TTL_S = 30.0
 #: Claude Code's own built-in limits on sub-agents (ch 01 §3.6).
 BUILT_IN_LIMITS = {"max_subagents": 20, "max_depth": 3}
-#: Where agy keeps its login; a credential path every claude session asks
-#: about (ch 16 §11.5). Named here, not imported: an adapter never imports
-#: another agent's.
-AGY_TOKEN_FILE = Path("~/.gemini/antigravity-cli/antigravity-oauth-token")
+#: Where agy keeps its login (``antigravity-oauth-token`` and, from agy 1.6,
+#: ``-unified``); a credential path every claude session asks about (ch 16
+#: §11.5). Named here, not imported: an adapter never imports another agent's.
+AGY_TOKEN_FILE = Path("~/.gemini/antigravity-cli/antigravity-oauth-token*")
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 

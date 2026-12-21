@@ -154,9 +154,9 @@ class CommandLineTests(unittest.TestCase):
 
     def test_credential_ask_rules_cover_every_listed_path(self) -> None:
         rules = command.credential_ask_rules(Path("/home/u"), Path("/home/u/.quirq"),
-                                             Path("/home/u/.gemini/antigravity-cli/antigravity-oauth-token"))
+                                             Path("/home/u/.gemini/antigravity-cli/antigravity-oauth-token*"))
         for target in ("~/.ssh/**", "~/.aws/**", "~/.config/gh/**", "~/.claude/.credentials.json",
-                       "~/.codex/auth.json", "~/.gemini/antigravity-cli/antigravity-oauth-token", "~/.quirq/**"):
+                       "~/.codex/auth.json", "~/.gemini/antigravity-cli/antigravity-oauth-token*", "~/.quirq/**"):
             self.assertIn(f"Read({target})", rules)
             self.assertIn(f"Edit({target})", rules)
         outside = command.credential_ask_rules(Path("/home/u"), Path("/srv/state"), Path("/home/u/t"))

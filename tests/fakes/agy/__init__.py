@@ -35,6 +35,13 @@ def version() -> dict[str, Any]:
     return answer(["--version"], VERSION)
 
 
+def login_status(signed_in: bool = True) -> dict[str, Any]:
+    """``agy login --status`` (agy 1.5.28+): exit 0 signed in, 1 not."""
+    if signed_in:
+        return answer(["login", "--status"], "Signed in as a@b.c (Google account).")
+    return answer(["login", "--status"], exit=1, stderr="Error: not signed in; run 'agy login' to sign in")
+
+
 def plugin_list(*, enabled: bool = True, present: bool = True) -> dict[str, Any]:
     rows = [{"name": "xo", "enabled": enabled, "path": "~/.gemini/config/plugins/xo", "mcpServers": [],
              "hooks": ["xo"]}] if present else []
@@ -71,7 +78,7 @@ def usage(text: str = USAGE) -> dict[str, Any]:
 
 def probes() -> list[dict[str, Any]]:
     """The model-free calls a runtime makes before a session."""
-    return [version(), plugin_list(), models(), help_text(), usage()]
+    return [version(), login_status(), plugin_list(), models(), help_text(), usage()]
 
 
 def user_message() -> dict[str, Any]:

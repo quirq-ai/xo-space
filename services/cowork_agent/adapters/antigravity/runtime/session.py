@@ -1317,7 +1317,7 @@ class AgySession:
         if self._fingerprint is None:
             return
         now = await asyncio.to_thread(login_fingerprint)
-        if now != self._fingerprint:
+        if now is not None and now != self._fingerprint:      # None: agy gave no answer this time
             self._fingerprint = now
             await self._deliver([Out(Notice, {"code": "credentials_changed",
                                               "message": "the agy login changed since this session started; "

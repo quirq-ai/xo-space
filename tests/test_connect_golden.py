@@ -66,7 +66,10 @@ case "$*" in
     if [ "{fail}" = "1" ]; then echo "network unreachable" >&2; exit 3; fi
     echo "Updated to 1.5.20"
     printf '1.5.20\\n' > "$state"; exit 0 ;;
-  "acp --login") ;;
+  "login --status")
+    if [ -f "$token" ]; then echo "Signed in as a@b.c (Google account)."; exit 0; fi
+    echo "Error: not signed in; run 'agy login' to sign in" >&2; exit 1 ;;
+  "login --no-browser") ;;
   *) echo "unexpected argv: $*" >&2; exit 64 ;;
 esac
 echo "Open this link in a browser to log in with Google:"

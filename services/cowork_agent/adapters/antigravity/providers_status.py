@@ -15,6 +15,7 @@ API keys — none of which apply to agy. The response shape
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -52,7 +53,7 @@ def _oauth_enabled() -> bool:
 async def get_providers_status() -> dict[str, Any]:
     oauth: dict[str, dict] = {}
     if _oauth_enabled():
-        oauth["antigravity"] = {"connected": own_login()}
+        oauth["antigravity"] = {"connected": await asyncio.to_thread(own_login)}
     return {"agent": _AGENT, "oauth": oauth, "api_keys": {}}
 
 
