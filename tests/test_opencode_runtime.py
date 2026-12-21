@@ -533,6 +533,17 @@ def test_probe_reads_efforts_per_model(monkeypatch, home):
     assert (mimo.efforts, mimo.takes_effort) == ((), False)
 
 
+def test_probe_leaves_out_a_model_opencode_lists_but_refuses(monkeypatch, home):
+    models = cases.options(TWO, current=DEEPSEEK)
+    steps = [*base.call("initialize", {"protocolVersion": 1, "authMethods": []}),
+             *base.call("session/new", {"sessionId": base.SID, "configOptions": models}, mcpServers=[]),
+             *base.call("session/set_config_option", {"configOptions": cases.options(TWO, current=DEEPSEEK)},
+                        configId="model", value=DEEPSEEK),
+             *base.refuse("session/set_config_option", f"Invalid params: model not found: {MIMO}", code=-32602),
+             *base.call("session/delete", {}, sessionId=base.SID)]
+    assert [m.id for m in models_of(monkeypatch, home, steps)] == [DEEPSEEK]
+
+
 def test_probe_partial_on_timeout(monkeypatch, home):
     monkeypatch.setattr(runtime_module.probe, "MAX_PROBE_S", 1.5)
     runtime = OpencodeRuntime()
