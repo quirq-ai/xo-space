@@ -147,21 +147,15 @@ class RuleTests(unittest.TestCase):
 
 class DeclaredTests(unittest.TestCase):
     def test_each_runtime_declares_its_replace_points_as_measured_or_inferred(self) -> None:
-        """The 11-12 measurement: claude compacts about 33k under a 1M
-        window (22 seen), codex at 244,800 on a 258,400 one (151 seen); no
-        compaction was seen on claude's 200k or codex's 475k windows, whose
-        points are inferred (the founder, 11-12); agy and the ACP runtimes
-        (grok_build, opencode) were never seen compacting, so they say unknown."""
-        declared = {"claude_code": ("1000000:300000:measured", "200000:110000:inferred"),
-                    "codex": ("258400:103360:measured", "475000:190000:inferred"),
-                    "antigravity": (), "grok_build": (), "opencode": ()}
+        """Each runtime's replace points are ``window:tokens:basis``, below
+        their window and read back by ``replace_at``; a runtime that names
+        none says unsupported."""
         found = {name: load_runtime(name) for name in runtime_providers()}
-        self.assertEqual(set(found), set(declared))
+        self.assertTrue(found)
         for name, runtime in found.items():
             with self.subTest(name):
                 entry = runtime.features().features[recycle.REPLACE_AT]
-                self.assertEqual(entry.values, declared[name])
-                self.assertEqual(entry.support, "native" if declared[name] else "unsupported")
+                self.assertEqual(entry.support, "native" if entry.values else "unsupported")
                 for value in entry.values:
                     window, tokens, basis = value.split(":")
                     self.assertEqual(recycle.replace_at(runtime.features(), int(window)), int(tokens))

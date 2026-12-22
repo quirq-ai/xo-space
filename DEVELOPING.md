@@ -211,9 +211,9 @@ has a scripted engine plus one package of wire-shape builders per protocol
 (claude stream-json, codex app-server JSON-RPC, agy stream-json), and
 `tests/fakes/host.py` a `Host` whose launcher is the real executor.
 `tests/test_runtime_conformance.py` runs every runtime it finds against its
-fake. Two tests keep what xo-swarm reads unchanged while this work goes on:
-`tests/test_connect_routes.py` (the connect flows' routes under every agent,
-hidden aliases included) and `tests/test_frozen_surfaces.py` (`/providers/status`,
+fake. `tests/test_frozen_surfaces.py` keeps what xo-swarm reads unchanged while
+this work goes on: the connect flows' routes under every agent (hidden aliases
+included), `/providers/status`,
 `/channels/status`, `xo.json`, claude's `cli_env()` and remote control's env,
 plus the rest of the frozen list read through the app by `tests/frozen_probe.py`:
 the frozen routes, `/health`, usage and the daily report's payload, provider
@@ -1017,7 +1017,7 @@ toolkit twice; the second caller reports `busy`.
 
 Tests: `tests/test_connections_{store,collectors,mcp_client,poller,bff}.py`,
 `tests/test_inbox_feeders_issues_connections.py`,
-`tests/test_space_connections.py`, `tests/test_connections_docs.py`. All
+`tests/test_space_connections.py`. All
 hermetic: `QUIRQ_STATE_ROOT` patched to a temp dir, `httpx.MockTransport` for
 the MCP client, identity and scope patched on the poller module.
 
@@ -1067,8 +1067,8 @@ person's own `done` is never undone by a feeder. The flag survives a hand edit
 only as the literal `true`; the schema is
 `services/cowork_agent/visualizer/schema/inbox.schema.json`.
 
-Tests: `tests/test_inbox_{store,bff,docs}.py`,
-`tests/test_inbox_feeders_issues_connections.py`, `tests/test_space_inbox.py`.
+Tests: `tests/test_inbox_{store,bff}.py`,
+`tests/test_inbox_feeders_issues_connections.py`.
 
 ## 12. Terminals
 

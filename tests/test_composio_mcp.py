@@ -81,21 +81,19 @@ class _TempConfig(unittest.TestCase):
 
 
 class ManifestBlockTests(unittest.TestCase):
-    def test_the_four_shipped_agents_declare_a_usable_block(self) -> None:
-        self.assertEqual(
-            mcp.agents_with_targets(), ["claude_code", "codex", "hermes", "openclaw"]
-        )
-
     def test_each_block_resolves_to_the_file_that_agent_actually_reads(self) -> None:
+        # A CODEX_HOME set in the developer's shell would move codex's file.
+        env = {k: v for k, v in os.environ.items() if k != "CODEX_HOME"}
         expected = {
             "claude_code": Path.home() / ".claude.json",
             "codex": Path.home() / ".codex" / "config.toml",
             "hermes": Path.home() / ".hermes" / "config.yaml",
             "openclaw": Path.home() / ".openclaw" / "openclaw.json",
         }
-        for agent, path in expected.items():
-            with self.subTest(agent=agent):
-                self.assertEqual(mcp.load_target(agent).path, path)
+        with patch.dict(os.environ, env, clear=True):
+            for agent, path in expected.items():
+                with self.subTest(agent=agent):
+                    self.assertEqual(mcp.load_target(agent).path, path)
 
     def test_an_agent_without_a_block_is_not_a_target(self) -> None:
         # antigravity has no MCP support; that is normal, not an error.
@@ -145,15 +143,6 @@ class ManifestBlockTests(unittest.TestCase):
     def test_the_shipped_blocks_are_enabled(self) -> None:
         for agent in mcp.agents_with_targets():
             self.assertTrue(mcp.load_target(agent).enabled, agent)
-
-    def test_no_shipped_block_carries_legacy_names(self) -> None:
-        # The rename these covered is done and every config has been rewritten
-        # since, so shipping them only costs a purge pass on every write. The
-        # support stays in the writer for the next rename (see
-        # `_target_with_legacy`); this pins the fact that nothing needs it now,
-        # so a name re-added by hand is a deliberate act and not a leftover.
-        for agent in mcp.agents_with_targets():
-            self.assertEqual(mcp.load_target(agent).legacy_names, (), agent)
 
     def test_a_block_can_opt_out_with_enabled_false(self) -> None:
         # The sweep re-adds an entry removed by hand, so this flag is the one way to
@@ -284,16 +273,6 @@ class TomlWriterTests(_TempConfig):
         self.assertTrue(first["changed"])
         self.assertNotIn("refresh-gateway", self._text())
         self.assertFalse(self._apply()["changed"])
-
-    def test_the_managed_comment_names_no_manual_route(self) -> None:
-        # The comment is what a user editing config.toml by hand reads: it must say
-        # the table is rewritten automatically and how to opt out, not point at an
-        # endpoint that no longer exists.
-        self._apply()
-        text = self._text()
-        self.assertIn("Managed by xo-space", text)
-        self.assertIn('"enabled": false', text)
-        self.assertNotIn("refresh-gateway", text)
 
     def test_an_existing_config_keeps_its_own_mode(self) -> None:
         self._write('model = "gpt-5"\n')

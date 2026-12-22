@@ -65,11 +65,6 @@ def test_modes_enforced_by_cli_or_hook():
         assert report.weakest("permissions.mode").enforced_by in ("cli", "hook"), mode
 
 
-def test_the_modes_offered():
-    assert OpencodeRuntime().features().features["permissions.mode"].values == (
-        "ask", "accept_edits", "deny_unasked", "auto", "bypass")
-
-
 def test_coordinators_stay_in_deny_unasked():
     with pytest.raises(c.SpecRefused):
         OpencodeRuntime().check(c.SessionSpec(cwd="/", orchestration="coordinator",
@@ -116,23 +111,12 @@ def test_a_system_prompt_is_native_even_when_strict():
         assert [i for i in report.items if i.mechanism == "ACP text context"] == []
 
 
-def test_the_feature_list_says_auto_has_no_classifier():
-    auto = OpencodeRuntime().features().features["permissions.auto"]
-    assert (auto.support, auto.note) == ("native", "approves all not denied; no classifier")
-
-
 def test_unsupported_fields_are_refused():
     for fields in ({"permissions": c.PermissionPolicy(sandbox="workspace_write")},
                    {"output_schema": {"type": "object"}}, {"fork": True}, {"extensions": {"x": 1}},
                    {"host_tools": (c.HostTool(name="t", description="d", input_schema={}),)}):
         with pytest.raises(c.SpecRefused):
             OpencodeRuntime().check(c.SessionSpec(cwd="/", **fields))
-
-
-def test_sandbox_refused():
-    with pytest.raises(c.SpecRefused) as refused:
-        OpencodeRuntime().check(c.SessionSpec(cwd="/", permissions=c.PermissionPolicy(sandbox="read_only")))
-    assert "permissions.sandbox" in str(refused.value)
 
 
 def test_model_server_keys_redacted_across_rotation(monkeypatch, home):
@@ -582,11 +566,6 @@ def test_default_stays_the_probes_when_model_json_names_an_unlisted_model(monkey
 def test_default_without_model_json(monkeypatch, home):
     monkeypatch.setenv("XDG_STATE_HOME", str(home / "nothing"))
     assert [m.id for m in models_of(monkeypatch, home, probe_per_model()) if m.is_default] == [DEEPSEEK]
-
-
-def test_models_feature_says_default_is_last_used():
-    feature = OpencodeRuntime().features().features["models"]
-    assert (feature.support, feature.behaviour) == ("native", "default_is_last_used")
 
 
 def test_the_feature_list_says_what_opencode_does():

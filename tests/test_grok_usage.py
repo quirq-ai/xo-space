@@ -16,6 +16,7 @@ from unittest import mock
 from services.cowork_agent.adapters.grok_build import usage as grok_usage
 from services.telemetry import Service, Usage, runtime
 from services.telemetry.sessions_view import contribution
+from tests.usage_clock import frozen_today
 
 TURN_1 = {"endedAt": "2026-11-26T10:00:30.123456789+00:00", "turnNumber": 1, "primaryModelId": "grok-4",
           "modelUsage": {"grok-4": {"inputTokens": 1000, "cachedReadTokens": 600, "cacheCreationTokens": 100,
@@ -122,8 +123,9 @@ class GrokUsageTests(unittest.TestCase):
 
     def test_the_dashboard_carries_the_reported_cost_and_says_what_is_unknown(self) -> None:
         usage = self.usage()
-        stats = usage.dashboard(window={"start": "2026-10-29", "end": "2026-11-27", "tz": "utc"})
-        week = usage.dashboard(window={"start": "2026-11-21", "end": "2026-11-27", "tz": "utc"})
+        with frozen_today("2026-11-27T12:00:00"):
+            stats = usage.dashboard(window={"days": 30, "tz": "utc"})
+            week = usage.dashboard(window={"days": 7, "tz": "utc"})
         tokens = stats["total_tokens"]
         self.assertEqual((tokens["input"], tokens["output"], tokens["cache_read"], tokens["cache_write"]),
                          (400, 60, 1000, 100))

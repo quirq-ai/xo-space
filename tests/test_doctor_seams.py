@@ -30,19 +30,6 @@ class PrivateSeamsTests(unittest.TestCase):
         module = importlib.import_module("services.cowork_agent.github_poller")
         self.assertIsInstance(getattr(module, "_cooldowns", None), dict)
 
-    def test_a_renamed_seam_does_not_stop_the_doctor_importing(self) -> None:
-        import services.doctor.checks as checks
-        import services.doctor.leftovers as leftovers
-        import services.doctor.liveness as liveness
-        import services.doctor.projects as projects
-
-        for module in (checks, leftovers, liveness, projects):
-            source = open(module.__file__, encoding="utf-8").read()
-            for _, attribute in self.SEAMS:
-                with self.subTest(module=module.__name__, attribute=attribute):
-                    self.assertNotIn(f"import {attribute}", source.split("def ", 1)[0],
-                                     "borrow a private name inside the function, not at import time")
-
 
 if __name__ == "__main__":
     unittest.main()

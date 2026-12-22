@@ -342,29 +342,53 @@ class LateWriteTests(Base):
         self.assertFalse(shape.find(self.state, self.now + 22 * DAY))
 
 
+#: One interpreter for the whole sweep: it imports repair once, then forks a
+#: child per kill point (it runs no threads, so the fork is safe). The child
+#: counts disk calls from zero and SIGKILLs itself at the chosen one, exactly
+#: as a fresh process per point would; the parent reports how it ended.
+#: fsync is counted but not performed: a SIGKILL never loses what the page
+#: cache holds, so only the order of the calls matters here, and real
+#: fsyncs were most of this test's time.
+_KILL_SWEEP = (
+    "import os,sys,time,traceback\n"
+    "from pathlib import Path\n"
+    "from services.upkeep import repair\n"
+    "for line in sys.stdin:\n"
+    "    tmp, at, when, err = line.split('\\t'); at, err = int(at), err.strip()\n"
+    "    pid = os.fork()\n"
+    "    if pid == 0:\n"
+    "        count = [0]\n"
+    "        def wrap(name):\n"
+    "            real = getattr(os, name) if name != 'fsync' else (lambda fd: None)\n"
+    "            def call(*a, **k):\n"
+    "                count[0] += 1\n"
+    "                if count[0] == at and when == 'before': os.kill(os.getpid(), 9)\n"
+    "                try:\n"
+    "                    return real(*a, **k)\n"
+    "                finally:\n"
+    "                    if count[0] == at: os.kill(os.getpid(), 9)\n"
+    "            setattr(os, name, call)\n"
+    "        for n in ('fsync', 'replace', 'link', 'unlink', 'utime', 'chmod'): wrap(n)\n"
+    "        try:\n"
+    "            repair.run_once(Path(tmp), time.time(), repair.Pace(None, lambda: False))\n"
+    "        except BaseException:\n"
+    "            Path(err).write_text(traceback.format_exc())\n"
+    "            os._exit(1)\n"
+    "        os._exit(0)\n"
+    "    _, status = os.waitpid(pid, 0)\n"
+    "    print(-os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status), flush=True)\n")
+
+
 class StoppedAnywhereTests(Base):
     def test_a_kill_before_or_after_every_disk_step_loses_nothing_and_the_next_run_finishes(self) -> None:
         codex, claude = old_codex(30), b"".join(map(claude_line, range(40)))
         want = {"codex.jsonl": codex, "claude.jsonl": claude}
-        script = (
-            "import os,sys,time\n"
-            "from pathlib import Path\n"
-            "from services.upkeep import repair\n"
-            "state, at, when = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3]\n"
-            "count = 0\n"
-            "def wrap(name):\n"
-            "    real = getattr(os, name)\n"
-            "    def call(*a, **k):\n"
-            "        global count\n"
-            "        count += 1\n"
-            "        if count == at and when == 'before': os.kill(os.getpid(), 9)\n"
-            "        try:\n"
-            "            return real(*a, **k)\n"
-            "        finally:\n"
-            "            if count == at: os.kill(os.getpid(), 9)\n"
-            "    setattr(os, name, call)\n"
-            "for n in ('fsync', 'replace', 'link', 'unlink', 'utime', 'chmod'): wrap(n)\n"
-            "repair.run_once(state, time.time(), repair.Pace(None, lambda: False))\n")
+        driver = subprocess.Popen([sys.executable, "-c", _KILL_SWEEP], cwd=ROOT, text=True,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(driver.wait, 30)
+        self.addCleanup(driver.stdin.close)
+        err = Path(tempfile.mkdtemp()) / "child-error.txt"
+        self.addCleanup(lambda: err.unlink(missing_ok=True) or err.parent.rmdir())
         steps = 0
         for at in range(1, 80):
             for when in ("before", "after"):
@@ -374,14 +398,16 @@ class StoppedAnywhereTests(Base):
                     turns.mkdir(parents=True)
                     for name, data in want.items():
                         self.put(turns / name, data, 20)
-                    done = subprocess.run([sys.executable, "-c", script, tmp, str(at), when], cwd=ROOT,
-                                          capture_output=True, text=True)
-                    killed = done.returncode == -signal.SIGKILL
-                    self.assertTrue(killed or done.returncode == 0, done.stderr)
+                    driver.stdin.write(f"{tmp}\t{at}\t{when}\t{err}\n")
+                    driver.stdin.flush()
+                    returncode = int(driver.stdout.readline())
+                    killed = returncode == -signal.SIGKILL
+                    self.assertTrue(killed or returncode == 0, err.read_text() if err.exists() else returncode)
                     for name, data in want.items():     # whole right after the kill
                         with kept_logs.open_lines(turns / name) as lines:
                             self.assertEqual(b"".join(kept_logs.expand_lines(lines)), data, (at, when, name))
-                    entry = repair.run_once(state, time.time(), repair.Pace(None, QUIET))
+                    with mock.patch.object(os, "fsync"):     # durability is not what this checks
+                        entry = repair.run_once(state, time.time(), repair.Pace(None, QUIET))
                     self.assertEqual((entry["ended"], entry["problems"]), ("done", []), (at, when))
                     self.assertEqual(sorted(p.name for p in turns.iterdir()), ["claude.jsonl.gz", "codex.jsonl.gz"])
                     for name, data in want.items():

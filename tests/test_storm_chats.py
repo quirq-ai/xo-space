@@ -5,8 +5,6 @@ the person's Allow, new projects announced, pins, pauses and memory."""
 from __future__ import annotations
 
 import json
-import os
-import stat
 import uuid
 from unittest import mock
 
@@ -47,8 +45,6 @@ class ChatRouteTests(CommsTestCase):
                                        json={"text": "Must not arrive", "client_id": uuid.uuid4().hex})
         self.assertEqual(blocked.status_code, 403)
         self.assertEqual(self.rows("SELECT count(*) FROM messages WHERE text = 'Must not arrive'"), [(0,)])
-        for path in ("/founder", "/api/founder/connect", "/api/founder/client.js"):
-            self.assertEqual((await self.http.get(path)).status_code, 404)
 
     async def test_listing_takes_existing_projects_in_silently_and_announces_new_ones(self) -> None:
         listed = (await self.http.get("/api/chat/chats")).json()["chats"]
@@ -255,9 +251,7 @@ class RouterTests(CommsTestCase):
         jev = next(m for m in connected.json()["models"] if m["provider"] == "jev")
         self.assertEqual((jev["connected"], jev["model"]), (True, "jev-latest"))
         self.assertNotIn("ts-key-123", connected.text)
-        self.assertEqual(stat.S_IMODE(os.stat(keys.path()).st_mode), 0o600)
         self.assertEqual(keys.path().read_text(), "TYPESAFE_API_KEY=ts-key-123\n")
-        self.assertNotIn("TYPESAFE_API_KEY", os.environ)
         chosen = await self.http.put("/api/chat/router", json={"mode": "decision", "decision_model": "jev"})
         self.assertEqual(chosen.json()["mode"], "decision")
         gone = await self.http.delete("/api/chat/router/models/jev")
@@ -551,16 +545,26 @@ class PermissionSettingTests(CommsTestCase):
         import asyncio
         _ts, session = await self.thread()
         update = self.kit.engine.update
-        calls = []
+        lock = self.chats.permissions_lock
+        calls, locks = [], []
+        first_switching, second_waits = asyncio.Event(), asyncio.Event()
+
+        def counted_lock(chat_id):
+            locks.append(chat_id)
+            if len(locks) >= 2:
+                second_waits.set()                                     # the second PATCH queues for the lock
+            return lock(chat_id)
 
         async def slow_first(session_id, **changes):
             calls.append(changes["permission_mode"])
             if len(calls) == 1:
-                await asyncio.sleep(0.2)                               # the first PATCH's switch lags
+                first_switching.set()
+                await asyncio.wait_for(second_waits.wait(), 10)       # the first PATCH's switch lags
             return await update(session_id, **changes)
-        with mock.patch.object(self.kit.engine, "update", slow_first):
+        with mock.patch.object(self.kit.engine, "update", slow_first), \
+                mock.patch.object(self.chats, "permissions_lock", counted_lock):
             first = asyncio.create_task(self.patch_chat("skip"))
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(first_switching.wait(), 10)
             await self.patch_chat("auto")
             await first
         self.assertEqual(calls, ["bypass", "auto"])

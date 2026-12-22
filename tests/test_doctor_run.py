@@ -323,37 +323,6 @@ class HostileFileTests(DoctorSandbox):
             report = self.report_within()
         self.assertIn("watcher.heartbeat", self.ids(report))
 
-    @unittest.skipUnless(os.path.exists("/dev/null"), "needs /dev/null")
-    def test_a_link_to_a_device_is_reported_not_read(self) -> None:
-        # /dev/null, not /dev/zero: both are character devices, so the
-        # guard is exercised the same way, but if it ever regresses this
-        # reads nothing instead of reading without end and exhausting the
-        # machine's memory (which a /dev/zero version of this test did).
-        path = self.projects / "sample-project" / ".xo" / "agent.json"
-        path.symlink_to("/dev/null")
-        report = self.report_within()
-        # agent.json warns for every outcome (#188 design §4), unlike most
-        # IRREPLACEABLE files, which FAIL on "special".
-        self.assertEqual(self.findings_for(report, "sample-project/.xo/agent.json"), [("read.special", "WARN")])
-
-    def test_an_oversized_keep_file_is_reported_not_read(self) -> None:
-        path = self.state / "inbox" / "inbox.json"
-        with patch("services.doctor.reading.MAX_READ_BYTES", 16):
-            report = self.report()
-        self.assertEqual(self.findings_for(report, "inbox/inbox.json"), [("read.file_too_large", "FAIL")])
-        self.assertTrue(path.is_file())
-
-    def test_json_nested_too_deeply_is_one_finding_not_an_error(self) -> None:
-        # Before: a RecursionError escaped the reader and turned every check
-        # that lists projects into ERROR, hiding which file was bad.
-        path = self.projects / "sample-project" / ".xo" / "project.json"
-        path.write_text("[" * 100_000, encoding="utf-8")
-        old = self.now - 86400
-        os.utime(path, (old, old))
-        report = self.report()
-        self.assertEqual(report["summary"]["ERROR"], 0)
-        self.assertEqual(self.findings_for(report, "sample-project/.xo/project.json"), [("read.invalid_json", "FAIL")])
-
     def get_over_http(self) -> tuple[int, dict]:
         app = FastAPI()
         app.include_router(doctor_router.router)

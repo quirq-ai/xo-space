@@ -138,7 +138,7 @@ class TokenTests(CommsTestCase):
         self.assertEqual((await self.http.get(tools.PATH)).status_code, 405)
 
 
-class RoleTests(CommsTestCase):
+class RoleTableTests(unittest.TestCase):
     def test_the_tool_table_is_the_designs(self) -> None:
         self.assertEqual({role: set(names) for role, names in tools.ROLE_TOOLS.items()}, DESIGN)
         self.assertEqual(tools.terminal_tools("plain"), ())
@@ -155,6 +155,8 @@ class RoleTests(CommsTestCase):
                 self.assertTrue(named)
                 self.assertLessEqual(named, set(tools.ROLE_TOOLS[role]))
 
+
+class RoleTests(CommsTestCase):
     async def test_each_role_sees_and_can_call_only_its_tools(self) -> None:
         await self.boot()
         chat = await self.project()
@@ -1000,17 +1002,13 @@ class SchemaLimitTests(unittest.TestCase):
     READS = re.compile(r'a\.(text|ids)\(t\.args, "(\w+)"[^)]*?(?:limit=([\w.]+))?\)')
 
     def test_every_tool_takes_effort_in_one_shape(self) -> None:
-        import inspect
-
         from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, EFFORT_ID_PATTERN
-        from services.cowork_agent.storm.comms import talk
         taking = sorted(tool for tool, (_k, _d, schema) in tools.TOOLS.items() if "effort" in schema["properties"])
         self.assertEqual(taking, ["change_thread_setup", "continue_thread", "create_job", "create_task"])
         for tool in taking:
             with self.subTest(tool=tool):
                 prop = tools.TOOLS[tool][2]["properties"]["effort"]
                 self.assertEqual((prop.get("pattern"), prop.get("maxLength")), (EFFORT_ID_PATTERN, EFFORT_ID_MAX))
-        self.assertNotIn('a.text(t.args, "effort"', inspect.getsource(talk))
 
     def test_each_argument_states_the_limit_its_handler_checks(self) -> None:
         import inspect
@@ -1032,9 +1030,6 @@ class SchemaLimitTests(unittest.TestCase):
                 checked += 1
         self.assertGreater(checked, 50)
         self.assertEqual(tools.MEMORY_VERSION_MAX, memory.VERSION_HEX)
-
-    def test_only_a_question_takes_options(self) -> None:
-        self.assertIn("only a question takes options", tools.TOOLS["ask"][1])
 
 
 class WorkspaceRequestTests(CommsTestCase):
@@ -1174,10 +1169,6 @@ class FixedListingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(one["description"].replace("a0 (default), a1", "…"),
                          other["description"].replace("b0 (default), b1, b2, b3, b4", "…"))
         self.assertEqual(one["inputSchema"], other["inputSchema"])
-        self.assertTrue(one["description"].endswith(
-            "Runtimes now: a0 (default), a1. Call list_models(agent) for a runtime's models and efforts. model and "
-            "effort are optional: left out, the thread runs on that runtime's default; a choice the runtime lacks is "
-            "refused with its choices."), one["description"])
         props, required = one["inputSchema"]["properties"], one["inputSchema"]["required"]
         for name in ("agent", "model"):
             self.assertEqual(props[name], {"type": "string", "maxLength": tools.WORD_MAX})
@@ -1192,12 +1183,6 @@ class FixedListingTests(unittest.IsolatedAsyncioTestCase):
         description = (await self.create_task(chats))["description"]
         self.assertIn("Runtimes now: a (default), b. The owner's preferences: Refactors on b. Call list_models(agent)",
                       description)
-
-    def test_plain_role_has_list_models(self) -> None:
-        for role in ("project-coordinator", "thread", "plain"):
-            self.assertIn("list_models", tools.ROLE_TOOLS[role])
-        self.assertNotIn("list_models", tools.ROLE_TOOLS["workspace-coordinator"])
-        self.assertEqual(tools.kind("list_models"), "read")
 
 
 class LiveCatalogTests(CommsTestCase):

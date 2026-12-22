@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -92,10 +93,16 @@ def main() -> int:
         return 1
 
     with tempfile.TemporaryDirectory(prefix="route-parity-") as tmp:
-        roots = Path(tmp)
-        (roots / "projects").mkdir()
-        (roots / "state").mkdir()
-        data = {a: probe(a, roots) for a in agents}
+        def isolated(agent: str) -> dict:
+            # Each probe gets its own roots, so probes running at once never share a file.
+            roots = Path(tmp) / agent
+            (roots / "projects").mkdir(parents=True)
+            (roots / "state").mkdir()
+            return probe(agent, roots)
+
+        # The probes are independent interpreters: run them at once.
+        with ThreadPoolExecutor(max_workers=min(len(agents), os.cpu_count() or 1)) as pool:
+            data = dict(zip(agents, pool.map(isolated, agents)))
 
     sets = {a: set(d["paths"]) for a, d in data.items()}
     own = {a: set(d["own"]) for a, d in data.items()}

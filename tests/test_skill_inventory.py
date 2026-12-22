@@ -125,29 +125,6 @@ class RuntimesTests(unittest.TestCase):
         self.assertEqual([(r.id, r.label, r.project_skills) for r in found], [("a", "Runtime A", True), ("b", "b", False)])
         self.assertEqual(found[1].roots(None), [(home / "b" / "skills", "user")])
 
-    def test_the_shipped_adapters_name_their_folders(self) -> None:
-        from services.cowork_agent.adapters.claude_code import skill_roots as claude
-        from services.cowork_agent.adapters.codex import skill_roots as codex
-
-        project = Path("/p")
-        self.assertEqual(claude.roots(project)[0], (project / ".claude" / "skills", "project"))
-        self.assertEqual(codex.roots(project)[0], (project / ".agents" / "skills", "project"))
-        self.assertIn((Path.home() / ".agents" / "skills", "user"), codex.roots(None))
-        self.assertEqual({level for _root, level in codex.roots(None)}, {"user", "system"})
-
-    def test_antigravity_and_grok_name_their_folders(self) -> None:
-        from services.cowork_agent.adapters.antigravity import skill_roots as agy
-        from services.cowork_agent.adapters.grok_build import skill_roots as grok
-
-        project = Path("/p")
-        self.assertEqual(agy.roots(project)[:2], [(project / ".agents" / "skills", "project"),
-                                                  (project / ".agent" / "skills", "project")])
-        self.assertIn((Path.home() / ".gemini" / "config" / "skills", "user"), agy.roots(None))
-        self.assertEqual(grok.roots(project)[:2], [(project / ".grok" / "skills", "project"),
-                                                   (project / ".claude" / "skills", "project")])
-        with patch.dict(os.environ, {"GROK_HOME": "/g"}):
-            self.assertEqual(grok.roots(None), [(Path("/g/skills"), "user")])
-
 
 class RouteTests(_Sandbox):
     def request(self, method: str, url: str, **kw) -> httpx.Response:

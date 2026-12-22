@@ -16,6 +16,7 @@ from services.cowork_agent.adapters.antigravity.usage import tokens as agy_token
 from services.cowork_agent.adapters.antigravity import transcript as agy_transcript
 from services.cowork_agent.adapters.antigravity.usage import reader as agy_usage
 from services.telemetry import Service, Usage, runtime
+from tests.usage_clock import frozen_today
 
 USER_INPUT, PLANNER_RESPONSE = agy_tokens.USER_INPUT, agy_tokens.PLANNER_RESPONSE
 MODEL = "Gemini 3.5 Flash (Low)"
@@ -145,9 +146,10 @@ def build_fixture(store: AgyStore) -> None:
 class AgyUsageTests(unittest.TestCase):
     """agy's adapter read by the usage service, over a throwaway agy home."""
 
-    NOVEMBER = {"start": "2026-11-01", "end": "2026-11-30", "tz": "utc"}
+    NOVEMBER = {"days": 30, "tz": "utc"}                     # the fixture's month, with today its last day
 
     def setUp(self) -> None:
+        self.enterContext(frozen_today("2026-11-30T12:00:00"))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.store = AgyStore(Path(tmp.name))

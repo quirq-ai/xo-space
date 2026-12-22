@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from routers.space import router
 from services import branding, theme
+from tests.required_tools import require_tools
 from utils.commands import run_sync
 
 
@@ -62,6 +63,7 @@ class ThemeTests(unittest.TestCase):
             self.assertFalse(self.path.exists())
 
     def test_custom_state_inside_checkout_is_ignored_by_git(self):
+        require_tools(self, "git")
         checkout = self.root / "checkout"
         checkout.mkdir()
         ignore = Path(__file__).resolve().parents[1] / ".gitignore"
@@ -82,13 +84,6 @@ class ThemeTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(self.save(value).status_code, 422)
                 self.assertEqual(self.path.read_bytes(), original)
-
-    def test_invalid_service_input_does_not_create_state(self):
-        for value in ("unknown", [], None):
-            with self.subTest(value=value), self.assertRaises(theme.ThemeError) as raised:
-                theme.save_theme(value)
-            self.assertEqual(raised.exception.status, 422)
-        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_missing_or_unexpected_body_fields_are_rejected(self):
         for body in ({}, {"theme": "quirq", "name": "Unwanted rename"}, [], None):

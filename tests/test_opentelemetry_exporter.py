@@ -1,9 +1,7 @@
 import unittest
-from unittest.mock import patch, MagicMock
 
 from services.cowork_agent.opentelemetry_exporter import (
     build_otel_genai_spans,
-    format_otlp_resource_spans,
     GEN_AI_SYSTEM,
     GEN_AI_REQUEST_MODEL,
     GEN_AI_USAGE_INPUT_TOKENS,
@@ -48,27 +46,29 @@ class TestOpenTelemetryGenAIExporter(unittest.TestCase):
             title="Test Session",
         )
 
-        self.assertGreaterEqual(len(spans), 4)  # 1 session span + 2 turn spans + 1 tool span
-
-        # Check session root span
-        root_span = spans[0]
-        self.assertEqual(root_span["name"], "claude_code: Test Session")
-        attr_dict = {a["key"]: a["value"] for a in root_span["attributes"]}
-        self.assertEqual(attr_dict[GEN_AI_SYSTEM]["stringValue"], "claude_code")
-
-        # Check tool span
-        tool_spans = [s for s in spans if s["name"].startswith("gen_ai.tool")]
-        self.assertEqual(len(tool_spans), 1)
-        tool_attr = {a["key"]: a["value"] for a in tool_spans[0]["attributes"]}
-        self.assertEqual(tool_attr[GEN_AI_TOOL_NAME]["stringValue"], "Edit")
-
-    def test_format_otlp_resource_spans(self):
-        spans = [{"spanId": "123"}]
-        payload = format_otlp_resource_spans(spans)
-        self.assertIn("resourceSpans", payload)
+        root, user_turn, assistant_turn, tool = spans
         self.assertEqual(
-            payload["resourceSpans"][0]["scopeSpans"][0]["spans"], spans
+            [s["name"] for s in spans],
+            ["claude_code: Test Session", "gen_ai.chat user", "gen_ai.chat assistant", "gen_ai.tool Edit"],
         )
+
+        # One trace: session span -> turn spans -> tool span
+        self.assertEqual({s["traceId"] for s in spans}, {root["traceId"]})
+        self.assertEqual(root["parentSpanId"], "")
+        self.assertEqual(user_turn["parentSpanId"], root["spanId"])
+        self.assertEqual(assistant_turn["parentSpanId"], root["spanId"])
+        self.assertEqual(tool["parentSpanId"], assistant_turn["spanId"])
+
+        def attrs(span):
+            return {a["key"]: a["value"] for a in span["attributes"]}
+
+        self.assertEqual(attrs(root)[GEN_AI_SYSTEM]["stringValue"], "claude_code")
+        turn = attrs(assistant_turn)
+        self.assertEqual(turn[GEN_AI_REQUEST_MODEL]["stringValue"], "claude-3-7-sonnet")
+        self.assertEqual(turn[GEN_AI_USAGE_INPUT_TOKENS]["intValue"], "50")
+        self.assertEqual(attrs(user_turn)[GEN_AI_USAGE_INPUT_TOKENS]["intValue"], "100")
+        self.assertEqual(attrs(tool)[GEN_AI_TOOL_NAME]["stringValue"], "Edit")
+
 
 if __name__ == "__main__":
     unittest.main()

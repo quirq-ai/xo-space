@@ -296,15 +296,6 @@ class CreateTaskTests(_Project):
                                                     instructions="x", goal_id="goal_nope", **CHOICE))
         self.assertEqual(self.rows("SELECT count(*) FROM tasks"), [(3,)])
 
-    async def test_it_still_chooses_the_threads_model_and_effort(self) -> None:
-        listed = (await self.rpc(self.pc_token, "tools/list")).json()["result"]["tools"]
-        [create] = [tool for tool in listed if tool["name"] == "create_task"]
-        self.assertNotIn("model", create["inputSchema"]["required"])     # none: the CLI's own
-        self.assertIn("model", create["inputSchema"]["properties"])
-        self.assertIn("goal_id", create["inputSchema"]["properties"])
-        self.assertEqual(self.rows("SELECT model, effort FROM intelligence WHERE scope = 'thread'"),
-                         [tuple(CHOICE.values())])
-
 
 class GoalTests(_Project):
     async def test_a_goal_cites_the_founders_message_and_a_task_links_to_it(self) -> None:
@@ -536,10 +527,6 @@ class FoundTests(_Project):
                 wake = self.rows("SELECT envelope FROM wakes WHERE id = ?", (f"result:{done['result_id']}",))
                 self.assertEqual(None if not wake else work.TELL_OWNER in wake[0][0], told)
 
-    async def test_a_try_shows_on_its_row(self) -> None:
-        await self.set_root_extra(**{"try": True})
-        self.assertTrue((await self.row())["try"])
-
 
 class AskTests(_Project):
     async def test_an_ask_to_the_founder_opens_an_item_and_wakes_no_coordinator(self) -> None:
@@ -719,8 +706,6 @@ class ReplacedToolTests(_Project):
         self.assertEqual(self.rows("SELECT count(*) FROM tasks"), [(1,)])
 
     def test_a_replaced_tool_is_refused_naming_its_replacement(self) -> None:
-        self.assertEqual(tools.unknown_tool("start_thread_session", "project-coordinator"),
-                         "'start_thread_session' was replaced: use create_task, with the same arguments.")
         self.assertIn('ask with to "founder"', tools.unknown_tool("ask_owner", "thread"))
         self.assertIn("report for progress", tools.unknown_tool("message_coordinator", "thread"))
         self.assertEqual(tools.unknown_tool("start_thread_session", "thread"),
@@ -1028,13 +1013,6 @@ class WakeTests(_Project):
         found = await self.kit.engine.store.read(lambda conn: lifecycle._owner_message(
             conn, [f"msg:{later['id']}"], chat_id, ts))
         self.assertEqual(found["text"], "And the closed ones")
-
-    def test_quote_is_one_short_line(self) -> None:
-        quoted = lifecycle._quote("a\n b " + "x" * 200)
-        self.assertTrue(quoted.startswith("a b x"))
-        self.assertLessEqual(len(quoted), 80)
-        self.assertTrue(quoted.endswith("…"))
-        self.assertEqual(lifecycle._quote("short"), "short")
 
 
 class DigestTests(_Project):

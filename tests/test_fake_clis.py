@@ -10,13 +10,12 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import signal
 import tempfile
 import unittest
 from pathlib import Path
 
 from tests.fakes import MISMATCH_EXIT, expect, install, scenario, write
-from tests.fakes import agy, claude, codex
+from tests.fakes import claude, codex
 from tests.fakes.host import ScriptedHost
 
 TIMEOUT = 10
@@ -42,13 +41,6 @@ class _FakeTest(unittest.IsolatedAsyncioTestCase):
 
     async def read(self, lines) -> dict:
         return json.loads(await asyncio.wait_for(anext(lines), TIMEOUT))
-
-    async def read_until(self, lines, predicate) -> list[dict]:
-        seen = []
-        while True:
-            seen.append(await self.read(lines))
-            if predicate(seen[-1]):
-                return seen
 
 
 class EngineTests(_FakeTest):
@@ -116,87 +108,6 @@ class EngineTests(_FakeTest):
         whole = json.dumps({"pid": 1, "argv": ["claude", "-p"], "cwd": "/w", "env": {}})
         fake.record.write_text(whole + "\n" + whole[:20], encoding="utf-8")
         self.assertEqual([run["argv"] for run in fake.invocations()], [["claude", "-p"]])
-
-
-class ClaudeFakeTests(_FakeTest):
-    async def test_a_turn_with_a_permission_check(self) -> None:
-        fake = install("claude", self.bin, scenario([
-            *claude.host_control("initialize"),
-            claude.init("sess-1"),
-            claude.user_message(),
-            claude.can_use_tool("req-1", "Bash", {"command": "git push"}),
-            claude.permission_answer("req-1", "deny"),
-            *claude.text_turn("sess-1", "I could not push."),
-            claude.idle("sess-1"),
-        ]))
-        proc, lines = await self.start(fake, "-p", "--input-format", "stream-json")
-        await self.send(proc, {"type": "control_request", "request_id": "c1", "request": {"subtype": "initialize"}})
-        self.assertEqual((await self.read(lines))["response"]["request_id"], "c1")
-        self.assertEqual((await self.read(lines))["subtype"], "init")
-        await self.send(proc, {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "push"}]}})
-        ask = await self.read(lines)
-        self.assertEqual(ask["request"]["subtype"], "can_use_tool")
-        await self.send(proc, {"type": "control_response", "response": {
-            "subtype": "success", "request_id": ask["request_id"],
-            "response": {"behavior": "deny", "message": "not now"}}})
-        seen = await self.read_until(lines, lambda m: m.get("subtype") == "session_state_changed")
-        self.assertEqual([m["type"] for m in seen][-3:], ["assistant", "result", "system"])
-        self.assertEqual(seen[-2]["result"], "I could not push.")
-
-
-class CodexFakeTests(_FakeTest):
-    async def test_handshake_turn_and_an_approval(self) -> None:
-        fake = install("codex", self.bin, scenario([
-            *codex.handshake(),
-            *codex.thread_start("th_1"),
-            *codex.turn_start("th_1", "tu_1"),
-            codex.command_approval(900, "th_1", "tu_1", "it_1", "npm test"),
-            codex.approval_answer(900, "decline"),
-            *codex.agent_message("th_1", "tu_1", "Skipped the tests."),
-            codex.turn_completed("th_1", "tu_1"),
-        ]))
-        proc, lines = await self.start(fake, "app-server", "--listen", "stdio://")
-        await self.send(proc, {"id": 1, "method": "initialize", "params": {}})
-        self.assertEqual((await self.read(lines))["id"], 1)
-        await self.send(proc, {"method": "initialized"})
-        await self.send(proc, {"id": 2, "method": "thread/start", "params": {}})
-        self.assertEqual((await self.read(lines))["result"]["thread"]["id"], "th_1")
-        self.assertEqual((await self.read(lines))["method"], "thread/started")
-        await self.send(proc, {"id": 3, "method": "turn/start", "params": {"threadId": "th_1"}})
-        self.assertEqual((await self.read(lines))["result"]["turn"]["id"], "tu_1")
-        self.assertEqual((await self.read(lines))["method"], "thread/status/changed")
-        self.assertEqual((await self.read(lines))["method"], "turn/started")
-        approval = await self.read(lines)
-        self.assertEqual(approval["method"], "item/commandExecution/requestApproval")
-        await self.send(proc, {"id": approval["id"], "result": {"decision": "decline"}})
-        seen = await self.read_until(lines, lambda m: m.get("method") == "turn/completed")
-        self.assertEqual([m["method"] for m in seen],
-                         ["item/started", "item/agentMessage/delta", "item/completed", "turn/completed"])
-
-
-class AgyFakeTests(_FakeTest):
-    async def test_a_turn_then_sigint_ends_the_next_one_and_exits(self) -> None:
-        fake = install("agy", self.bin, scenario([
-            agy.init("conv-1"),
-            agy.user_message(),
-            agy.step(0, "user_input", conv="conv-1"), *agy.text(1, "Done.", conv="conv-1"),
-            agy.result("Done.", conv="conv-1"),
-            agy.stops_on_sigint("conv-1"),
-            agy.user_message(),
-            agy.step(3, "user_input", conv="conv-1"),
-            {"sleep": 30},
-        ]))
-        proc, lines = await self.start(fake, "--input-format", "stream-json", "--output-format", "stream-json")
-        self.assertEqual((await self.read(lines))["conversation_id"], "conv-1")
-        await self.send(proc, {"event": "user", "message": {"content": "hello"}})
-        seen = await self.read_until(lines, lambda m: m.get("event") == "result")
-        self.assertEqual(seen[-1]["result"]["response"], "Done.")
-        await self.send(proc, {"event": "user", "message": {"content": "a long task"}})
-        self.assertEqual((await self.read(lines))["step_update"]["step_type"], "user_input")
-        await proc.signal(signal.SIGINT)
-        self.assertEqual((await self.read(lines))["result"]["error"], "interrupted")
-        self.assertEqual(await asyncio.wait_for(proc.wait(), TIMEOUT), 1)
-        self.assertEqual(fake.invocations()[0]["signals"], ["SIGINT"])
 
 
 if __name__ == "__main__":

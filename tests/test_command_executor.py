@@ -423,10 +423,14 @@ class RunSpecTests(unittest.TestCase):
         target = self.state_root / "inbox" / "activity" / "commands.log"
         entry = "x" * 64 + "\n"
         errors: list[BaseException] = []
+        # 8 x 75 writes rotate ~200 times inside one second. Each rotation's
+        # archive name steps past every stamp already taken, so the cost grows
+        # with the square of the rotations: 300 a writer took 13 s.
+        per_writer = 75
 
         def writer() -> None:
             try:
-                for _ in range(300):
+                for _ in range(per_writer):
                     commands._write_log(target, entry, rotate=True)
             except BaseException as exc:  # noqa: BLE001 - the point is to catch any race
                 errors.append(exc)
@@ -443,7 +447,7 @@ class RunSpecTests(unittest.TestCase):
         # drops what another thread already appended.
         written = [target, *sorted((self.state_root / "inbox" / "activity" / "archive").iterdir())]
         kept = sum(p.read_text(encoding="utf-8").count(entry) for p in written)
-        self.assertEqual(kept, 8 * 300)
+        self.assertEqual(kept, 8 * per_writer)
 
     @unittest.skipIf(os.name != "posix", "process groups are POSIX")
     def test_timeout_kills_the_whole_process_group(self) -> None:

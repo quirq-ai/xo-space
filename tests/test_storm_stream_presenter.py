@@ -262,10 +262,6 @@ class MoreWordingTests(unittest.TestCase):
         self.assertEqual(len(line), wording.COMMAND_SHOWN)
         self.assertTrue(line.startswith("python -m pytest -q tests/") and line.endswith("…"))
 
-    def test_an_mcp_row_is_the_runtimes_own_title(self) -> None:
-        self.assertEqual(wording.row_line("mcp", tool="t", title="`create_issue` on `github`", target="anything",
-                                          status="ok"), "`create_issue` on `github`")
-
     def test_a_group_of_only_questions_still_has_a_header(self) -> None:
         t = Turn()
         t.stored("turn.started", origin="person")

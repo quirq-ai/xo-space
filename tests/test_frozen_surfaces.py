@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from tests.frozen_sandbox import Sandbox, scrub_env
@@ -30,10 +31,23 @@ from tests.frozen_probe import NATIVE, WINDOW
 
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "golden" / "frozen-surfaces.json"
 
-SURFACES = """
+#: One interpreter per agent reads all three: the frozen routes (which seed the
+#: sandbox first, as they always ran first), then the status routes and
+#: xo.json, then the connect flows' routes. Importing the server is most of a
+#: probe's cost, so it is paid once per agent instead of three times.
+PROBE = """
 import asyncio, contextlib, io, json
 from fastapi import HTTPException
+from fastapi.routing import iter_route_contexts
+from tests import frozen_probe
+
+frozen = io.StringIO()
+with contextlib.redirect_stdout(frozen):
+    frozen_probe.main()
+routes = json.loads(frozen.getvalue().strip().splitlines()[-1])
+
 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    import server
     from routers.status.channels import channels_status
     from routers.status.providers import providers_status
     from services.xo_manifest import build_static_manifest
@@ -45,7 +59,7 @@ async def answer(route):
     except HTTPException as exc:
         return {"status": exc.status_code, "body": exc.detail}
 
-async def main():
+async def surfaces():
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         out = {"/providers/status": await answer(providers_status),
                "/channels/status": await answer(channels_status),
@@ -55,7 +69,10 @@ async def main():
         await asyncio.gather(*pending, return_exceptions=True)
     return out
 
-print(json.dumps(asyncio.run(main())))
+CONNECT = ("/connect/", "/claude/setup-token", "/codex/setup")
+connect = sorted([m, r.path] for r in iter_route_contexts(server.app.routes)
+                 if (r.path or "").startswith(CONNECT) for m in sorted(r.methods or ()))
+print(json.dumps({"routes": routes, "surfaces": asyncio.run(surfaces()), "connect": connect}))
 """
 
 CLAUDE_ENV = """
@@ -65,7 +82,20 @@ from services.cowork_agent.adapters.claude_code.adapter import ClaudeCodeAdapter
 print(json.dumps({"cli_env": ClaudeCodeAdapter({}).cli_env(), "remote_control_env": remote_control._child_env()}))
 """
 
-ROUTES = "from tests.frozen_probe import main\nmain()\n"
+
+#: The connect flows' routes exist under every AGENT_NAME, hidden aliases
+#: included (storm ch 05 §6, ch 06 §2; the swarm contract §0.1): xo-swarm
+#: drives them to connect a subscription, so none may move or drop. Read from
+#: the app itself, so aliases hidden from OpenAPI count too.
+EVERY_AGENT_CONNECT = {
+    ("POST", "/connect/claude-code"), ("DELETE", "/connect/claude-code"), ("POST", "/connect/claude-code/callback"),
+    ("POST", "/claude/setup-token"), ("DELETE", "/claude/setup-token"), ("POST", "/claude/setup-token/callback"),
+    ("POST", "/connect/codex"), ("DELETE", "/connect/codex"), ("POST", "/codex/setup"), ("DELETE", "/codex/setup"),
+    # agy's old URLs are its manifest's `legacy_paths`, served by the lifecycle
+    # engine on every Space (with DELETE to cancel, as Claude's has).
+    ("POST", "/connect/antigravity"), ("DELETE", "/connect/antigravity"), ("POST", "/connect/antigravity/callback"),
+    ("POST", "/connect/antigravity/update"),
+}
 
 
 def observe() -> dict[str, object]:
@@ -73,13 +103,16 @@ def observe() -> dict[str, object]:
     try:
         empty_home = box.root / "empty-home"
         empty_home.mkdir()
-        claude_env = {
-            "native_login": box.probe(CLAUDE_ENV, only=["claude_code"])["claude_code"],
-            "no_login": box.probe(CLAUDE_ENV, only=["claude_code"], env={"HOME": str(empty_home)})["claude_code"],
-        }
-        routes = box.probe(ROUTES)
+        with ThreadPoolExecutor(max_workers=3) as pool:      # each probe already runs its agents at once
+            native = pool.submit(box.probe, CLAUDE_ENV, only=["claude_code"])
+            no_login = pool.submit(box.probe, CLAUDE_ENV, only=["claude_code"], env={"HOME": str(empty_home)})
+            every = pool.submit(box.probe, PROBE)
+            claude_env = {"native_login": native.result()["claude_code"], "no_login": no_login.result()["claude_code"]}
+            every = every.result()
+        routes = {agent: found["routes"] for agent, found in every.items()}
         return {
-            "surfaces": box.probe(SURFACES),
+            "connect": {agent: found["connect"] for agent, found in every.items()},
+            "surfaces": {agent: found["surfaces"] for agent, found in every.items()},
             "routes": routes,
             "usage_views": shared_usage_views(routes),
             "usage_report": one_usage_report(routes),
@@ -126,6 +159,7 @@ class FrozenSurfaceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.observed = observe()
+        cls.connect = cls.observed.pop("connect")
         if os.environ.get("XO_UPDATE_GOLDEN") == "1":
             if leaked(cls.observed):
                 raise AssertionError(f"not writing the golden: keys leaked in: {leaked(cls.observed)}")
@@ -159,6 +193,12 @@ class FrozenSurfaceTests(unittest.TestCase):
 
     def test_the_sandbox_leaked_nothing_in(self) -> None:
         self.assertEqual(leaked(self.observed), [])
+
+    def test_every_agent_serves_exactly_the_connect_routes(self) -> None:
+        self.assertGreaterEqual(len(self.connect), 6)
+        for agent, routes in self.connect.items():
+            with self.subTest(agent):
+                self.assertEqual({tuple(r) for r in routes}, EVERY_AGENT_CONNECT)
 
     def test_claude_cli_env_and_remote_control_env(self) -> None:
         for case, envs in self.golden["claude_env"].items():

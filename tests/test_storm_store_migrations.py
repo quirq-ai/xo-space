@@ -610,7 +610,7 @@ class SchemaThirteenTests(_Temp):
         self.assertEqual({t: n for t, n in row_counts(path).items() if t in counts}, counts)
         conn = sqlite3.connect(path)
         self.addCleanup(conn.close)
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
         self.assertIsNone(db._structure_difference(conn))
         self.assertEqual(conn.execute("SELECT scope, permissions FROM intelligence ORDER BY scope").fetchall(),
                          [("chat", "auto"), ("session", None), ("thread", "skip")])

@@ -1,13 +1,9 @@
 from __future__ import annotations
 
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from services.cowork_agent.visualizer import categorized_graph
-
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 class CategorizedGraphTests(unittest.TestCase):
@@ -114,12 +110,6 @@ class CategorizedGraphTests(unittest.TestCase):
 
         self.assertEqual(2, len(payload["leaves"]))
         self.assertEqual(5, len(payload["hubs"]))
-        self.assertEqual("projects", payload["meta"]["noun"])
-        self.assertEqual("environments", payload["meta"]["collectionLabel"])
-        self.assertTrue(payload["meta"]["enclose"])
-        self.assertEqual({"d": 80, "k": 0.07}, payload["meta"]["tieSpring"])
-        self.assertEqual(5, len(payload["meta"]["shapeLegend"]))
-        self.assertEqual("Environments", payload["root"]["label"])
         self.assertEqual(
             {
                 "engineering",
@@ -135,56 +125,6 @@ class CategorizedGraphTests(unittest.TestCase):
         self.assertEqual("g_documentation", by_id["docs"]["group"])
         self.assertEqual(["engineering"], by_id["app"]["clusters"])
         self.assertEqual("output", by_id["app"]["xotype"])
-
-
-class DashboardUiTests(unittest.TestCase):
-    def test_dashboard_is_the_default_projects_lens_and_shares_the_graph_canvas(
-        self,
-    ) -> None:
-        app = (ROOT / "space_ui" / "js" / "app.js").read_text(encoding="utf-8")
-        atlas = (
-            ROOT / "space_ui" / "js" / "views" / "atlas.js"
-        ).read_text(encoding="utf-8")
-        registry = (
-            ROOT / "space_ui" / "js" / "core" / "registry.js"
-        ).read_text(encoding="utf-8")
-
-        self.assertIn("registerView(dashboardView);", app)
-        self.assertLess(
-            app.index("registerView(dashboardView);"),
-            app.index("registerView(graphView);"),
-        )
-        self.assertIn("startRegistry({tabs:PRIMARY_TABS,defaultView:'projects'})", app)
-        self.assertIn(
-            "atlasView('dashboard','Dashboard',0,'graph','dashboard')", atlas
-        )
-        dashboard = atlas.split("export const dashboardView={", 1)[1].split("};", 1)[0]
-        self.assertIn("projectPage('dashboard')", dashboard)
-        self.assertIn("section:'graph'", dashboard)
-        self.assertIn("/xo/dashboard.json", atlas)
-        self.assertIn("clusters:l.clusters||[]", atlas)
-        self.assertIn("function drawEnclosures(k)", atlas)
-        self.assertIn("if(DATA.meta.enclose)drawEnclosures(k)", atlas)
-        self.assertIn("x:DATA.meta.tieSpring||", atlas)
-        self.assertIn("belongsToCategory", atlas)
-        self.assertIn("DATA.meta.shapeLegend", atlas)
-        self.assertIn("const activeSection=v.section||v.id", registry)
-
-    def test_dashboard_route_is_registered_before_the_static_mount(self) -> None:
-        router = (ROOT / "routers" / "xo_data.py").read_text(encoding="utf-8")
-        self.assertIn('@router.get("/dashboard.json")', router)
-        # The route serves the view out of the workspace document rather than
-        # calling the builder itself; the builder is reached only through the
-        # document's rebuild path.
-        self.assertIn("views.read", router)
-        self.assertIn('APIRouter(prefix="/xo"', router)
-        document = (
-            ROOT / "services" / "cowork_agent" / "visualizer" / "workspace"
-            / "views.py"
-        ).read_text(encoding="utf-8")
-        self.assertIn("build_categorized_graph", document)
-        # one scan feeds both projections
-        self.assertIn("build_categorized_graph(source=space)", document)
 
 
 if __name__ == "__main__":

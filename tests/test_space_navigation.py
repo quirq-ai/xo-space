@@ -5,8 +5,10 @@ data or simulating a canvas. The browser preview harness covers rendered views.
 """
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -19,7 +21,8 @@ import {pathToFileURL} from 'node:url';
 
 const base=pathToFileURL(process.cwd()+'/space_ui/');
 const events=new Map(),elements=new Map();
-const historyEntries=[process.argv[1]];
+const ROUTE=process.argv[process.argv.length-1];
+const historyEntries=[ROUTE];
 let historyPosition=0,historyPushes=0,historyReplaces=0;
 globalThis.location={pathname:'/space/',search:'',
   get hash(){return historyEntries[historyPosition];},
@@ -130,7 +133,7 @@ function assertPage(route){
   assert.ok(elements.get('view-'+section).classList.contains('is-active'));
   assert.equal([...elements].filter(([id,element])=>id.startsWith('view-')&&element.classList.contains('is-active')).length,1);
 }
-const initial=process.argv[1].replace(/^#\//,'');
+const initial=ROUTE.replace(/^#\//,'');
 const initialRoute=canonical(initial);
 assertPage(registered.some(view=>(view.route||view.id)===initialRoute)?initialRoute:'projects/overview');
 for(const page of pages){await registry.switchTo(page.route);assertPage(page.route);}
@@ -194,13 +197,45 @@ await registry.switchTo('probe-new');assert.equal(location.hash,'#/probe/second'
 """
 
 
+#: Runs PROBE once per route, each in its own worker thread: a worker has its
+#: own globals and module graph, as a fresh node process does, without paying
+#: a process start per route, and up to four at once. Prints {route: error or null}.
+RUNNER = r"""
+import {availableParallelism} from 'node:os';
+import {Worker} from 'node:worker_threads';
+const [probe, ...routes] = process.argv.slice(2);
+const run = route => new Promise(resolve => {
+  const worker = new Worker(probe, {argv: [route], stdout: true});
+  const timer = setTimeout(() => { worker.terminate(); resolve('timed out'); }, 30000);
+  worker.on('error', error => { clearTimeout(timer); resolve(String(error && error.stack || error)); });
+  worker.on('exit', code => { clearTimeout(timer); resolve(code ? 'exit ' + code : null); });
+});
+const out = {}, queue = [...routes];
+await Promise.all(Array.from({length: Math.min(availableParallelism(), 4)}, async () => {
+  while (queue.length) { const route = queue.shift(); out[route] = await run(route); }
+}));
+console.log(JSON.stringify(Object.fromEntries(routes.map(route => [route, out[route]]))));
+"""
+
+ROUTES = ("", "#/projects", "#/projects/overview", "#/projects/files", "#/projects/files/list", "#/projects/files/graph", "#/projects/files/tree", "#/projects/data", "#/projects/data/list", "#/projects/data/graph", "#/projects/data/tree", "#/projects/manage", "#/projects/list", "#/projects/graph", "#/projects/tree", "#/dashboard", "#/list", "#/graph", "#/tree", "#/sharing", "#/time", "#/timeline", "#/agents", "#/agents/overview", "#/agents/sessions", "#/agents/tools", "#/agents/models", "#/agents/trends", "#/agents/configure", "#/inbox", "#/inbox/items", "#/inbox/connections", "#/inbox/jobs", "#/inbox/activity", "#/inbox/sharing-activity", "#/inbox/sharing", "#/projects/sharing", "#/wiki", "#/setup", "#/setup/workspace", "#/setup/intelligence", "#/setup/projects", "#/setup/connectors", "#/setup/secrets", "#/setup/commands", "#/setup/server", "#/setup/server/details", "#/quirq", "#/secrets", "#/connectors", "#/sessions", "#/unknown")
+
+
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class SpaceNavigationTests(unittest.TestCase):
     def test_default_deep_links_and_numbered_navigation(self) -> None:
-        for route in ("", "#/projects", "#/projects/overview", "#/projects/files", "#/projects/files/list", "#/projects/files/graph", "#/projects/files/tree", "#/projects/data", "#/projects/data/list", "#/projects/data/graph", "#/projects/data/tree", "#/projects/manage", "#/projects/list", "#/projects/graph", "#/projects/tree", "#/dashboard", "#/list", "#/graph", "#/tree", "#/sharing", "#/time", "#/timeline", "#/agents", "#/agents/overview", "#/agents/sessions", "#/agents/tools", "#/agents/models", "#/agents/trends", "#/agents/configure", "#/inbox", "#/inbox/items", "#/inbox/connections", "#/inbox/jobs", "#/inbox/activity", "#/inbox/sharing-activity", "#/inbox/sharing", "#/projects/sharing", "#/wiki", "#/setup", "#/setup/workspace", "#/setup/intelligence", "#/setup/projects", "#/setup/connectors", "#/setup/secrets", "#/setup/commands", "#/setup/server", "#/setup/server/details", "#/quirq", "#/secrets", "#/connectors", "#/sessions", "#/unknown"):
+        with tempfile.TemporaryDirectory() as tmp:
+            probe, runner = Path(tmp) / "probe.mjs", Path(tmp) / "runner.mjs"
+            probe.write_text(PROBE, encoding="utf-8")
+            runner.write_text(RUNNER, encoding="utf-8")
+            result = subprocess.run(["node", str(runner), str(probe), *ROUTES],
+                                    cwd=ROOT, capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        errors = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertEqual(list(errors), list(ROUTES))
+        for route in ROUTES:
             with self.subTest(route=route):
-                result = subprocess.run(
-                    ["node", "--input-type=module", "-e", PROBE, "--", route],
-                    cwd=ROOT, capture_output=True, text=True, timeout=30,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIsNone(errors[route])
+
+
+if __name__ == "__main__":
+    unittest.main()

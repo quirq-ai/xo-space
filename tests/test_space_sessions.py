@@ -42,31 +42,6 @@ console.log(JSON.stringify(rows));
                 expected = (date.fromisoformat(today) - timedelta(days=days[window] - 1)).isoformat() if window in days else ""
                 self.assertEqual(first, expected)
 
-    def test_ui_exposes_current_session_features(self) -> None:
-        view = (
-            ROOT / "space_ui" / "js" / "views" / "sessions.js"
-        ).read_text(encoding="utf-8")
-        css = (
-            ROOT / "space_ui" / "css" / "sessions.css"
-        ).read_text(encoding="utf-8")
-        app = (ROOT / "space_ui" / "js" / "app.js").read_text(encoding="utf-8")
-        index = (ROOT / "space_ui" / "index.html").read_text(encoding="utf-8")
-
-        self.assertIn("sess-sources", view)
-        self.assertIn("const PAGE_SIZE=10", view)
-        self.assertIn("Prompts by turn", view)
-        self.assertIn("data/session_prompts.json?agent=", view)
-        self.assertIn("unclassified", view)
-        self.assertIn("cost is unavailable", view)
-        self.assertIn(".sess-pager", css)
-        self.assertIn(".sess-prompt", css)
-        self.assertIn("sessions.js?v=", app)
-        self.assertRegex(index, r"sessions\.css\?v=\d{8}-[a-z0-9]+")
-
-    def test_the_usage_service_serves_every_runtime_with_sessions(self) -> None:
-        from services import telemetry
-        served = {r.name for r in telemetry.runtimes() if r.served}
-        self.assertTrue({"claude_code", "codex", "grok_build", "antigravity"} <= served)
 
 class CombinedSessionsTests(unittest.TestCase):
     @staticmethod

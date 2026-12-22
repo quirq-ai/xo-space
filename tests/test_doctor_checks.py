@@ -10,13 +10,8 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 
 from services.doctor import checks, inventory
-from services.doctor.context import Context
 from services.timestamps import iso
 from tests.doctor_sandbox import DoctorSandbox, _Statvfs
-
-#: Captured before DoctorSandbox.setUp() ever patches os.statvfs, so a test
-#: can run a check against whatever this machine's real filesystem reports.
-_REAL_STATVFS = os.statvfs
 
 
 class SpaceIdentityTests(DoctorSandbox):
@@ -188,19 +183,12 @@ class HeartbeatTests(DoctorSandbox):
     def test_disabled_watcher_is_not_checked(self) -> None:
         self.assertEqual(self.beats(), [])
 
-    def test_a_stale_or_missing_heartbeat_warns_when_enabled(self) -> None:
+    def test_a_missing_heartbeat_warns_when_enabled(self) -> None:
+        # Stale and fresh heartbeats are covered in test_doctor_liveness.
         with patch.dict(os.environ, {"QUIRQ_WATCHER_ENABLED": "true"}):
-            [stale] = self.beats()
-            self.assertIn("last ticked", stale["observed"])
             (self.state / "cache" / "heartbeat.json").unlink()
             [missing] = self.beats()
             self.assertIn("no readable heartbeat yet", missing["observed"])
-
-    def test_a_fresh_heartbeat_is_healthy(self) -> None:
-        beat = {"schema": 1, "last_tick_at": iso(datetime.fromtimestamp(self.now - 1, timezone.utc))}
-        (self.state / "cache" / "heartbeat.json").write_text(json.dumps(beat), encoding="utf-8")
-        with patch.dict(os.environ, {"QUIRQ_WATCHER_ENABLED": "true"}):
-            self.assertEqual(self.beats(), [])
 
 
 class NoActiveAgentResolutionTests(DoctorSandbox):
@@ -299,14 +287,6 @@ class DiskSpaceTests(DoctorSandbox):
             report = self.report()
         disk = [c for c in report["checks"] if c["id"] == "disk"][0]
         self.assertEqual((disk["level"], disk["findings"]), ("OK", []))
-
-    def test_the_real_statvfs_is_exercised_at_least_once(self) -> None:
-        # Every other test in this class stubs os.statvfs; run disk_space
-        # against whatever this machine's real filesystem actually reports.
-        ctx = Context(state_root=self.state, projects_root=self.projects, now=self.now)
-        with patch.object(os, "statvfs", _REAL_STATVFS):
-            findings = checks.disk_space(ctx)
-        self.assertIsInstance(findings, list)
 
 
 if __name__ == "__main__":

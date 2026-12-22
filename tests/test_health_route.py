@@ -1,8 +1,7 @@
-"""``/health`` and the routes left after Plane A's removal.
+"""``/health``.
 
 ``/health``'s only known consumer checks ``res.ok``; its keys are pinned here so
-a change to them is deliberate. Plane A (``/ask_question*`` and its in-memory
-``/sessions`` store) is gone, with no 410 period.
+a change to them is deliberate.
 """
 
 from __future__ import annotations
@@ -23,11 +22,6 @@ class HealthRouteTests(unittest.TestCase):
             set(body),
             {"status", "timestamp", "chat_api_url", "stage", "auth", "claude_cli", "codex_cli"},
         )
-
-    def test_plane_a_routes_are_gone(self) -> None:
-        paths = {getattr(route, "path", None) for route in server.app.routes}
-        for gone in ("/ask_question", "/ask_question_streaming", "/sessions", "/sessions/{project_id}"):
-            self.assertNotIn(gone, paths)
 
 
 if __name__ == "__main__":

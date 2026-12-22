@@ -32,7 +32,9 @@ class WatcherRecordsTests(unittest.TestCase):
         root = Path(tmp.name)
         (root / "state").mkdir()
         (root / "projects").mkdir()
-        env = patch.dict(os.environ, {"QUIRQ_STATE_ROOT": str(root / "state"),
+        # HOME too: a tick reads the session transcripts under it, and must not
+        # read (or take seconds over) the developer's own.
+        env = patch.dict(os.environ, {"HOME": str(root), "QUIRQ_STATE_ROOT": str(root / "state"),
                                       "XO_PROJECTS_ROOT": str(root / "projects"),
                                       "QUIRQ_WATCHER_SOURCE_MODE": "active",
                                       "XO_SCHEDULER_ENABLED": "false"})

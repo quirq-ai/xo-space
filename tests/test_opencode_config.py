@@ -118,12 +118,10 @@ def test_role_text_adds_coordinator_and_subagent_notes():
     text = config.role_text(spec(system_prompt=SystemPrompt(text="Role."), orchestration="coordinator",
                                  mcp_servers=(HTTP, STDIO)))
     assert text.startswith("Role.\n\n" + config.COORDINATOR_ADDENDUM)
-    assert "only you talk through `xo-comms`" in text and "my.tool" not in text
-    # the role prompt, not this note, says what follows each call; coordinators keep only the hand-off's own ack
-    assert "whole ending" not in text
-    assert text.index(config.HANDOFF_NOTE) > text.index("doesn't end the turn by itself")
+    assert config.HANDOFF_NOTE in text and config.SUBAGENT_NOTE.format(servers="`xo-comms`") in text
+    assert "my.tool" not in text  # only servers with terminal tools are named
     thread = config.role_text(spec(system_prompt=SystemPrompt(text="Role."), mcp_servers=(HTTP,)))
-    assert "whole ending" not in thread and config.HANDOFF_NOTE not in thread
+    assert config.HANDOFF_NOTE not in thread
 
 
 def test_paths_with_spaces_and_unicode(tmp_path):

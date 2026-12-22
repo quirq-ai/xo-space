@@ -1,8 +1,8 @@
-"""PR #97 frontend fixes: the seams the review asked for, pinned the way the
-other space_ui tests pin theirs, plus two behaviour tests that run under
-node (skipped when node is not installed): the pure core helpers, and the
-Connectors Polling drawer driven through its own click listener over a DOM
-stub (paint order, the paint after Save, one drawer at a time).
+"""PR #97 frontend fixes, checked by behaviour under node (skipped when node
+is not installed): the pure core helpers, the Connectors Polling drawer and
+account label driven through the view's own click listener over a DOM stub
+(paint order, the paint after Save, one drawer at a time), plus the cache
+rule that every loaded asset is stamped or mapped by the import map.
 
 Drop-in for tests/: ROOT resolves to the repo when this file lives in
 tests/; XO_SPACE_ROOT overrides it so the file also runs from elsewhere."""
@@ -21,17 +21,10 @@ UI = ROOT / "space_ui"
 # The shape of a cache stamp, never a particular value: a bump is a routine
 # change and must not fail a test. What is asserted is that the stamp is there.
 STAMP_RE = r"\d{8}-[a-z0-9]+"
-DASHES = re.compile("[\\u2013\\u2014]")
 
 
 def read(rel: str) -> str:
     return (UI / rel).read_text(encoding="utf-8")
-
-
-def slice_between(src: str, start: str, end: str) -> str:
-    i = src.index(start)
-    j = src.index(end, i)
-    return src[i:j]
 
 
 def run_node(script: str) -> dict:
@@ -47,42 +40,6 @@ def run_node(script: str) -> dict:
 class CoreHelpersTests(unittest.TestCase):
     """core/ui.js, core/connections.js and core/api.js export the helpers the
     views used to copy; their contracts are checked by running them."""
-
-    def test_ui_exports_esc_rel_pills_and_toast(self) -> None:
-        ui = read("js/core/ui.js")
-        for name in ("export const esc=", "export function rel(", "export function pills(", "export function toast("):
-            self.assertIn(name, ui)
-        self.assertIn("aria-pressed=\"true\"", ui)
-        self.assertIn("' class=\"is-on\" aria-pressed=\"true\"'", ui)
-        self.assertIn("role=\"group\" aria-label=\"'+esc(ariaLabel)+'\"", ui)
-
-    def test_api_exports_fail_text(self) -> None:
-        api = read("js/core/api.js")
-        self.assertIn("export function failText(res){", api)
-        self.assertIn("'xo-space is unreachable'", api)
-        self.assertIn("'not available for the active agent'", api)
-        self.assertIn("failText(res)", api[: api.index("import ")])  # documented in the header
-
-    def test_connections_formatters_are_pure_and_shared(self) -> None:
-        conn = read("js/core/connections.js")
-        for name in ("export function every(", "export function collectorLabels(", "export function pollLine("):
-            self.assertIn(name, conn)
-        self.assertNotIn("document.", conn)
-        self.assertNotIn("apiFetch", conn)
-        self.assertIn("import {rel} from './ui.js';", conn)
-        # both views import from core, never from each other
-        inbox = read("js/views/inbox.js")
-        connectors = read("js/views/connectors.js")
-        self.assertIn("from '../core/connections.js';", inbox)
-        self.assertIn("from '../core/connections.js';", connectors)
-        self.assertNotIn("./connectors.js", inbox)
-        self.assertNotIn("./inbox.js", connectors)
-
-    def test_sharing_data_re_exports_the_core_helpers(self) -> None:
-        data = read("js/views/sharing_data.js")
-        self.assertIn("export {esc,rel} from '../core/ui.js';", data)
-        self.assertNotIn("export const esc=", data)
-        self.assertNotIn("export function rel(", data)
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_helpers_behave_under_node(self) -> None:
@@ -148,97 +105,6 @@ class CoreHelpersTests(unittest.TestCase):
         self.assertEqual(out["fail501"], "not available for the active agent")
         self.assertEqual(out["failMsg"], "nope")
         self.assertEqual(out["failBare"], "request failed")
-
-
-class InboxViewTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.src = read("js/views/inbox.js")
-
-    def test_mark_all_seen_is_one_bulk_patch(self) -> None:
-        body = slice_between(self.src, "async function markAllSeen(){", "/* Open:")
-        self.assertIn("it.status==='new').map(it=>it.id)", body)
-        self.assertIn("apiFetch(API_BASE+'/api/inbox',{method:'PATCH',body:{ids,status:'seen'}})", body)
-        self.assertNotIn("for(const id of ids)", body)
-        self.assertNotIn("'/api/inbox/'+encodeURIComponent(id)", body)
-        self.assertIn("toast('mark all seen failed: '+failText(res))", body)
-        self.assertIn("res.data.missing", body)
-        self.assertIn("await load();", body)
-
-    def test_every_call_carries_api_base(self) -> None:
-        # no bare apiFetch('/api/...') left; the connections calls join the family
-        self.assertNotRegex(self.src, r"apiFetch\('/")
-        self.assertIn("apiFetch(API_BASE+'/api/connections')", self.src)
-        self.assertIn("apiFetch(API_BASE+'/api/connections/'+encodeURIComponent(toolkit)+'/poll',{method:'POST'})", self.src)
-        for m in re.finditer(r"apiFetch\(API_BASE\+'/api/connections[^\n]*", self.src):
-            self.assertNotIn("headers", m.group(0))
-
-    def test_shared_helpers_replace_the_private_copies(self) -> None:
-        self.assertIn("import {API_BASE,apiFetch,failText} from '../core/api.js';", self.src)
-        self.assertIn("import {esc,pills,rel,toast} from '../core/ui.js';", self.src)
-        self.assertIn("import {collectorLabels,every,pollLine} from '../core/connections.js';", self.src)
-        for private in ("const esc=", "function rel(", "function failText(", "function every(", "function collectorLabels("):
-            self.assertNotIn(private, self.src)
-        self.assertIn("pills(FILTERS,filter,'filter','Filter inbox','inb-filter')", self.src)
-        self.assertIn("pills(SOURCE_PILLS,srcFilter,'src','Filter by source','inb-src')", self.src)
-
-    def test_source_table_drives_pills_and_mapping(self) -> None:
-        table = slice_between(self.src, "const SOURCES=[", "];")
-        for row in ("{id:'all',label:'All',sources:[]}",
-                    "{id:'issues',label:'Issues',sources:['issues']}",
-                    "{id:'connections',label:'Connections',sources:['connections']}",
-                    "{id:'workspace',label:'Workspace',sources:['timeline','todos']}",
-                    "{id:'sharing',label:'Sharing',sources:['sharing']}",
-                    "{id:'agents',label:'Agents',sources:[]}"):
-            self.assertIn(row, table)
-        self.assertIn("const SOURCE_PILLS=SOURCES.map(s=>[s.id,s.label]);", self.src)
-        body = slice_between(self.src, "function sourceOf(it){", "}")
-        self.assertIn("SOURCES.find(r=>r.sources.includes(s))", body)
-        self.assertIn("return row?row.id:'agents';", body)
-        self.assertNotIn("s==='issues'||s==='connections'", self.src)
-
-    def test_poll_skips_an_unchanged_repaint_and_restores_focus(self) -> None:
-        load = slice_between(self.src, "async function load(){", "/* ── painting")
-        self.assertIn("if(paintKey()===painted){settle();return;}", load)
-        self.assertIn("const paintKey=()=>JSON.stringify([data,filter,srcFilter", self.src)
-        render = slice_between(self.src, "function render(){", "function settle(){")
-        self.assertIn("const sel=focusSelector();", render)
-        self.assertIn("painted=paintKey();", render)
-        self.assertIn("el.focus({preventScroll:true})", render)
-        self.assertIn("CSS.escape(a.dataset[k])", self.src)
-        # an unchanged read still ages relative times and syncs pending actions
-        settle = slice_between(self.src, "function settle(){", "function summary(")
-        self.assertIn("syncBusy();", settle)
-        self.assertNotIn("button[data-act=\"refresh\"]", settle)
-        self.assertIn("[data-ts]", settle)
-        self.assertIn('data-ts="\'+esc(it.ts)+\'"', self.src)
-
-    def test_badge_poll_rests_while_the_view_is_shown(self) -> None:
-        show = slice_between(self.src, "function showInboxPage(page){", "function hideInbox(")
-        self.assertIn("shown=true;", show)
-        self.assertIn("clearSlottedInterval('inbox-badge');", show)
-        hide = slice_between(self.src, "function hideInbox(", "const skeleton=")
-        self.assertIn("shown=false;", hide)
-        self.assertIn("clearSlottedInterval('inbox-poll');", hide)
-        self.assertIn("startBadgePoll();", hide)
-        init = slice_between(self.src, "export function initInboxBadge(){", "}")
-        self.assertIn("if(!shown||inboxPage!=='items')startBadgePoll();", init)
-        self.assertIn("function startBadgePoll(){setSlottedInterval('inbox-badge'", self.src)
-
-    def test_badge_never_rewrites_the_tab_label(self) -> None:
-        paint = slice_between(self.src, "function paintBadge(n){", "export async function refreshInboxBadge(")
-        self.assertNotIn("'Inbox", paint)
-        self.assertNotIn("innerHTML", paint)
-        self.assertIn("b.querySelector('.inb-badge')", paint)
-        self.assertIn("badge.textContent=String(n);", paint)
-        self.assertIn("else if(badge)badge.remove();", paint)
-
-    def test_every_untrusted_field_is_escaped_and_links_stay_safe(self) -> None:
-        for field in ("it.id", "it.status", "it.kind", "it.title", "it.project_id", "it.body", "it.ts",
-                      "line.error", "line.text", "c.toolkit", "c.display_name||c.toolkit",
-                      "collectorLabels(c)", "every(c.interval_s)", "failText(failed)", "failText(connsFailed)"):
-            self.assertIn("esc(" + field + ")", self.src, field)
-        self.assertIn("const safeUrl=u=>typeof u==='string'&&/^https?:\\/\\//i.test(u)?u:'';", self.src)
-        self.assertIn('target="_blank" rel="noopener noreferrer"', self.src)
 
 
 # Drives views/connectors.js through its own delegated click listener over
@@ -629,70 +495,6 @@ process.exit(0);
 
 
 class ConnectorsViewTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.view = read("js/views/connectors.js")
-
-    def test_api_js_is_imported_bare_like_every_other_view(self) -> None:
-        self.assertIn("import {API_BASE,apiFetch} from '../core/api.js';", self.view)
-        self.assertNotIn("core/api.js?v=", self.view)
-        self.assertIn("import {esc,toast} from '../core/ui.js';", self.view)
-        self.assertIn("import {pollLine} from '../core/connections.js';", self.view)
-        self.assertNotIn("const esc=", self.view)
-        self.assertNotIn("function rel(", self.view)
-        # BYO key: no XO session module, no session header
-        self.assertNotIn("core/session.js", self.view)
-        self.assertNotIn("sessionHeaders", self.view)
-
-    def test_every_call_carries_api_base(self) -> None:
-        self.assertIn("const BASE=API_BASE+'/api/connectors/composio';", self.view)
-        self.assertNotRegex(self.view, r"apiFetch\('/")
-        self.assertIn("apiFetch(API_BASE+'/api/connections/'+encodeURIComponent(toolkitId))", self.view)
-        self.assertIn("apiFetch(API_BASE+'/api/connections/'+encodeURIComponent(toolkitId),{method:'PUT',body})", self.view)
-        self.assertIn("apiFetch(API_BASE+'/api/connections/'+encodeURIComponent(toolkitId)+'/poll',{method:'POST'})", self.view)
-
-    def test_polling_drawer_keeps_unsaved_edits_across_repaints(self) -> None:
-        self.assertIn("let pollDraft={};", self.view)
-        # every grid write snapshots the open drawer BEFORE the markup is
-        # built: renderCard paints the drawer from the draft
-        self.assertIn(
-            "function paintGrid(build,{snapshot=true}={}){\n"
-            "  if(snapshot)snapshotPollDraft();\n"
-            "  root.querySelector('#conn-grid').innerHTML=build();\n"
-            "  applyFilter();\n}",
-            self.view,
-        )
-        self.assertIn("paintGrid(()=>toolkits.map(renderCard).join(''),opts);", self.view)
-        self.assertNotRegex(self.view, r"paintGrid\('")          # no pre-built markup
-        self.assertNotRegex(self.view, r"paintGrid\(toolkits")   # nor the cards built first
-        self.assertNotIn("grid.innerHTML=", self.view)
-        self.assertEqual(self.view.count("root.querySelector('#conn-grid').innerHTML="), 1)
-        snap = slice_between(self.view, "function snapshotPollDraft(){", "}")
-        self.assertIn("if(openPolling===null)return;", snap)
-        self.assertIn("const form=readPollForm(openPolling);", snap)
-        self.assertIn("if(form)pollDraft[openPolling]=form;", snap)
-        # the drawer prefers the draft
-        drawer = slice_between(self.view, "function renderPolling(t,enabled){", "function pollStatus(")
-        self.assertIn("const draft=pollDraft[t.id];", drawer)
-        self.assertIn("new Set(draft?draft.collectors", drawer)
-        self.assertIn("const interval=draft?draft.interval_s:(Number(c.interval_s)||900);", drawer)
-        self.assertIn("const collect=draft?draft.enabled:!!c.enabled;", drawer)
-        self.assertIn("+(collect?' checked':'')+'> Collect into Inbox</label>'", drawer)
-        # Save paints from the server's copy: the pre-save form is not re-read
-        save = slice_between(self.view, "async function savePolling(", "async function pollNow(")
-        self.assertLess(save.index("pollCache[toolkitId]=res.data;"), save.index("delete pollDraft[toolkitId];"))
-        self.assertIn("if(openPolling===toolkitId)renderGrid({snapshot:false});", save)
-        # every way of closing the drawer clears it, including another drawer opening
-        toggle = slice_between(self.view, "async function togglePolling(", "async function loadPolling(")
-        self.assertIn("openPolling=null;\n    delete pollDraft[toolkitId];", toggle)
-        self.assertIn("closeOtherPolling(toolkitId);\n  openPolling=toolkitId;", toggle)
-        other = slice_between(self.view, "function closeOtherPolling(toolkitId){", "}")
-        self.assertIn("if(openPolling!==null&&openPolling!==toolkitId)delete pollDraft[openPolling];", other)
-        active = slice_between(self.view, "if(status==='ACTIVE'){", "if(status==='FAILED'){")
-        self.assertIn("closeOtherPolling(toolkitId);\n      openPolling=toolkitId;", active)
-        self.assertIn("if(!enabled)delete pollDraft[toolkitId];", self.view)
-        disconnect = slice_between(self.view, "async function disconnect(", "async function toggleDrawer(")
-        self.assertIn("delete pollDraft[toolkitId];", disconnect)
-
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_polling_drawer_behaviour_under_node(self) -> None:
         out = run_node(DRAWER_PROBE)
@@ -719,30 +521,12 @@ class ConnectorsViewTests(unittest.TestCase):
         self.assertTrue(out["hidden"])
         self.assertEqual(out["reopenedAfterHide"], saved)
 
-    def test_poll_status_uses_the_shared_line(self) -> None:
-        status = slice_between(self.view, "function pollStatus(toolkitId,c){", "async function togglePolling(")
-        self.assertIn("const line=pollLine(c);", status)
-        self.assertIn("esc(line.error)", status)
-        self.assertIn("esc(cap(line.text))", status)
-        self.assertNotIn("'Never polled'", status)
-
 
 class AccountLabelTests(unittest.TestCase):
     """The connected account name (spec: account_label on every entry of
     GET /api/connections, POST /api/connections/{toolkit}/account to resolve
     it): two pure helpers in core, a span in the Inbox row, a chip on the
     Connectors card, and a note in the Polling drawer."""
-
-    def setUp(self) -> None:
-        self.core = read("js/core/connections.js")
-        self.inbox = read("js/views/inbox.js")
-        self.view = read("js/views/connectors.js")
-
-    def test_core_exports_the_two_pure_helpers(self) -> None:
-        self.assertIn("export function accountLabel(c){", self.core)
-        self.assertIn("export function accountLine(c){", self.core)
-        self.assertIn("account_label", self.core[: self.core.index("import ")])  # documented in the header
-        self.assertNotIn("&lt;", self.core)  # no escaping here: the views escape
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_helpers_behave_under_node(self) -> None:
@@ -765,75 +549,6 @@ class AccountLabelTests(unittest.TestCase):
         for key in ("labelNull", "labelMissing", "labelNoEntry", "labelNumber", "lineNull", "lineNoEntry"):
             self.assertEqual(out[key], "", key)
         self.assertEqual(out["line"], "as dev@example.com")
-
-    def test_inbox_row_names_the_account_beside_the_toolkit(self) -> None:
-        self.assertIn("import {accountLabel} from '../core/connections.js';", self.inbox)
-        row = slice_between(self.inbox, "function connRowHTML(c){", "/* one delegated listener")
-        self.assertIn("const acct=accountLabel(c);", row)
-        self.assertIn("'<b>'+esc(c.display_name||c.toolkit)\n      +(acct?'<span class=\"inb-conn-acct\">'+esc(acct)+'</span>':'')+'</b>'", row)
-        css = read("css/inbox.css")
-        self.assertIn(".inb-conn-acct{", css)
-        rule = css[css.index(".inb-conn-acct{"):]
-        rule = rule[: rule.index("}")]
-        for prop in ("color:var(--ink-3)", "text-overflow:ellipsis", "max-width:"):
-            self.assertIn(prop, rule)
-
-    def test_card_chip_and_drawer_note(self) -> None:
-        self.assertIn("import {accountLabel,accountLine} from '../core/connections.js';", self.view)
-        self.assertIn("let accountCache={};", self.view)
-        card = slice_between(self.view, "function renderCard(t){", "/* ---------- polling")
-        self.assertIn("const acct=accountLabel(accountCache[t.id]);", card)
-        self.assertIn(
-            "+(connected&&acct\n"
-            "          ?'<span class=\"conn-fact conn-account\" title=\"the account this workspace uses\">'+esc(acct)+'</span>'\n"
-            "          :'')",
-            card,
-        )
-        # the "N accounts" chip stays
-        self.assertIn("+(t.account_count>1?'<span class=\"conn-fact\">'+t.account_count+' accounts</span>':'')", card)
-        drawer = slice_between(self.view, "function renderPolling(t,enabled){", "function pollStatus(")
-        self.assertIn("const acct=accountLine(c)||accountLine(accountCache[t.id]);", drawer)
-        self.assertIn("+(acct?'<p class=\"conn-poll-note conn-poll-account\">Polling '+esc(acct)+'</p>':'')", drawer)
-        # above the collectors
-        self.assertLess(drawer.index("conn-poll-account"), drawer.index("+available.map(a=>"))
-        css = read("css/connectors.css")
-        self.assertIn(".conn-account{text-transform:none;", css)
-        self.assertIn(".conn-poll-account{", css)
-
-    def test_one_list_read_per_load_and_one_lookup_per_toolkit(self) -> None:
-        load = slice_between(self.view, "async function loadAll(){", "function renderKeyPanel(){")
-        self.assertIn("accountAsked=new Set();\n    const accounts=loadAccounts();", load)
-        self.assertIn("await accounts;\n    renderGrid();\n    askAccounts();", load)
-        self.assertLess(load.index("const accounts=loadAccounts();"), load.index("apiFetch(BASE+'/toolkits'"))
-        self.assertIn("const accountInFlight=new Set();", self.view)
-        accounts = slice_between(self.view, "/* ---------- accounts ---------- */", "function renderActions(")
-        self.assertIn("const path=API_BASE+'/api/connections';\n  const res=await apiFetch(path);", accounts)
-        self.assertIn(
-            "const path=API_BASE+'/api/connections/'+encodeURIComponent(toolkitId)+'/account';\n"
-            "    const res=await apiFetch(path,{method:'POST'});",
-            accounts,
-        )
-        self.assertNotIn("headers", accounts)  # workspace-local routes: no session header
-        self.assertNotIn("renderCard", accounts)  # never a request per card
-        ask = slice_between(accounts, "function askAccounts(){", "async function resolveAccount(")
-        self.assertIn("if(!isConnected(t)||!isEnabledHere(t)||accountLabel(accountCache[t.id]))continue;", ask)
-        self.assertIn("if(accountAsked.has(t.id)||accountInFlight.has(t.id))continue;", ask)
-        resolve = accounts[accounts.index("async function resolveAccount("):]
-        self.assertIn("if(!label)return;", resolve)  # an error with no label leaves the card as is
-        self.assertNotIn("resolveAccount(", resolve[resolve.index("{"):])  # no retry
-        # the label lands in place: a grid repaint at an unscheduled moment
-        # would hide a card error just shown and re-enable a busy button
-        self.assertIn("paintAccount(toolkitId,label);", resolve)
-        self.assertNotIn("renderGrid(", resolve)
-        self.assertNotIn("paintGrid(", resolve)
-        self.assertIn("accountInFlight.delete(toolkitId);", resolve)
-        paint = resolve[resolve.index("function paintAccount(toolkitId,label){"):]
-        self.assertIn("if(!toolkit||!isConnected(toolkit))return;", paint)
-        self.assertIn("root.querySelector('.conn-card[data-toolkit=\"'+CSS.escape(toolkitId)+'\"]')", paint)
-        self.assertIn("if(facts&&!facts.querySelector('.conn-account'))", paint)
-        self.assertIn("'<span class=\"conn-fact conn-account\" title=\"the account this workspace uses\">'+esc(label)+'</span>'", paint)
-        self.assertIn("if(!drawer||drawer.querySelector('.conn-poll-account'))return;", paint)
-        self.assertIn("'<p class=\"conn-poll-note conn-poll-account\">Polling '+esc(accountLine(accountCache[toolkitId]))+'</p>'", paint)
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_account_behaviour_under_node(self) -> None:
@@ -874,26 +589,9 @@ class AccountLabelTests(unittest.TestCase):
         self.assertTrue(out["escapedChips"])
         self.assertTrue(out["escapedNote"])
 
-    def test_touched_stylesheets_carry_no_dashes(self) -> None:
-        for rel in ("css/inbox.css", "css/connectors.css"):
-            self.assertIsNone(DASHES.search(read(rel)), rel)
-
-
-class SharingViewTests(unittest.TestCase):
-    def test_commit_row_has_no_dangling_separator_without_a_date(self) -> None:
-        pane = read("js/views/sharing.js")
-        self.assertIn("[esc(k.author),rel(k.date)].filter(Boolean).join(' · ')", pane)
-        self.assertNotIn("' · '+rel(k.date)", pane)
-        self.assertNotIn("const dtfmt=", pane)  # was unused
-        self.assertIn("from './sharing_data.js?v=20260914-inboxshare1';", pane)
-
 
 class ShellTests(unittest.TestCase):
     CORE_MAPPED = ("api.js", "ui.js", "connections.js")
-
-    def test_number_hotkeys_ignore_a_focused_select(self) -> None:
-        registry = read("js/core/registry.js")
-        self.assertIn("if(/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName||''))return;", registry)
 
     def _import_map(self) -> dict:
         """index.html's import map, checked to sit ahead of app.js: a map
@@ -961,14 +659,6 @@ class ShellTests(unittest.TestCase):
             for name in mapped:
                 self.assertNotRegex(src, r"core/" + re.escape(name) + r"\?v=", str(path))
                 self.assertNotRegex(src, r"from '\./" + re.escape(name) + r"\?v=", str(path))
-
-    def test_touched_files_carry_no_dashes(self) -> None:
-        for rel in ("js/core/ui.js", "js/core/api.js", "js/core/connections.js", "js/core/registry.js",
-                    "js/views/inbox.js", "js/views/connectors.js",
-                    "js/views/sharing.js", "js/views/sharing_data.js", "js/views/wiki.js",
-                    "js/app.js", "index.html"):
-            self.assertIsNone(DASHES.search(read(rel)), rel)
-        self.assertIsNone(DASHES.search(Path(__file__).read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

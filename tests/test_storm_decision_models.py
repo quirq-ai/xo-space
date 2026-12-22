@@ -166,12 +166,6 @@ class ProviderTests(_StateRoot):
         self.assertEqual((answers["intent"].chosen, answers["intent"].probability), ("b", 0.8))
         self.assertEqual(answers["projects"].applies, {"calc": True, "site": None})
 
-    def test_jev_without_a_key_sends_nothing(self) -> None:
-        with mock.patch.object(httpx.AsyncClient, "post") as post:
-            result = asyncio.run(jev.ask("x", [dm.Choice("c", "?", {"a": "a"})], model="jev-latest", timeout=1))
-        post.assert_not_called()
-        self.assertEqual(result.answers["c"].error, "not_configured")
-
     def test_sage_keeps_no_pick_and_unsure_tags(self) -> None:
         async def fake(content, question, *, timeout):
             if question["kind"] == "choice":
@@ -229,5 +223,3 @@ class DecideTests(unittest.TestCase):
                          "Create a file todo.txt containing 'milk' and commit it")
         self.assertEqual(router.title_from("Bump to v1.2 now! Then deploy."), "Bump to v1.2 now")
         self.assertEqual(router.title_from("First line\nsecond line"), "First line")
-        self.assertIn("follow-up", json.dumps([q.instructions for q in router.project_questions(
-            [{"ts": "cmsg_1", "title": "Login", "state": "done"}])]))

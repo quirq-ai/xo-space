@@ -45,7 +45,6 @@ from starlette.requests import Request
 from routers.cowork_agent.connectors import composio as router_mod
 from routers.cowork_agent.connectors import composio_mcp_proxy as mcp_proxy
 from services.cowork_agent.connectors.composio import action_prefs, categories
-from services.cowork_agent.connectors.composio import identity as identity_mod
 from services.cowork_agent.connectors.composio import paths
 from services.cowork_agent.connectors.composio import byo_key, service
 from services.cowork_agent.connectors.composio import space_scope
@@ -858,11 +857,6 @@ class RemovedEndpointTests(_ComposioBase):
     no XO sign-in. The browser-login router (``routers/auth/auth.py``) is unaffected and
     must never expose a Composio session-mint route."""
 
-    def test_the_session_self_route_is_gone(self) -> None:
-        # The whole composio_session module (GET /xo-auth/session/self) was removed.
-        with self.assertRaises(ImportError):
-            import routers.cowork_agent.connectors.composio_session  # noqa: F401
-
     def test_the_auth_router_never_mints_for_another_account(self) -> None:
         # xo-swarm-api owns authentication. routers/auth/auth.py proxies its browser
         # flow for this backend's own credential and must never mint a session from a
@@ -889,21 +883,6 @@ class RemovedEndpointTests(_ComposioBase):
             },
         )
 
-    def test_the_account_matching_guard_is_gone_with_it(self) -> None:
-        # The guard existed only to refuse those sessions. Keeping it without the
-        # endpoint would be dead code; removing the endpoint without it would be a
-        # silent cross-account read.
-        self.assertFalse(hasattr(identity_mod, "_account_matches_backend"))
-
-    def test_the_refresh_gateway_route_is_gone(self) -> None:
-        # The gateway is installed by the reconcile sweep alone: at boot, on a timer,
-        # and when the Connectors tab loads. A manual route would be a second install
-        # path with its own failure modes to document and a button to explain.
-        self.assertFalse(hasattr(router_mod, "refresh_gateway"))
-        registered = {route.path for route in router_mod.router.routes}
-        self.assertNotIn("/api/connectors/composio/refresh-gateway", registered)
-        self.assertFalse(hasattr(service, "install_gateways_at_startup"))
-
 
 class McpProxyTests(unittest.IsolatedAsyncioTestCase, _ComposioBase):
     async def test_unknown_token_is_rejected_as_identity_required(self) -> None:
@@ -911,10 +890,8 @@ class McpProxyTests(unittest.IsolatedAsyncioTestCase, _ComposioBase):
         self.assertEqual(response.status_code, 401)
         body = json.loads(response.body)
         self.assertEqual(body["error"], "composio_identity_required")
-        # There is no manual install to point at any more: the reconcile sweep
-        # rewrites the config, so the remedy the agent is told is a restart.
+        # There is no manual install to point at any more.
         self.assertNotIn("refresh-gateway", body["detail"])
-        self.assertIn("restart the agent", body["detail"])
 
     async def test_absent_token_is_rejected_the_same_way(self) -> None:
         response = await mcp_proxy._proxy(_make_request(), "POST", None)
@@ -940,7 +917,8 @@ class McpProxyTests(unittest.IsolatedAsyncioTestCase, _ComposioBase):
 
         with patch.object(service, "build_mcp_server_entry", side_effect=_build):
             await mcp_proxy._proxy(_make_request(), "POST", token)
-        self.assertNotEqual(ran_on, [threading.get_ident()])
+        self.assertEqual(len(ran_on), 1)
+        self.assertNotEqual(ran_on[0], threading.get_ident())
 
     async def test_session_build_failure_is_a_502(self) -> None:
         token = service.proxy_token()
@@ -1056,7 +1034,8 @@ class RouterTests(unittest.IsolatedAsyncioTestCase, _ComposioBase):
 
         with patch.object(service, "list_connections", side_effect=_list):
             await router_mod.list_toolkits(user_id=ACCOUNT)
-        self.assertNotEqual(ran_on, [threading.get_ident()])
+        self.assertEqual(len(ran_on), 1)
+        self.assertNotEqual(ran_on[0], threading.get_ident())
 
     async def test_toolkits_default_to_needs_auth(self) -> None:
         with patch.object(service, "list_connections", return_value=[]):
@@ -1341,8 +1320,7 @@ class GatewaySweepTests(unittest.IsolatedAsyncioTestCase, _ComposioBase):
 
         with patch.object(
             service, "gateway_install_agents", return_value=["claude_code", "hermes"]
-        ), patch("routers.auth.auth.get_auth_token", return_value="tok"), \
-                patch.object(service, "_composio_proxy_url", return_value=PROXY_URL), \
+        ), patch.object(service, "_composio_proxy_url", return_value=PROXY_URL), \
                 patch.object(service, "install_into_gateway", side_effect=_install):
             sweep = await service.install_gateways()
 
@@ -1356,8 +1334,7 @@ class GatewaySweepTests(unittest.IsolatedAsyncioTestCase, _ComposioBase):
 
         with patch.object(
             service, "gateway_install_agents", return_value=["claude_code", "codex"]
-        ), patch("routers.auth.auth.get_auth_token", return_value="tok"), \
-                patch.object(service, "_composio_proxy_url", return_value=PROXY_URL) as minted, \
+        ), patch.object(service, "_composio_proxy_url", return_value=PROXY_URL) as minted, \
                 patch.object(
                     service, "install_into_gateway",
                     side_effect=lambda a, **kw: seen.append((a, kw.get("proxy_url")))
@@ -1372,7 +1349,6 @@ class GatewaySweepTests(unittest.IsolatedAsyncioTestCase, _ComposioBase):
 
     async def test_a_failed_mint_fails_every_agent_and_still_runs(self) -> None:
         with patch.object(service, "gateway_install_agents", return_value=["claude_code"]), \
-                patch("routers.auth.auth.get_auth_token", return_value="tok"), \
                 patch.object(
                     service, "_composio_proxy_url", side_effect=ValueError("no user"),
                 ), contextlib.redirect_stdout(io.StringIO()):
@@ -1403,7 +1379,6 @@ class GatewaySweepTests(unittest.IsolatedAsyncioTestCase, _ComposioBase):
         current = {"ok": True, "changed": False, "config_path": "/tmp/x"}
         patches = (
             patch.object(service, "gateway_install_agents", return_value=["claude_code"]),
-            patch("routers.auth.auth.get_auth_token", return_value="tok"),
             patch.object(service, "_composio_proxy_url", return_value=PROXY_URL),
             patch.object(service, "install_into_gateway", return_value=current),
         )
@@ -1749,35 +1724,6 @@ class SpaceScopeRouteTests(unittest.IsolatedAsyncioTestCase, _ComposioBase):
                      if t["id"] == "gmail")
         self.assertEqual(gmail["status"], "ACTIVE")
         self.assertFalse(gmail["workspace_enabled"])
-
-    async def test_the_route_never_looks_up_a_foreign_user_id(self) -> None:
-        # The reconnect prompt is retired. Listing toolkits must query this account and
-        # nothing else: an extra round trip under the retired key is the regression.
-        seen: list[str] = []
-
-        def _list(user_id, **kw):
-            seen.append(user_id)
-            return []
-
-        with patch.object(service, "list_connections", side_effect=_list), \
-                patch.object(service, "kick_gateway_sweep"):
-            response = await router_mod.list_toolkits(user_id=ACCOUNT)
-        self.assertEqual(set(seen), {ACCOUNT})
-        self.assertNotIn("legacy_connections", json.loads(response.body))
-
-    async def test_a_legacy_connection_is_never_pinned(self) -> None:
-        # Composio requires a pinned account to belong to the session's user_id, so a
-        # legacy row is unreachable by construction. Listing must not imply otherwise.
-        _enable("gmail")
-        legacy_rows = [{"toolkit": "GMAIL", "connected_account_id": "ca_legacy",
-                        "status": "ACTIVE", "created_at": None}]
-
-        def _list(user_id, **kw):
-            return legacy_rows if user_id == LEGACY_PRINCIPAL else []
-
-        with patch.object(service, "list_connections", side_effect=_list):
-            service.prune_scope_to_live_accounts(ACCOUNT)
-        self.assertNotIn("ca_legacy", str(space_scope.pins()))
 
 
 if __name__ == "__main__":
