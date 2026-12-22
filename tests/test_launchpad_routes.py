@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from routers.cowork_agent.bff import deploy as deploy_routes
+from services import project_management
 from services.cowork_agent.connectors.github import cli_auth
 from services.launchpad import agent, launchpad, runs
 from tests.launchpad_kit import KEY, LOGIN, TOKEN, World, make_project, remove, temp_root
@@ -463,6 +464,21 @@ class StopTests(RoutesTestCase):
                     if seen[-1]["type"] in ("done", "error", "needs"):
                         break
         self.assertEqual((seen[-1]["type"], seen[-1]["code"], seen[-1]["step"]), ("error", "cancelled", "app"))
+
+    def test_removing_the_project_ends_its_deploy_which_would_write_the_folder_back(self) -> None:
+        slow = self.root / "slow-launchpad"
+        slow.write_text(f"#!/bin/sh\nsleep 2\nexec {self.world.bin} \"$@\"\n")
+        slow.chmod(0o755)
+        os.environ["XO_LAUNCHPAD_BIN"] = str(slow)
+        with self.client.stream("POST", "/api/deploy/hello", json={"create_repo": True}) as response:
+            for line in response.iter_lines():
+                event = json.loads(line[6:]) if line.startswith("data: ") else {}
+                if event.get("step") == "app" and event.get("status") == "running":
+                    removed = self.client.portal.call(project_management.remove_project, "hello", "hello")
+                if event.get("type") in ("done", "error", "needs"):
+                    break
+        self.assertEqual((removed["removed"], event["type"], event["code"]), (True, "error", "cancelled"))
+        self.assertEqual(list(self.projects.iterdir()), [])
 
 
 class AskAgentTests(CommsTestCase):

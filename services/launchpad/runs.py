@@ -21,6 +21,7 @@ reach it on stdin.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -31,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator
 
+from services import project_management
 from services.cowork_agent import project_layout
 from services.errors import ServiceError
 from services.git_clone import scrub
@@ -431,13 +433,33 @@ async def stop_deploy(name: str) -> dict[str, Any]:
     run_ = _running(path.name, "deploy")
     if run_ is None:
         return {"stopped": False}
+    await _stop(run_)
+    return {"stopped": True, "run_id": run_.id}
+
+
+async def _stop(run_: Run) -> None:
     run_.stopping = True
     await run_.process.signal(15)
     try:
         await asyncio.wait_for(asyncio.shield(run_.task), timeout=STOP_GRACE_SECONDS)
     except asyncio.TimeoutError:
         await run_.process.terminate(2.0)
-    return {"stopped": True, "run_id": run_.id}
+
+
+@contextlib.asynccontextmanager
+async def _removing_project(name: str, _pid: str | None) -> AsyncIterator[None]:
+    """Around the erase of the project's folder: its deploy and watch end
+    first and none starts meanwhile. A deploy that went on could write its
+    deploy.json, and so the folder, back."""
+    async with _lock(name):
+        for kind in ("deploy", "watch"):
+            run_ = _live.get((name, kind))
+            if run_ is not None:
+                await _stop(run_)
+        yield
+
+
+project_management.on_removing(_removing_project)
 
 
 def sse(event: dict[str, Any]) -> str:
