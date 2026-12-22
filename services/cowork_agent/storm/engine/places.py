@@ -17,9 +17,11 @@ from services.cowork_agent.storm.review.paths import Places, cli_homes
 from services.storage.paths import quirq_state_dir
 from services.xo_structure import WORKTREES_DIRNAME, XO_DIRNAME
 
-#: The policy's role for each session role (ch 10 §5; ch 12 §3).
+#: The policy's role for each session role (ch 10 §5; ch 12 §3). The workspace
+#: coordinator works as a thread does (``presets.coordinators``), so the policy
+#: judges it as one; a project coordinator stays read-only.
 _POLICY_ROLE = {"plain": "plain", "thread": "thread", "project-coordinator": "coordinator",
-                "workspace-coordinator": "coordinator"}
+                "workspace-coordinator": "thread"}
 #: A thread's checkouts live here, inside its project (ch 13 §1).
 WORKTREES = Path(XO_DIRNAME) / WORKTREES_DIRNAME
 

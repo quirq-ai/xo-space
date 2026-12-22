@@ -93,8 +93,9 @@ WITHDRAWN_WHY: Mapping[str, str] = {
     "unanswered": f"No answer in {EXPIRY.days} days, so the agent went on without it.",
 }
 PERSON_REPLIED = "You answered in the thread."
+PERSON_WROTE = "You wrote in the chat instead."
 EXPIRED_WHY = f"No answer in {EXPIRY.days} days; the agent was told."
-#: The open items a person's message in their thread answers: an agent's
+#: The open items a person's message closes where they wrote it: an agent's
 #: asks, and a CLI's calls (a held one is denied with a note). Not a
 #: proposal (a project, a job): words can't make one.
 _ANSWERED_BY_REPLY = (f"((origin = 'agent' AND kind IN ({', '.join(repr(k) for k in sorted(ASK_KINDS))})) "
@@ -192,26 +193,24 @@ class ReviewQueue:
         return True
 
     def person_replied(self, w: link.Writes, session_id: str, *, delivery: str | None = None) -> list[str]:
-        """Withdraw what the person's thread message answers and tell each asker; a coordinator's answers nothing."""
+        """Withdraw the asks open where the person wrote, a replaced coordinator's too, and tell each asker."""
         where = w.execute("SELECT role, chat_id, thread_ts FROM sessions WHERE id = ?", (session_id,)).fetchone()
-        if where is None or where[0] in link.COORDINATOR_ROLES:
+        if where is None:
             return []
-        _role, chat_id, thread_ts = where
-        rows = w.execute(f"SELECT id, origin, title, session_id FROM review_items WHERE state = 'open' AND "
+        role, chat_id, thread_ts = where
+        coordinator = role in link.COORDINATOR_ROLES
+        rows = w.execute(f"SELECT id, origin, title, session_id, kind FROM review_items WHERE state = 'open' AND "
                          f"{_ANSWERED_BY_REPLY} AND (session_id = ? OR (chat_id = ? AND thread_ts IS ?)) ORDER BY seq",
                          (session_id, chat_id, thread_ts)).fetchall()
-        closed = [row for row in rows if self.withdraw(w, row[0], "superseded", by=link.PERSON_MESSAGE)]
-        asks: dict[str, list[tuple[str, str]]] = {}
-        for item, origin, title, asker in closed:
+        why = PERSON_WROTE if coordinator else PERSON_REPLIED
+        closed = [row for row in rows if self.withdraw(w, row[0], "superseded", by=link.PERSON_MESSAGE, why=why)]
+        asks: dict[str, list[tuple[str, str, str]]] = {}
+        for item, origin, title, asker, kind in closed:
             if origin == "agent" and asker:     # a CLI's held call hears it as its deny
-                asks.setdefault(asker, []).append((item, title))
+                asks.setdefault(asker, []).append((item, title, kind))
         for asker, items in asks.items():
-            named = "; ".join(f"{item} (“{title}”)" for item, title in items)
-            w.wake(asker, link.Wake(
-                id=f"review-replied:{items[0][0]}", priority="next", reason="review-withdrawn", origin="system",
-                delivery=delivery, text=f"The owner replied in the thread instead of on the card, so XO closed your "
-                                        f"open ask{'s' if len(items) > 1 else ''}: {named}. Their message is the "
-                                        "answer; ask again only if it doesn't settle it."))
+            w.wake(asker, link.Wake(id=f"review-replied:{items[0][0]}", priority="next", reason="review-withdrawn",
+                                    origin="system", delivery=delivery, text=_replied(items, coordinator)))
         return [row[0] for row in closed]
 
     def replace_asks(self, w: link.Writes, item_id: str) -> list[str]:
@@ -696,6 +695,24 @@ def _title(summary: str, run: Mapping[str, Any] | None, verb: str) -> str:
         return summary[:1].upper() + summary[1:]
     who = f"A sub-agent ('{run['title']}')" if run.get("title") else "A sub-agent"
     return f"{who} {verb} {summary}"
+
+
+def _replied(items: Sequence[tuple[str, str, str]], coordinator: bool) -> str:
+    """What the agent that asked is told with the person's message that closed its asks."""
+    named = "; ".join(f"{item} (“{title}”)" for item, title, _kind in items)
+    asks = f"open ask{'s' if len(items) > 1 else ''}"
+    if coordinator:
+        text = (f"The owner wrote here, so XO took your {asks} off their screen: {named}. No answer was recorded. Act "
+                "on what their message settles. Name anything it leaves open in one line of your reply, so they can "
+                "answer in words; don't ask it on a new card straight away.")
+    else:
+        text = (f"The owner replied in the thread instead of on the card, so XO closed your {asks}: {named}. Their "
+                "message is the answer; ask again only if it doesn't settle it.")
+    approvals = [item for item, _title, kind in items if kind == "approval"]
+    if approvals:
+        text += (f" Not approved: {', '.join(approvals)}. An approval is given only on its card, so if the owner still "
+                 "wants it, ask for it again.")
+    return text
 
 
 def _subject(text: Any) -> str:

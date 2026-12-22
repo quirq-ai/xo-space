@@ -10,6 +10,7 @@ from services.telemetry.query import Totals
 from services.telemetry.records import Call, Prompt, Session, Tool
 from services.telemetry.runtimes import Runtime
 from services.telemetry.store import Store
+from tests.usage_clock import frozen_today
 
 
 class ProjectQueriesTests(unittest.TestCase):
@@ -20,7 +21,8 @@ class ProjectQueriesTests(unittest.TestCase):
         self.addCleanup(self.store.db.close)
         self.addCleanup(self.store.reader().close)
         self.runtimes = [Runtime(n, None, "lines", n, n, "reported") for n in ("alpha", "beta")]
-        self.window = {"start": "2026-12-01", "end": "2026-12-03", "tz": "utc"}
+        self.enterContext(frozen_today("2026-12-03T12:00:00"))
+        self.window = {"days": 3, "tz": "utc"}             # 2026-12-01 to today, 2026-12-03
         for n in ("alpha", "beta"):
             self.store.db.execute("begin immediate")
             records = []
@@ -50,6 +52,8 @@ class ProjectQueriesTests(unittest.TestCase):
                 for native in ("root", "orphan", "untimed", "missing"):
                     self.assertEqual(new.get_session(native, window=self.window),
                                      old.get_session(native, window=self.window))
+        # the window holds the fixture's day, so the dashboards compared above are not two empty ones
+        self.assertGreater(Totals(self.store, self.runtimes).dashboard(window=self.window)["total_tokens"]["input"], 0)
         for keep in (None, {("alpha", "root")}, set()):
             combined = Usage(self.store, self.runtimes, keep)
             self.assertEqual(combined.get_session("root", window=self.window),

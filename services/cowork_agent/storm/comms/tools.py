@@ -7,8 +7,10 @@ never sees, and can never call, another's (ch 12 §2.2, §6). The lines of
 talk (ch 11 §16.1) are this table, ``ASK_TO`` and the handlers' scope
 checks: a thread asks the founder or its own coordinator (no address) and
 reaches neither the workspace nor another thread; only a project
-coordinator asks the workspace; the workspace coordinator reaches a thread
-only through a project (``forward_to_project``).
+coordinator asks the workspace. The workspace coordinator runs the Space:
+it hands the owner's words to a project (``forward_to_project``), or runs a
+project's thread tools itself with ``project`` (``WORKSPACE_PROXIED``, run
+as that project's coordinator would: ``comms/workspace.py``).
 
 **A question or a result wakes someone; a report doesn't**:
 ``ask`` wakes whom it names, ``submit_result`` wakes the coordinator,
@@ -44,6 +46,7 @@ PATH = "/mcp/space-comms"
 #: Lists in arguments are bounded (ch 12 §5).
 MAX_CITED = 8
 MAX_FETCH_IDS = 50
+MAX_SEARCH_WORDS = 8
 MAX_SHARED = 20
 MAX_OPTIONS = 4
 TITLE_MAX = 120
@@ -64,6 +67,7 @@ ASK_TITLE_MAX = 200
 WHY_MAX = 1000                  # an ask's why, a proposal's purpose
 CAPTION_MAX = 500
 SHARE_TITLE_MAX = 80            # a shared file's title, shown in place of its file name
+URL_MAX = 2000                  # a shared or submitted link
 #: What an ask's title is: the owner reads it as the headline.
 ASK_TITLE_HINT = ("In plain words: what will happen and why. Put an exact command or paths in detail.command / "
                   "detail.paths, not in the title.")
@@ -101,8 +105,8 @@ _SCHEDULE = _schema({"days": {"type": ["array", "string"], "items": _S},
 
 #: name -> (kind, description, input schema). kind: terminal | routing | read | act.
 TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
-    "post_message": ("terminal", "Post a message in this chat. This is the only way the owner reads your words here; "
-                     "keep it short.", _schema({"text": _t()}, ("text",))),
+    "post_message": ("terminal", "Post a message in this chat. This is the only way the owner reads your words here: "
+                     "as long as the answer needs, and no longer.", _schema({"text": _t()}, ("text",))),
     "reply": ("terminal", "Post in your thread. The only way the owner and the coordinator see your result.",
               _schema({"text": _t()}, ("text",))),
     "update_status": ("terminal", "Replace your thread's live checklist (✱ in progress, ○ to do, ✓ done). Notifies "
@@ -124,8 +128,9 @@ TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
                            "the work ends (a result, a failure, a quiet or stopped thread) as a request-status.",
                            _schema({"project": _t(), "note": _t(), "context_message_ids": _IDS,
                                     "ask_id": _t(ID_MAX), "ack": _t(LINE_MAX)}, ("project",))),
-    "no_such_project": ("terminal", "Tell the owner, in one short line, that the project their question names doesn't "
-                        "exist. For new work that needs a project, use propose_project.",
+    "no_such_project": ("terminal", "Tell the owner, in one short line, that the project they named doesn't exist, "
+                        "naming the closest projects there are. For new work that needs a project, use "
+                        "propose_project.",
                         _schema({"text": _t()}, ("text",))),
     "propose_project": ("terminal", "Propose a new project for work no project fits. Call list_projects first. Only "
                         "the owner can approve it; it opens an item for them and returns its id. context_message_ids must "
@@ -198,8 +203,11 @@ TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
                "coordinator reads at its next turn and in read_state. It wakes no one; when you need an answer, use "
                "ask.", _schema({"text": _t(LONG_TEXT_MAX)}, ("text",))),
     "submit_result": ("terminal", "Record what you delivered for your task, as you report it: a summary, and its "
-                      "artifacts, each a file in your working folder (path) or a commit (commit: a ref such as "
-                      "HEAD or a branch). XO takes each file's sha256 and each commit's sha itself, records them "
+                      "artifacts, each a file in your working folder (path), a link (url, with a short title) or a "
+                      "commit (commit: a ref such as HEAD or a branch). The files (but code) and links become the "
+                      "owner's artifacts: list what you made for them (a report, a page, a deployed address), not "
+                      "files you only edited or used along the way. XO takes each file's sha256 and each commit's "
+                      "sha itself, records them "
                       "with your agent, model and cost, marks your task done and wakes your coordinator. Reply in "
                       "your thread so the owner sees the result. In a scheduled run, found says whether it found "
                       "something the owner should see (true) or nothing new (false), and found_count, when the "
@@ -207,7 +215,8 @@ TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
                       _schema({"summary": _t(LONG_TEXT_MAX), "found": {"type": "boolean"},
                                "found_count": {"type": "integer", "minimum": 0},
                                "artifacts": {"type": "array", "maxItems": MAX_SHARED, "items": _schema(
-                                   {"path": _t(TEXT_MAX), "commit": _t(WORD_MAX)})}}, ("summary",))),
+                                   {"path": _t(TEXT_MAX), "url": _t(URL_MAX), "title": _t(SHARE_TITLE_MAX),
+                                    "commit": _t(WORD_MAX)})}}, ("summary",))),
     "ask": ("act", "Ask someone, which wakes them. to \"founder\" (the owner): a decision (approval), an answer "
             "(question) or something only they can do (action), with kind, title, why and detail; it returns at "
             "once with the item's id, and the answer arrives later as a new wake. With blocking false (the "
@@ -277,6 +286,10 @@ TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
                        "or after a message id.",
                        _schema({"ids": {"type": "array", "items": _S, "maxItems": MAX_FETCH_IDS}, "thread_id": _t(),
                                 "before": _t(), "after": _t(), "limit": _LIMIT})),
+    "search_messages": ("read", "This chat's messages holding every word of query (any case), newest first, on "
+                        "its timeline and in its threads, or in thread_id's alone; each with an excerpt. "
+                        "fetch_messages with its id gives the whole text.",
+                        _schema({"query": _t(WORD_MAX), "thread_id": _t(), "limit": _LIMIT}, ("query",))),
     "set_thread_resolved": ("act", "Mark a thread resolved (nothing more is owed) or reopen it.",
                             _schema({"thread_id": _t(), "resolved": {"type": "boolean"}}, ("resolved",))),
     "rename_thread": ("act", "Replace a thread's title.",
@@ -354,28 +367,40 @@ TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
                     "label, description), its default effort and whether it is the runtime's default; "
                     "default_is_last_used says the runtime's default is the model it ran last.",
                     _schema({"agent": _t(WORD_MAX)})),
-    "share_files": ("act", "Show the owner files from your working folder. Pictures (PNG, JPEG, WebP, GIF) appear "
-                    "in the conversation as pictures, several as an album; other files as cards. Share the finished "
-                    "result rather than every draft, say in the caption what the pictures show, and give each file "
-                    "a short title in plain words (titles[i] names paths[i]): it is what the owner sees in place of "
-                    "the file name.",
+    "share_files": ("act", "Show the owner files from your working folder, or links (links: a deployed site, a "
+                    "running preview, a page published elsewhere). Pictures (PNG, JPEG, WebP, GIF) appear "
+                    "in the conversation as pictures, several as an album; other files and links as cards. What "
+                    "you share (but code) is the owner's artifacts, so share what you made for them. Share the "
+                    "finished result rather than every draft, say in the caption what the pictures show, and give "
+                    "each file a short title in plain words (titles[i] names paths[i]): it is what the owner sees "
+                    "in place of the file name.",
                     _schema({"paths": {"type": "array", "items": _S, "maxItems": MAX_SHARED},
                              "titles": {"type": "array", "items": _t(SHARE_TITLE_MAX), "maxItems": MAX_SHARED,
                                         "description": "One per path, in the same order; optional."},
-                             "caption": _t(CAPTION_MAX)},
-                            ("paths",))),
+                             "links": {"type": "array", "maxItems": MAX_SHARED, "items": _schema(
+                                 {"url": _t(URL_MAX), "title": _t(SHARE_TITLE_MAX)}, ("url",))},
+                             "caption": _t(CAPTION_MAX)})),
 }
 
 _JOBS = ("create_job", "list_jobs", "cancel_job")
 _PERSONAS = ("create_persona", "list_personas")
 _TIMERS = ("wake_me", "cancel_wake", "lease", "release")
-_COORDINATOR = ("post_message", "react", "no_reply_needed", "fetch_timeline", "fetch_messages", "read_memory",
+_COORDINATOR = ("post_message", "react", "no_reply_needed", "fetch_timeline", "fetch_messages", "search_messages",
+                "read_memory",
                 "update_memory", "ask", "withdraw_ask", "list_review", "annotate_review", "read_state", *_JOBS,
                 *_PERSONAS, *_TIMERS, "handoff_note")
 #: Each role's tools (ch 12 §3; w5-w7-design W5).
+#: The project tools the workspace coordinator runs in a project it names (``project``), as that project's
+#: coordinator would; ``WORKSPACE_OPTIONAL``'s run there only when it names one.
+WORKSPACE_PROXIED = ("set_goal", "create_task", "message_thread", "stop_thread", "continue_thread",
+                     "change_thread_setup", "list_thread_sessions", "set_thread_resolved", "rename_thread",
+                     "set_thread_label", "add_todo", "update_todo", "list_todos")
+WORKSPACE_OPTIONAL = ("fetch_thread",)
+PROJECT_HINT = "The project (its folder name, as list_projects names it) this call acts in."
 ROLE_TOOLS: Mapping[str, tuple[str, ...]] = {
     "workspace-coordinator": (*_COORDINATOR, "forward_to_project", "no_such_project", "propose_project",
-                              "list_projects", "fetch_project_card", "fetch_thread"),
+                              "list_projects", "fetch_project_card", "fetch_thread", *WORKSPACE_PROXIED,
+                              "share_files", "manage_runtime", "list_models"),
     "project-coordinator": (*_COORDINATOR, "set_goal", "create_task", "message_thread", "stop_thread",
                             "continue_thread", "change_thread_setup", "list_thread_sessions", "fetch_thread",
                             "set_thread_resolved", "rename_thread", "set_thread_label", "add_todo", "update_todo",
@@ -435,6 +460,13 @@ def _listed(name: str, role: str, agents: list[str] | None, preferences: str | N
     _kind, description, schema = TOOLS[name]
     if name == "ask":                       # only whom this role reaches
         schema = {**schema, "properties": {**schema["properties"], "to": {"enum": list(ASK_TO[role])}}}
+    if role == "workspace-coordinator" and name in (*WORKSPACE_PROXIED, *WORKSPACE_OPTIONAL):
+        schema = _in_project(name, schema)
+        description += (" Optional project: without it, it reads the threads serving your requests." if name in
+                        WORKSPACE_OPTIONAL else " You call it in a project (project), as its coordinator would.")
+        if name == "create_task":
+            description += (" message_id is the owner's message it answers (here or in the project), copied there; "
+                            "leave it out for work you start yourself. Your ack is posted here.")
     if name in CHOOSES_SETUP:
         if agents:
             description += f" Runtimes now: {', '.join([f'{agents[0]} (default)', *agents[1:]])}."
@@ -443,6 +475,17 @@ def _listed(name: str, role: str, agents: list[str] | None, preferences: str | N
             description += f" The owner's preferences: {said}{'' if said.endswith(('.', '!', '?')) else '.'}"
         description += f" {SETUP_CHOICE}"
     return {"name": name, "description": description, "inputSchema": schema}
+
+
+def _in_project(name: str, schema: Mapping[str, Any]) -> dict[str, Any]:
+    """``schema`` as the workspace coordinator calls it: in a project it names."""
+    properties = {"project": {**_t(ID_MAX), "description": PROJECT_HINT}, **schema["properties"]}
+    required = [r for r in schema["required"] if not (name == "create_task" and r == "message_id")]
+    if name == "create_task":
+        properties.pop("project_ack", None)
+    if name in WORKSPACE_PROXIED:
+        required = ["project", *required]
+    return {**schema, "properties": properties, "required": required}
 
 
 def endpoint_url() -> str:

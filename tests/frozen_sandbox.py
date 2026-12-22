@@ -47,7 +47,7 @@ class Sandbox:
         self._login()
         install("claude", self.bin, scenario([], argv=[claude.version(), claude.auth_status(logged_in=True)]))
         install("codex", self.bin, scenario([], argv=[codex.version()]))
-        install("agy", self.bin, scenario([], argv=[agy.version()]))
+        install("agy", self.bin, scenario([], argv=[agy.version(), agy.login_status()]))
 
     def _login(self) -> None:
         creds = {"claudeAiOauth": {"accessToken": "fake-access", "refreshToken": "fake-refresh",

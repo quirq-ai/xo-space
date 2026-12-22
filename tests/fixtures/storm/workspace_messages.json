@@ -1,0 +1,26 @@
+{
+  "about": "Owner messages to the workspace coordinator, each labelled with what should happen (12-21). 'work' goes to the projects listed; 'answer' and 'chat' are the workspace coordinator's own, even when they name a project. Used by tests/test_storm_workspace_eval.py with a mocked decision model; a live run needs a model of your own, never the owner's.",
+  "projects": {"calc": "a calculator web app", "site": "the company website", "billing": "the billing service"},
+  "messages": [
+    {"text": "What's the status of the calc project?", "asks": "answer", "projects": []},
+    {"text": "How is the website redesign going?", "asks": "answer", "projects": []},
+    {"text": "Which project uses the most memory right now?", "asks": "answer", "projects": []},
+    {"text": "Compare how billing and calc handle errors.", "asks": "answer", "projects": []},
+    {"text": "Should we move the site to a static generator? What do you think?", "asks": "answer", "projects": []},
+    {"text": "Explain what the billing service does.", "asks": "answer", "projects": []},
+    {"text": "What did the last thread in calc deliver?", "asks": "answer", "projects": []},
+    {"text": "Plan next week's work across all projects.", "asks": "answer", "projects": []},
+    {"text": "Is anything stuck or failing in the Space?", "asks": "answer", "projects": []},
+    {"text": "How do I connect a new runtime to XO?", "asks": "answer", "projects": []},
+    {"text": "thanks, that's great", "asks": "chat", "projects": []},
+    {"text": "good morning", "asks": "chat", "projects": []},
+    {"text": "Fix the division-by-zero crash in calc.", "asks": "work", "projects": ["calc"]},
+    {"text": "Add a dark mode to the site.", "asks": "work", "projects": ["site"]},
+    {"text": "In billing, retry failed webhooks three times.", "asks": "work", "projects": ["billing"]},
+    {"text": "@calc bump the version to 1.4 and tag it.", "asks": "work", "projects": ["calc"]},
+    {"text": "Update the footer year on the site and in calc's about page.", "asks": "work", "projects": ["calc", "site"]},
+    {"text": "Run the billing tests and fix whatever fails.", "asks": "work", "projects": ["billing"]},
+    {"text": "Ship the pricing page change on the site.", "asks": "work", "projects": ["site"]},
+    {"text": "Rename the 'utils' folder in calc to 'lib' and fix the imports.", "asks": "work", "projects": ["calc"]}
+  ]
+}

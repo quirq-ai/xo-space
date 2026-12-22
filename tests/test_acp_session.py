@@ -6,6 +6,7 @@ answering what is open, questions, steering and usage."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import unittest
 
@@ -109,6 +110,84 @@ class FakeHost:
         return self.answer
 
 
+class Signed:
+    """A dialect whose login (``login_fingerprint``) a test changes; ``broken``: it can't be read."""
+
+    tool_kinds: dict = {}
+    internal_tools = frozenset()
+    steer = None
+
+    def __init__(self):
+        self.login, self.broken = "a", False
+
+    def requests(self):
+        return {}
+
+    def tool_name(self, call):
+        return call.get("name")
+
+    def invoked(self, name, args):
+        return name, args
+
+    def login_fingerprint(self):
+        if self.broken:
+            raise OSError("unreadable")
+        return self.login
+
+
+class LoginCheckTests(unittest.IsolatedAsyncioTestCase):
+    """What an ACP process signed in with is checked at each turn boundary, as
+    claude's is; a change found as a message comes holds it for a fresh one."""
+
+    async def open(self):
+        cli, dialect = FakeCli(), Signed()
+        spec = c.SessionSpec(cwd="/work", permissions=c.PermissionPolicy(mode="bypass"))
+        session = AcpSession("cse_1", spec, FakeHost(), None, cli, dialect=dialect, fingerprint="a")
+        self.addAsyncCleanup(session.close, 1)
+        await session.start("1.0", {}, identity="login")
+        return cli, dialect, session
+
+    async def events(self, session, until):
+        seen = []
+        async with asyncio.timeout(5):
+            async for event in session.events():
+                seen.append(event)
+                if isinstance(event, until):
+                    return seen
+
+    async def test_a_change_between_turns_holds_the_message_for_a_fresh_process(self):
+        cli, dialect, session = await self.open()
+        dialect.login = "b"
+        with self.assertRaises(c.RuntimeFailure) as caught:
+            await session.send(c.UserInput(text="go"))
+        self.assertEqual((caught.exception.code, caught.exception.retryable), ("credentials_changed", True))
+        notice = (await self.events(session, c.Notice))[-1]
+        self.assertEqual(notice.code, "credentials_changed")
+        self.assertEqual([m for m in cli.sent if m.get("method") == "session/prompt"], [])
+        self.assertEqual(session.state, "idle")
+
+    async def test_a_change_during_a_turn_is_reported_before_its_idle(self):
+        cli, dialect, session = await self.open()
+        await session.send(c.UserInput(text="go"))
+        await asyncio.sleep(0)
+        dialect.login = "b"
+        cli.finish()
+        seen = [type(e) for e in await self.events(session, c.SessionIdle)]
+        self.assertLess(seen.index(c.TurnFinished), seen.index(c.Notice))
+        self.assertLess(seen.index(c.Notice), seen.index(c.SessionIdle))       # the engine marks the recycle first
+
+    async def test_no_change_or_an_unreadable_one_sends_as_before(self):
+        cli, dialect, session = await self.open()
+        dialect.broken = True
+        await session.send(c.UserInput(text="go"))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        self.assertEqual(len([m for m in cli.sent if m.get("method") == "session/prompt"]), 1)
+        cli.finish()
+        seen = await self.events(session, c.SessionIdle)
+        self.assertEqual([e for e in seen if isinstance(e, c.Notice)], [])
+
+
 class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
     async def open(self, agent=None, *, host=None, models=None, interject=None, mode="ask", resume=None):
         cli = FakeCli(models=models, interject=interject)
@@ -131,6 +210,48 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
     async def settle(self):
         for _ in range(20):
             await asyncio.sleep(0)
+
+    async def test_stop_reasons_end_the_turn_as_claudes_results_do(self):
+        # claude: its max-turns result fails the turn; a refusal or an output limit in a successful result completes it
+        for reason, status in (("end_turn", "completed"), ("max_tokens", "completed"), ("refusal", "completed"),
+                               ("max_turn_requests", "failed"), ("cancelled", "interrupted")):
+            with self.subTest(reason=reason):
+                cli, session = await self.open()
+                await session.send(c.UserInput(text="go"))
+                await self.settle()
+                cli.reply(cli.prompt_id, {"stopReason": reason})
+                done = [e for e in await self.events(session, c.SessionIdle) if isinstance(e, c.TurnFinished)]
+                self.assertEqual([e.status for e in done], [status])
+                self.assertEqual(done[0].error is not None, status == "failed")
+
+    async def test_a_failed_prompt_fails_the_turn_with_no_retryable_error(self):
+        cli, session = await self.open()
+        await session.send(c.UserInput(text="go"))
+        await self.settle()
+        cli.push({"id": cli.prompt_id, "error": {"code": -32603, "message": "boom", "data": {"status": 503}}})
+        seen = await self.events(session, c.SessionIdle)
+        self.assertEqual([e for e in seen if isinstance(e, c.Error)], [])     # only a runtime marks an API failure
+        self.assertEqual([(e.status, e.error) for e in seen if isinstance(e, c.TurnFinished)], [("failed", "boom")])
+
+    async def test_a_cli_that_dies_mid_turn_is_a_crash_and_a_close_is_not(self):
+        # as claude's session: Error(process_died) first, so the engine gives the message back to try again
+        cli, session = await self.open()
+        await session.send(c.UserInput(text="go"))
+        await self.settle()
+        await cli.terminate(0)                         # the CLI exits on its own
+        seen = await self.events(session, c.SessionClosed)
+        ends = [e for e in seen if isinstance(e, (c.Error, c.TurnFinished))]
+        self.assertEqual([type(e).__name__ for e in ends], ["Error", "TurnFinished"])
+        self.assertEqual((ends[0].code, ends[0].fatal, ends[0].retryable), ("process_died", True, True))
+        self.assertEqual(ends[1].status, "failed")
+
+        cli, session = await self.open()
+        await session.send(c.UserInput(text="go"))
+        await self.settle()
+        await session.close(1)                         # XO closes it
+        seen = await self.events(session, c.SessionClosed)
+        self.assertEqual([e for e in seen if isinstance(e, c.Error)], [])
+        self.assertEqual([e.status for e in seen if isinstance(e, c.TurnFinished)], ["failed"])
 
     async def test_a_tool_titled_by_its_machine_name_gets_a_plain_title_and_target(self):
         cli, session = await self.open("grok_build")
@@ -213,10 +334,56 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.state, "running")
         self.assertEqual(len(cli.calls), 1)
 
+    async def test_a_message_sent_once_the_cli_ended_the_turn_is_refused_not_joined_to_it(self):
+        """Between a turn's end and its idle the session checks the login. A message joined to the turn
+        there was credited to a turn that had ended: nothing read it, and the engine counted it handled."""
+        cli, session = await self.open("grok_build")
+        await session.send(c.UserInput(text="go"))
+        await self.settle()
+        checked, check = asyncio.Event(), session._check_login
+        self.addCleanup(checked.set)
+
+        async def slow_at_the_end():
+            if asyncio.current_task() is session._task:
+                await checked.wait()
+            return await check()
+        session._check_login = slow_at_the_end
+        cli.finish()
+        await self.events(session, c.TurnFinished)
+        with self.assertRaises(c.RuntimeFailure) as failed:
+            await session.send(c.UserInput(text="and this"))
+        self.assertTrue(failed.exception.retryable)      # the engine keeps it for the turn's end
+        self.assertEqual(cli.calls, [])
+        checked.set()
+        await self.events(session, c.SessionIdle)
+        self.assertTrue(await session.send(c.UserInput(text="and this")))
+
     async def test_the_cli_s_current_model_is_reported_when_xo_chose_none(self):
         _cli, session = await self.open(models={"currentModelId": "grok-4.7", "availableModels": []})
         started = await self.events(session, c.SessionStarted)
         self.assertEqual(started[-1].model, "grok-4.7")
+
+    async def test_grok_reports_its_context_from_the_last_model_call_against_its_models_window(self):
+        models = {"currentModelId": "grok-4", "availableModels": [
+            {"modelId": "grok-3", "_meta": {"totalContextTokens": 131072}},
+            {"modelId": "grok-4", "_meta": {"totalContextTokens": 2000000}}]}
+        cli, session = await self.open("grok_build", models=models)
+        await session.send(c.UserInput(text="hi"))
+        await self.settle()
+        # _meta: the turn's last model call beside its sums (usage), as grok sent it
+        cli.finish({"_meta": {"inputTokens": 90000, "outputTokens": 400, "totalTokens": 90400,
+                              "usage": {"inputTokens": 170000, "outputTokens": 900, "cachedReadTokens": 80000}}})
+        done = (await self.events(session, c.TurnFinished))[-1]
+        self.assertEqual((done.usage.context_tokens, done.usage.context_window), (90400, 2000000))
+        self.assertEqual((done.usage.input, done.usage.cache_read, done.usage.output), (90000, 80000, 900))
+
+    async def test_grok_reports_no_context_without_its_models_window(self):
+        cli, session = await self.open("grok_build")
+        await session.send(c.UserInput(text="hi"))
+        await self.settle()
+        cli.finish({"_meta": {"totalTokens": 90400, "usage": {"inputTokens": 90000, "outputTokens": 400}}})
+        done = (await self.events(session, c.TurnFinished))[-1]
+        self.assertIsNone(done.usage.context_tokens)
 
     def test_usage_reads_both_spellings_of_cache_writes_and_reasoning(self):
         grok = usage_of({"inputTokens": 1000, "outputTokens": 50, "cachedReadTokens": 600,
@@ -340,6 +507,61 @@ class GrokMcpToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(grok.invoked("Use_Tool", {"tool_name": "a__b"}), ("a__b", {}))
         self.assertEqual(grok.invoked("read_file", {"tool_name": "a__b"}), ("read_file", {"tool_name": "a__b"}))
         self.assertEqual(grok.invoked("use_tool", {"tool_name": ""}), ("use_tool", {"tool_name": ""}))
+
+
+
+class CrashingCli(FakeCli):
+    """A CLI that dies as soon as it is given a prompt."""
+
+    async def write(self, data: bytes):
+        await super().write(data)
+        if self.sent[-1].get("method") == "session/prompt":
+            await self.terminate(0)
+
+
+class AcpCrashInStormTests(unittest.IsolatedAsyncioTestCase):
+    """The engine end to end: an ACP CLI that dies mid-turn gets its message back, and the next process runs it."""
+
+    async def asyncSetUp(self):
+        from tests.storm_engine_kit import Kit
+        self.kit = Kit()
+
+    async def asyncTearDown(self):
+        await self.kit.close()
+
+    async def test_a_message_whose_cli_died_mid_turn_is_delivered_again(self):
+        from services.cowork_agent.adapters.claude_code.runtime import ClaudeRuntime
+        from tests.storm_engine_kit import message
+        clis = [CrashingCli(), FakeCli()]
+        opened = []
+
+        class AcpOverFakes(ClaudeRuntime):      # the kit's runtime for describe(); its sessions are ACP ones
+            async def open(self, spec, host, *, session_id):
+                cli = clis[len(opened)]
+                # the engine's comms server needs a real runtime's MCP setup: a fake CLI starts none
+                session = AcpSession(session_id, dataclasses.replace(spec, mcp_servers=()), host, self.check(spec), cli)
+                await session.start("1.0", {}, identity="login")
+                opened.append(cli)
+                return session
+
+        kit = self.kit
+        kit.scenario([])
+        engine = await kit.boot_with(AcpOverFakes(claude_home=kit.home / ".claude"))
+        sid = await kit.session()
+        await engine.deliver(sid, message(1, "do not lose me"))
+        crashed = await kit.recorder.seen("turn.finished", session_id=sid)
+        self.assertEqual((crashed.data["status"], crashed.data["error_class"]), ("failed", "process_died"))
+        await kit.until(lambda: kit.rows("SELECT redelivery FROM wakes")[0][0] == 1)
+        def tried_again():
+            kit.clock.advance(1)                     # the backoff's timer, set once the crash is recorded
+            return len(opened) == 2 and opened[1].prompt_id is not None
+        await kit.until(tried_again)
+        prompt = next(m for m in opened[1].sent if m.get("method") == "session/prompt")
+        self.assertIn("do not lose me", json.dumps(prompt["params"]["prompt"]))
+        opened[1].finish()
+        done = await kit.recorder.seen("turn.finished", count=2, session_id=sid)
+        self.assertEqual(done.data["status"], "finished")
+        await kit.until(lambda: kit.rows("SELECT state FROM wakes")[0][0] != "queued")
 
 
 if __name__ == "__main__":

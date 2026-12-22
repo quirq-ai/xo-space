@@ -123,6 +123,7 @@ class _Block:
     items: tuple[tuple[str, str], ...] = ()                 # plan
     files: tuple[Mapping[str, Any], ...] = ()               # shared_files
     caption: str | None = None
+    links: tuple[Mapping[str, Any], ...] = ()               # shared_files: links shared with them
 
 
 @dataclass
@@ -373,7 +374,8 @@ class TurnPresenter:
         text block before it as it was."""
         shared = len([b for b in self._record if b.type == "shared_files"])
         block = _Block(f"{self.turn_id}:files{shared}", "shared_files", len(self._record),
-                       files=tuple(d.get("files") or ()), caption=d.get("caption"))
+                       files=tuple(d.get("files") or ()), caption=d.get("caption"),
+                       links=tuple(d.get("links") or ()))
         return [self._enter(block), self._finish(block)]
 
     def _turn_finished(self) -> list[Out]:
@@ -566,7 +568,8 @@ class TurnPresenter:
         elif block.type == "plan":
             view.update(header=wording.plan_header(block.items), items=_items(block.items))
         elif block.type == "shared_files":
-            view.update(header=wording.shared_header(len(block.files)), files=[dict(f) for f in block.files],
+            view.update(header=wording.shared_header(len(block.files), len(block.links)),
+                        files=[dict(f) for f in block.files], links=[dict(x) for x in block.links],
                         caption=block.caption)
         else:
             view["header"] = self._group_header(block, live=live)

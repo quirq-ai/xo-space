@@ -359,6 +359,7 @@ class Worktrees:
             rows = conn.execute(
                 f"SELECT {_ROW_COLUMNS} FROM threads t LEFT JOIN sessions s ON s.id = t.session_id "
                 "LEFT JOIN thread_git g ON g.chat_id = t.chat_id AND g.thread_ts = t.ts "
+                "LEFT JOIN chats c ON c.id = t.chat_id "
                 "WHERE t.worktree_path IS NOT NULL AND t.deleted_at IS NULL AND (:chat IS NULL OR t.chat_id = :chat) "
                 "AND (:at IS NULL OR (t.created_at, t.chat_id, t.ts) < (:at, :c, :t)) "
                 "ORDER BY t.created_at DESC, t.chat_id DESC, t.ts DESC LIMIT :n",
@@ -406,6 +407,7 @@ class Worktrees:
             row = conn.execute(
                 f"SELECT {_ROW_COLUMNS} FROM threads t LEFT JOIN sessions s ON s.id = t.session_id "
                 "LEFT JOIN thread_git g ON g.chat_id = t.chat_id AND g.thread_ts = t.ts "
+                "LEFT JOIN chats c ON c.id = t.chat_id "
                 "WHERE t.chat_id = ? AND t.ts = ? AND t.worktree_path IS NOT NULL", (chat_id, ts)).fetchone()
             return _stored_row(conn, row, _removed_at(conn, chat_id, ts))[1] if row else None
         return await self._engine().store.read(read)
@@ -656,7 +658,7 @@ def _check_ours(found: trees.Found, chat_id: str, ts: str) -> None:
 
 
 _ROW_COLUMNS = ("t.chat_id, t.ts, t.session_id, t.worktree_path, t.branch, t.base_commit, t.resolved_at, s.status, "
-                "g.state, g.checked_at, g.pr_checked_at, g.tree_detail, t.created_at")
+                "g.state, g.checked_at, g.pr_checked_at, g.tree_detail, c.retired_at, t.created_at")
 
 
 def _removed_at(conn, chat: str | None, ts: str | None = None) -> dict[tuple[str, str], tuple[str, str | None]]:
@@ -675,7 +677,7 @@ def _stored_row(conn, row: tuple, removed: dict[tuple[str, str], tuple[str, str 
     state: a tree not read yet lists as there, with ``error`` saying so."""
     from services.cowork_agent.storm.chats.rows import get_thread
     (chat_id, ts, session_id, path, branch, base, resolved_at, session_state, state, checked_at, pr_checked_at,
-     detail, _created) = row
+     detail, retired_at, _created) = row
     stored = json.loads(state) if state is not None else None
     git_view = None if stored is None else {**stored, "checked_at": checked_at, "pr_checked_at": pr_checked_at}
     thread_state = (get_thread(conn, chat_id, ts) or {}).get("state")
@@ -683,9 +685,10 @@ def _stored_row(conn, row: tuple, removed: dict[tuple[str, str], tuple[str, str 
     where = json.loads(detail) if detail else {}
     common = {"chat_id": chat_id, "thread_ts": ts, "path": path, "branch": branch, "base_commit": base,
               "thread_state": thread_state, "resolved_at": resolved_at, "git": git_view}
-    if tree is not None and not tree.get("exists") and where.get("registered") is False \
-            and where.get("folder") is False:
-        when, by = removed.get((chat_id, ts), (None, None))
+    if retired_at is not None or (tree is not None and not tree.get("exists") and where.get("registered") is False
+                                  and where.get("folder") is False):
+        # A removed project took its trees with it (its chat is retired), whatever was last read of them.
+        when, by = removed.get((chat_id, ts), (retired_at, "project" if retired_at is not None else None))
         return "removed", {**common, "removed_at": when, "removed_by": by}
     if tree is None:
         would_lose, error = None, NOT_CHECKED

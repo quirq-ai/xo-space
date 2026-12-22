@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from services.cowork_agent.adapters.opencode import model_servers
 
 PACKAGE = "@opencode/ai/providers/openai-compatible"
-UP_TIMEOUT_S = 1.5      # a loopback answer is quick; a slow one is as good as down
+UP_TIMEOUT_S = model_servers.READ_TIMEOUT_S      # as long as connecting allows; a server past it is as good as down
 OUTPUT_CAP = 8192
 DISCOVERED = {"ollama": 11434, "lmstudio": 1234, "vllm": 8000}      # the ports OpenCode's own discovery looks at
 MISSING = "{title} no longer lists {model}. Load it in {title} again, or connect the server again to update its models."

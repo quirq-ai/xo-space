@@ -39,7 +39,7 @@ class AntigravityAdapter(BaseAgentAdapter):
             )
             stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
             return {"ok": True, "version": stdout.decode().strip(),
-                    "logged_in": logged_in()}
+                    "logged_in": await asyncio.to_thread(logged_in)}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 

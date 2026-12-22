@@ -7,10 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-import shutil
-import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from fastapi import FastAPI
@@ -18,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from routers.cowork_agent.connectors import github_cli, github_pat
 from services.cowork_agent.connectors.github import cli_auth
+from tests.launchpad_kit import remove, temp_root
 
 TOKEN = "gho_existing_login_token_123"
 
@@ -29,7 +27,7 @@ def valid(scopes: str) -> dict:
 
 class ReuseTestCase(unittest.TestCase):
     def setUp(self) -> None:
-        self.root = Path(tempfile.mkdtemp(prefix="gh-reuse-test-"))
+        self.root = temp_root()
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.calls = self.root / "gh-calls"
@@ -62,7 +60,7 @@ esac
             patch.stop()
         cli_auth._existing_cache = None
         cli_auth._imported.clear()
-        shutil.rmtree(self.root, ignore_errors=True)
+        remove(self.root)
 
     def gh_calls(self) -> list[str]:
         return self.calls.read_text().splitlines() if self.calls.exists() else []

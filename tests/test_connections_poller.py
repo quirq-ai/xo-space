@@ -216,7 +216,8 @@ class SkipPathsTests(_Base):
 
         async def scenario():
             async with poller._lock("gmail"):
-                return await poller.poll_connection("gmail", force=True)
+                with patch.object(poller, "FORCE_WAIT_S", 0.01):    # not the real 25 s wait
+                    return await poller.poll_connection("gmail", force=True)
 
         out = self.run_(scenario())
         self.assertEqual(out["skipped"], "busy")

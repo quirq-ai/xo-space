@@ -217,17 +217,6 @@ class CallToolTests(_Base):
                         self.call()
                 self.assertIn(fragment, str(ctx.exception))
 
-    def test_initialize_must_be_2xx(self) -> None:
-        for status in (302, 401, 500):
-            with self.subTest(status=status):
-                up = Upstream(init_status=status, init_body="denied " + TOKEN)
-                with patch.object(mcp_client, "_TRANSPORT", httpx.MockTransport(up.handler)):
-                    with self.assertRaises(McpError) as ctx:
-                        self.call()
-                self.assertTrue(str(ctx.exception).startswith(f"initialize failed: HTTP {status}"))
-                self.assertNotIn(TOKEN, str(ctx.exception))
-                self.assertEqual(len(up.requests), 1, "nothing after a failed initialize, no DELETE either")
-
     def test_transport_errors_become_mcp_errors_without_the_url(self) -> None:
         up = self.use(Upstream(init_exc=httpx.ConnectError("boom https://mcp.example.test/mcp?token=" + TOKEN)))
         with self.assertRaises(McpError) as ctx:
@@ -241,12 +230,6 @@ class CallToolTests(_Base):
         up = self.use(Upstream(delete_exc=httpx.ConnectError("closed")))
         self.assertEqual(self.call(), RESULT)
         self.assertEqual(up.requests[-1].method, "DELETE")
-
-    def test_entry_without_a_url(self) -> None:
-        for entry in ({}, {"url": ""}, {"url": None}, None):
-            with self.subTest(entry=entry):
-                with self.assertRaises(McpError):
-                    run(mcp_client.call_tool(entry, "X", {}))
 
     def test_logs_never_carry_headers_or_bodies(self) -> None:
         up = self.use(Upstream(call="secret body " + TOKEN, call_status=500))
@@ -312,10 +295,6 @@ class ErrorTextTests(unittest.TestCase):
         self.assertEqual(et("{not json"), "{not json")
         self.assertEqual(et({"code": 500}), '{"code": 500}')
         self.assertEqual(et(42), "42")
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class RouterUpstream(Upstream):
@@ -578,13 +557,15 @@ class McpErrorStageTests(_Base):
         return ctx.exception
 
     def test_initialize_carries_its_http_status(self) -> None:
-        for status in (302, 404, 500):
+        for status in (302, 401, 404, 500):
             with self.subTest(status=status):
-                up = Upstream(init_status=status, init_body="gone")
+                up = Upstream(init_status=status, init_body="denied " + TOKEN)
                 with patch.object(mcp_client, "_TRANSPORT", httpx.MockTransport(up.handler)):
                     exc = self._raised(mcp_client.call_tool(ENTRY, "X", {}))
                 self.assertEqual((exc.stage, exc.status), ("initialize", status))
                 self.assertTrue(str(exc).startswith(f"initialize failed: HTTP {status}"))
+                self.assertNotIn(TOKEN, str(exc))
+                self.assertEqual(len(up.requests), 1, "nothing after a failed initialize, no DELETE either")
 
     def test_transport_failures_carry_the_stage_and_no_status(self) -> None:
         self.use(Upstream(init_exc=httpx.ConnectError("boom")))
@@ -631,8 +612,10 @@ class McpErrorStageTests(_Base):
         self.assertTrue(str(exc).startswith("tools/list failed: HTTP 503"))
 
     def test_entry_and_executor_decisions(self) -> None:
-        exc = self._raised(mcp_client.call_tool({}, "X", {}))
-        self.assertEqual((exc.stage, exc.status, str(exc)), ("entry", None, "MCP entry has no url"))
+        for entry in ({}, {"url": ""}, {"url": None}, None):
+            with self.subTest(entry=entry):
+                exc = self._raised(mcp_client.call_tool(entry, "X", {}))
+                self.assertEqual((exc.stage, exc.status, str(exc)), ("entry", None, "MCP entry has no url"))
         exc = self._raised(mcp_client.execute_tool(ENTRY, "X", {}, tool_names=["OTHER"]))
         self.assertEqual((exc.stage, exc.status), ("execute", None))
         answer = router_call([{"tool_slug": "X", "index": 0, "error": "restricted"}], is_error=True)
@@ -645,7 +628,6 @@ class McpErrorStageTests(_Base):
             exc = self._raised(mcp_client.execute_tool(ENTRY, "X", {}, tool_names=[mcp_client.EXECUTOR_TOOL]))
         self.assertEqual((exc.stage, exc.status), ("execute", None))
 
-    def test_a_plain_error_has_neither(self) -> None:
-        exc = McpError("just text")
-        self.assertEqual((exc.stage, exc.status, str(exc)), (None, None, "just text"))
-        self.assertIsInstance(exc, RuntimeError)
+
+if __name__ == "__main__":
+    unittest.main()

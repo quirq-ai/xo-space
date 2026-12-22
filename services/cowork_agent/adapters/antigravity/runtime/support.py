@@ -23,6 +23,11 @@ from services.cowork_agent.adapters.contract import (
 )
 
 AGENT = "antigravity"
+#: At what context size a coordinator on agy is replaced (storm W7): 40% of
+#: the window its turns report (codex's rule), on ``agy acp``, which reports
+#: the window. XO has agy compact a coordinator at 80% (``env.COMPACT_ENV``),
+#: past that point.
+REPLACE_AT = "*:40%:inferred"
 #: What agy reads in the project's main checkout while it runs in one of its
 #: worktrees: nothing (a worktree is its own project root for ``.agents/``).
 MAIN_CHECKOUT_CONFIG_PATHS: tuple[str, ...] = ()
@@ -188,6 +193,7 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...], transport: s
         "fork": f(unsupported, "agy can't fork from its command line"),
         "fork_at": f(unsupported, "agy can't fork from its command line"),
         "persist": f(unsupported, "agy keeps every conversation"),
+        "replaced_when_full": f(note="compacts at 80% of its window"),
         "output_schema": f(note="--json-schema"),
         "runs_detail": f(emulated, "a sub-agent's steps come from its own transcript", values=("lifecycle", "steps")),
         "thinking": f(emulated, "per step, from the conversation's transcript", values=("off", "summary")),
@@ -215,7 +221,7 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...], transport: s
         "tool_output_delta": f(unsupported, "agy reports a command's output once it is done"),
         "input.images": f(emulated, "agy takes text only: an image's path goes in the message for it to read"),
         "permission_parking": f(native, "XO's hook waits as long as the person needs (held 11 minutes live)"),
-        "context.replace_at": f(unsupported, "not measured: no agy transcript has recorded a compaction yet"),
+        "context.replace_at": f(unsupported, "print mode reports no context window"),
     }
     if transport == "acp":
         listed.update({
@@ -231,5 +237,6 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...], transport: s
             "update.model": f(note="session/set_config_option model, at once"),
             "update.effort": f(note="session/set_config_option thought_level, at once"),
             "output_schema": f(note="--json-schema: a session with a schema runs on print mode"),
+            "context.replace_at": f(values=(REPLACE_AT,), note="below where XO has agy compact a coordinator (80%)"),
         })
     return FeatureList(agent=AGENT, cli_version=cli_version, contract_version=CONTRACT_VERSION, features=listed)

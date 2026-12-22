@@ -1,12 +1,8 @@
-"""The previewer's version picker: /file-history + /file?commit= backend,
-floating-window UI.
+"""The previewer's version picker: the /file-history + /file?commit= backend.
 
-Backend tests drive services.cowork_agent.file_history against real git
+These tests drive services.cowork_agent.file_history against real git
 repositories under a throwaway XO_PROJECTS_ROOT — the parsing is only worth
-trusting against actual ``git log --follow`` / ``git show`` output. UI tests
-pin the source the same way test_space_wiki.py does: the previewer is a
-floating window whose header carries a version dropdown, and a picked
-version renders through the same pane as the live file.
+trusting against actual ``git log --follow`` / ``git show`` output.
 """
 
 from __future__ import annotations
@@ -18,14 +14,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-
 GIT_ENV = {
     **os.environ,
     "GIT_AUTHOR_NAME": "Test Author",
     "GIT_AUTHOR_EMAIL": "test@example.com",
     "GIT_COMMITTER_NAME": "Test Author",
     "GIT_COMMITTER_EMAIL": "test@example.com",
+    # A developer's own gitconfig (commit.gpgsign, hooks) must not reach the fixture.
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
 }
 
 
@@ -262,77 +259,6 @@ class ReadFileAtCommitTests(RepoFixture):
         out = read_file_at_commit("demo", "big.md", head, max_chars=100)
         self.assertTrue(out["truncated"])
         self.assertEqual(out["content"], body[:100])
-
-
-class FileHistoryRouteTests(unittest.TestCase):
-    def test_history_route_is_registered_with_the_response_model(self) -> None:
-        from routers.cowork_agent.bff.xo_projects import (
-            FileHistoryResponse,
-            router,
-        )
-
-        routes = {r.path: r for r in router.routes}
-        self.assertIn("/api/xo-projects/{project_id}/file-history", routes)
-        route = routes["/api/xo-projects/{project_id}/file-history"]
-        self.assertIs(route.response_model, FileHistoryResponse)
-
-    def test_file_route_serves_versions_and_the_diff_route_is_gone(self) -> None:
-        import inspect
-
-        from routers.cowork_agent.bff.xo_projects import project_file, router
-
-        params = inspect.signature(project_file).parameters
-        self.assertIn("commit", params)
-        self.assertIn("commit_path", params)
-        self.assertNotIn(
-            "/api/xo-projects/{project_id}/file-diff",
-            {r.path for r in router.routes},
-        )
-
-
-class PreviewWindowUITests(unittest.TestCase):
-    def test_previewer_floats_instead_of_docking(self) -> None:
-        css = (ROOT / "space_ui" / "css" / "preview.css").read_text(encoding="utf-8")
-        js = (ROOT / "space_ui" / "js" / "core" / "preview.js").read_text(encoding="utf-8")
-        # A floating window has its own frame and can be moved and resized;
-        # the drawer's edge-slide is gone.
-        self.assertIn("resize:both", css)
-        self.assertIn("box-shadow", css)
-        self.assertNotIn("translateX(102%)", css)
-        self.assertIn("setPointerCapture", js)
-        self.assertIn("is-dragging", css)
-
-    def test_version_dropdown_replaces_the_graph_button(self) -> None:
-        index = (ROOT / "space_ui" / "index.html").read_text(encoding="utf-8")
-        js = (ROOT / "space_ui" / "js" / "core" / "preview.js").read_text(encoding="utf-8")
-        self.assertIn('<select id="preview-version"', index)
-        self.assertNotIn('id="preview-graph"', index)
-        self.assertNotIn('id="preview-history"', index)
-        self.assertIn("/file-history?relative_path=", js)
-        self.assertNotIn("space:focus-project", js)
-
-    def test_picked_versions_render_through_the_same_pane(self) -> None:
-        js = (ROOT / "space_ui" / "js" / "core" / "preview.js").read_text(encoding="utf-8")
-        css = (ROOT / "space_ui" / "css" / "preview.css").read_text(encoding="utf-8")
-        # A version is fetched from /file with commit (+commit_path across
-        # renames) and painted by the one render() the live file uses; the
-        # old expandable-diff machinery is gone entirely.
-        self.assertIn("&commit=", js)
-        self.assertIn("commit_path=", js)
-        self.assertIn("Current version", js)
-        for gone in ("pv-diff", "pv-gd", "wordMerge", "file-diff", "pv-commit"):
-            self.assertNotIn(gone, js)
-            self.assertNotIn(gone, css)
-        self.assertIn("#preview-version", css)
-
-    def test_cache_stamps_were_bumped_for_this_change(self) -> None:
-        index = (ROOT / "space_ui" / "index.html").read_text(encoding="utf-8")
-        app = (ROOT / "space_ui" / "js" / "app.js").read_text(encoding="utf-8")
-        for stale in ("20260816-preview1", "20260825-rename1",
-                      "20260827-float1", "20260827-explore1",
-                      "20260827-richdiff1", "20260827-redline1"):
-            self.assertNotIn(f"css/preview.css?v={stale}", index)
-            self.assertNotIn(f"core/preview.js?v={stale}", app)
 
 
 if __name__ == "__main__":

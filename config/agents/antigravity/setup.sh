@@ -12,10 +12,9 @@
 # script (no `agent.sh`) and no channels — the `agy` CLI is invoked
 # directly by the adapter via subprocess, like claude_code.
 #
-# Auth model: agy uses a consumer Google OAuth *token file*
-# (~/.gemini/antigravity-cli/antigravity-oauth-token), self-refreshing.
-# There is NO headless `agy login`; first-time login is an interactive
-# browser flow. This script only reports login state so a logged-out
+# Auth model: agy keeps its own Google sign-in (self-refreshing) and says
+# whether it holds one (`agy login --status`). First-time login is a browser
+# flow (`agy login`). This script only reports login state so a logged-out
 # workspace surfaces in the boot log (and the adapter surfaces it at
 # chat time + on /models/status), mirroring claude_code's login guard.
 # ==============================================================
@@ -26,7 +25,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 ENV_FILE="$REPO_ROOT/.env"
 AGY_HOME="$HOME/.gemini/antigravity-cli"
-TOKEN_FILE="$AGY_HOME/antigravity-oauth-token"
 STATE_FILE="$AGY_HOME/jetski_state.pbtxt"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
@@ -83,43 +81,18 @@ check_agy_cli() {
 }
 
 # ==============================================================
-# Step 3 — Login state report. There is no headless `agy login`, so we
-# cannot log the user in here; we only detect + report so the state is
-# visible in the boot log. The token is usable when it exists and holds a
-# refresh_token (agy self-refreshes) or an unexpired access_token.
+# Step 3 — Login state report, asked of agy itself (`agy login --status`,
+# agy 1.5.28+). We cannot log the user in here; we only report it so the
+# state is visible in the boot log.
 # ==============================================================
 check_login() {
-    if [ ! -f "$TOKEN_FILE" ]; then
-        log_warn "antigravity is LOGGED OUT ($TOKEN_FILE absent) — chat will error and /models/status will report 'error' until you run \`agy\` once interactively to complete Google sign-in."
+    if ! command -v agy >/dev/null 2>&1; then
         return 0
     fi
-    # Best-effort usability check without leaking secret values.
-    if command -v python3 >/dev/null 2>&1; then
-        local state
-        state="$(python3 - "$TOKEN_FILE" <<'PY' 2>/dev/null
-import json, sys, datetime
-try:
-    d = json.load(open(sys.argv[1]))
-    t = d.get("token") or {}
-    if t.get("refresh_token"):
-        print("ok"); sys.exit()
-    exp = t.get("expiry")
-    if t.get("access_token") and isinstance(exp, str):
-        e = datetime.datetime.fromisoformat(exp.replace("Z", "+00:00"))
-        print("ok" if e > datetime.datetime.now(datetime.timezone.utc) else "expired")
-    else:
-        print("ok" if t.get("access_token") else "invalid")
-except Exception:
-    print("invalid")
-PY
-)"
-        case "$state" in
-            ok)      log_success "antigravity login token present and usable" ;;
-            expired) log_warn "antigravity token present but access_token expired and no refresh_token — re-run \`agy\` interactively" ;;
-            *)       log_warn "antigravity token file unreadable/invalid ($state) — re-run \`agy\` interactively" ;;
-        esac
+    if AGY_CLI_DISABLE_AUTO_UPDATE=true agy login --status >/dev/null 2>&1; then
+        log_success "antigravity is signed in"
     else
-        log "antigravity token file present ($TOKEN_FILE)"
+        log_warn "antigravity is not signed in (or agy couldn't verify it) — sign in from XO, or run \`agy login\`"
     fi
 }
 

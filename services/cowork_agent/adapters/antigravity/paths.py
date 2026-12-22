@@ -10,7 +10,7 @@ importers that run before the registry is warm.
 Layout (verified against agy v1.1.2):
 
     ROOT/
-    ├── antigravity-oauth-token                     consumer OAuth creds (mode 600)
+    ├── antigravity-oauth-token[-unified]           its Google sign-in (mode 600; -unified from 1.6); ask agy (login --status)
     ├── settings.json                               {trustedWorkspaces, …}
     ├── brain/<conversation-uuid>/                  per-conversation engine state
     │   └── .system_generated/logs/

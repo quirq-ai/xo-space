@@ -31,15 +31,20 @@ DESIGN = {
     "workspace-coordinator": {"post_message", "react", "no_reply_needed", "forward_to_project", "no_such_project",
                               "propose_project", "list_projects", "fetch_project_card", "fetch_thread", "fetch_timeline",
                               "read_memory", "update_memory", "ask", "withdraw_ask", "list_review",
-                              "annotate_review", "fetch_messages", "read_state", "handoff_note", *JOBS, *PERSONAS,
-                              *TIMERS},
+                              "annotate_review", "fetch_messages", "search_messages", "read_state", "handoff_note",
+                              *JOBS, *PERSONAS, *TIMERS,
+                              # 12-21: it runs a project's thread tools in the project it names, as its coordinator.
+                              "set_goal", "create_task", "message_thread", "stop_thread", "continue_thread",
+                              "change_thread_setup", "list_thread_sessions", "set_thread_resolved", "rename_thread",
+                              "set_thread_label", "add_todo", "update_todo", "list_todos", "share_files",
+                              "manage_runtime", "list_models"},
     "project-coordinator": {"post_message", "react", "no_reply_needed", "create_task", "message_thread",
                             "stop_thread", "continue_thread", "change_thread_setup", "list_thread_sessions",
                             "fetch_thread", "fetch_timeline",
                             "set_thread_resolved", "read_memory", "update_memory", "ask", "withdraw_ask",
                             "list_review", "annotate_review", "add_todo", "update_todo", "list_todos",
-                            "fetch_messages", "rename_thread", "set_thread_label", "set_goal", "read_state", *JOBS,
-                            *PERSONAS, *TIMERS, "handoff_note", "manage_runtime", "list_models"},
+                            "fetch_messages", "search_messages", "rename_thread", "set_thread_label", "set_goal",
+                            "read_state", *JOBS, *PERSONAS, *TIMERS, "handoff_note", "manage_runtime", "list_models"},
     "thread": {"reply", "update_status", "report", "submit_result", "react", "no_reply_needed", "ask", "fetch_thread",
                "fetch_timeline", "set_thread_resolved", "read_memory", "withdraw_ask", "add_todo",
                "update_todo", "list_todos", "share_files", "fetch_messages", "rename_thread", "set_thread_label",
@@ -138,7 +143,7 @@ class TokenTests(CommsTestCase):
         self.assertEqual((await self.http.get(tools.PATH)).status_code, 405)
 
 
-class RoleTests(CommsTestCase):
+class RoleTableTests(unittest.TestCase):
     def test_the_tool_table_is_the_designs(self) -> None:
         self.assertEqual({role: set(names) for role, names in tools.ROLE_TOOLS.items()}, DESIGN)
         self.assertEqual(tools.terminal_tools("plain"), ())
@@ -155,6 +160,8 @@ class RoleTests(CommsTestCase):
                 self.assertTrue(named)
                 self.assertLessEqual(named, set(tools.ROLE_TOOLS[role]))
 
+
+class RoleTests(CommsTestCase):
     async def test_each_role_sees_and_can_call_only_its_tools(self) -> None:
         await self.boot()
         chat = await self.project()
@@ -306,8 +313,10 @@ class LinesOfTalkTests(CommsTestCase):
         self.assertEqual(self.rows("SELECT kind, cause, from_session, to_session FROM hops WHERE id = ?",
                                    (answered["hop_id"],)), [("answer", asked["hop_id"], ws, self.pc)])
         self.assertEqual(self.rows("SELECT state FROM hops WHERE id = ?", (asked["hop_id"],)), [("answered",)])
-        # The workspace reaches a thread only through its project: it can read one serving its request, no more.
-        self.assertFalse(set(await self.tool_names(ws_token)) & {"message_thread", "create_task"})
+        # 12-21: the workspace also runs a project's thread tools itself, naming the project.
+        listed = {t["name"]: t for t in (await self.rpc(ws_token, "tools/list")).json()["result"]["tools"]}
+        for name in ("message_thread", "create_task"):
+            self.assertIn("project", listed[name]["inputSchema"]["required"])
 
     async def test_forwarding_copies_the_owners_words_and_carries_the_path(self) -> None:
         workspace = await self.chats.workspace()
@@ -943,6 +952,31 @@ class WorkToolTests(CommsTestCase):
         cleared = await self.call(self.thread_token, "set_thread_label", label=None)
         self.assertIsNone(cleared["label"])
 
+    async def test_a_coordinator_searches_its_chats_messages_newest_first(self) -> None:
+        await self.call(self.thread_token, "reply", text="The staging URL is staging.example.test.")
+        await self.owner_message(self.chat, "Use the STAGING url for the demo, not 100%_live.")
+        long = await self.owner_message(self.chat, "a " * 400 + "Launch on March 3." + " b" * 400)
+        found = await self.call(self.pc_token, "search_messages", query="staging url")
+        self.assertEqual([m["text"] for m in found["messages"]],     # every word, any case, timeline and threads
+                         ["Use the STAGING url for the demo, not 100%_live.", "The staging URL is staging.example.test."])
+        self.assertEqual(found["messages"][1]["thread_ts"], self.ts)
+        self.assertFalse(found["has_more"])
+        in_thread = await self.call(self.pc_token, "search_messages", query="staging", thread_id=self.ts)
+        self.assertEqual([m["thread_ts"] for m in in_thread["messages"]], [self.ts])
+        self.assertTrue((await self.call(self.pc_token, "search_messages", query="url", limit=1))["has_more"])
+        # LIKE's own wildcards are only text: "%_" matches the one message that holds it
+        self.assertEqual(len((await self.call(self.pc_token, "search_messages", query="100%_"))["messages"]), 1)
+        self.assertEqual((await self.call(self.pc_token, "search_messages", query="0%l"))["messages"], [])
+        [excerpt] = (await self.call(self.pc_token, "search_messages", query="march"))["messages"]
+        self.assertEqual(excerpt["id"], long["id"])
+        self.assertIn("Launch on March 3.", excerpt["text"])
+        self.assertTrue(excerpt["text"].startswith("…") and excerpt["text"].endswith("…"))
+        self.assertLess(len(excerpt["text"]), 310)
+        self.assertIn("at most 8 words", await self.refused(self.pc_token, "search_messages",
+                                                            query=" ".join(f"w{i}" for i in range(9))))
+        self.assertIn("no thread", await self.refused(self.pc_token, "search_messages", query="x",
+                                                      thread_id="cmsg_nope"))
+
     async def test_the_workspace_reads_every_project(self) -> None:
         (self.kit.projects / "other").mkdir()
         ws_token = await self.token(await self.coordinator(await self.chats.workspace()))
@@ -1000,17 +1034,13 @@ class SchemaLimitTests(unittest.TestCase):
     READS = re.compile(r'a\.(text|ids)\(t\.args, "(\w+)"[^)]*?(?:limit=([\w.]+))?\)')
 
     def test_every_tool_takes_effort_in_one_shape(self) -> None:
-        import inspect
-
         from services.cowork_agent.adapters.contract import EFFORT_ID_MAX, EFFORT_ID_PATTERN
-        from services.cowork_agent.storm.comms import talk
         taking = sorted(tool for tool, (_k, _d, schema) in tools.TOOLS.items() if "effort" in schema["properties"])
         self.assertEqual(taking, ["change_thread_setup", "continue_thread", "create_job", "create_task"])
         for tool in taking:
             with self.subTest(tool=tool):
                 prop = tools.TOOLS[tool][2]["properties"]["effort"]
                 self.assertEqual((prop.get("pattern"), prop.get("maxLength")), (EFFORT_ID_PATTERN, EFFORT_ID_MAX))
-        self.assertNotIn('a.text(t.args, "effort"', inspect.getsource(talk))
 
     def test_each_argument_states_the_limit_its_handler_checks(self) -> None:
         import inspect
@@ -1021,7 +1051,9 @@ class SchemaLimitTests(unittest.TestCase):
         # The functions a handler hands its arguments to, each read the same way.
         parts = {"ask": (owner._to_founder, talk.to_coordinator, talk.to_workspace), "set_goal": (work._close_goal,)}
         checked = 0
-        for tool, part in ((tool, p) for tool, h in HANDLERS.items() for p in (h, *parts.get(tool, ()))):
+        # A handler the workspace also runs in a project is read as itself (``workspace.wrap``).
+        for tool, part in ((tool, inspect.unwrap(p)) for tool, h in HANDLERS.items()
+                           for p in (h, *parts.get(tool, ()))):
             props = tools.TOOLS[tool][2]["properties"]
             for reader, key, limit in self.READS.findall(inspect.getsource(part)):
                 expected = (eval(limit, part.__globals__) if limit         # noqa: S307 - a constant's name
@@ -1032,9 +1064,6 @@ class SchemaLimitTests(unittest.TestCase):
                 checked += 1
         self.assertGreater(checked, 50)
         self.assertEqual(tools.MEMORY_VERSION_MAX, memory.VERSION_HEX)
-
-    def test_only_a_question_takes_options(self) -> None:
-        self.assertIn("only a question takes options", tools.TOOLS["ask"][1])
 
 
 class WorkspaceRequestTests(CommsTestCase):
@@ -1174,10 +1203,6 @@ class FixedListingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(one["description"].replace("a0 (default), a1", "…"),
                          other["description"].replace("b0 (default), b1, b2, b3, b4", "…"))
         self.assertEqual(one["inputSchema"], other["inputSchema"])
-        self.assertTrue(one["description"].endswith(
-            "Runtimes now: a0 (default), a1. Call list_models(agent) for a runtime's models and efforts. model and "
-            "effort are optional: left out, the thread runs on that runtime's default; a choice the runtime lacks is "
-            "refused with its choices."), one["description"])
         props, required = one["inputSchema"]["properties"], one["inputSchema"]["required"]
         for name in ("agent", "model"):
             self.assertEqual(props[name], {"type": "string", "maxLength": tools.WORD_MAX})
@@ -1192,12 +1217,6 @@ class FixedListingTests(unittest.IsolatedAsyncioTestCase):
         description = (await self.create_task(chats))["description"]
         self.assertIn("Runtimes now: a (default), b. The owner's preferences: Refactors on b. Call list_models(agent)",
                       description)
-
-    def test_plain_role_has_list_models(self) -> None:
-        for role in ("project-coordinator", "thread", "plain"):
-            self.assertIn("list_models", tools.ROLE_TOOLS[role])
-        self.assertNotIn("list_models", tools.ROLE_TOOLS["workspace-coordinator"])
-        self.assertEqual(tools.kind("list_models"), "read")
 
 
 class LiveCatalogTests(CommsTestCase):
@@ -1306,3 +1325,112 @@ class LiveCatalogTests(CommsTestCase):
         with mock.patch.object(type(runtime), "features", return_value=last_used):
             listed = await self.call(self.pc_token, "list_models", agent=AGENT)
         self.assertTrue(listed["default_is_last_used"])
+
+
+class WorkspaceInProjectTests(CommsTestCase):
+    """12-21: the workspace coordinator runs a project's thread tools in the
+    project it names, as that project's coordinator would
+    (``comms/workspace.py``): the same checks and records, both calls
+    recorded, and the owner's request followed back to the workspace."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        await self.boot()
+        self.chat = await self.project()
+        self.pc = await self.coordinator(self.chat)
+        self.workspace = await self.chats.workspace()
+        self.ws = await self.coordinator(self.workspace)
+        self.ws_token = await self.token(self.ws)
+
+    async def _start(self, text: str = "Add dark mode to demo") -> tuple[dict, dict]:
+        said = await self.owner_message(self.workspace, text)
+        started = await self.call(self.ws_token, "create_task", project="demo", message_id=said["id"],
+                                  title="Dark mode", instructions="Add a dark theme.", ack="Started in demo.",
+                                  **CHOICE)
+        return said, started
+
+    async def test_it_starts_a_thread_in_a_project_that_serves_the_owners_request(self) -> None:
+        said, started = await self._start()
+        self.assertEqual(started["project"], "demo")
+        # The thread is the project's, anchored on a copy of the owner's message with its true author.
+        [(anchor_chat, author, text, via)] = self.rows(
+            "SELECT chat_id, author_kind, text, json_extract(extra, '$.forwarded_from.via') FROM messages "
+            "WHERE id = ?", (started["thread_id"],))
+        self.assertEqual((anchor_chat, author, text, json.loads(via)), (self.chat["id"], "owner", said["text"],
+                                                                        ["workspace"]))
+        [(brief_from, instructions)] = self.rows("SELECT from_session, note FROM hops WHERE id = ?",
+                                                 (started["hop_id"],))
+        self.assertEqual(brief_from, self.pc)
+        self.assertTrue(instructions.startswith("Briefed by the workspace coordinator"))
+        # The owner's request follows the thread, so its outcome comes back to the workspace.
+        self.assertEqual(self.rows("SELECT id, state, message_id FROM workspace_requests"),
+                         [(started["hop_id"], "open", said["id"])])
+        self.assertEqual(self.rows("SELECT chat_id, thread_ts FROM workspace_request_threads"),
+                         [(self.chat["id"], started["thread_id"])])
+        # The project hears it from XO; the owner gets the ack here.
+        self.assertIn(("system", "The workspace coordinator started a thread here: “Dark mode”."), self.rows(
+            "SELECT author_kind, text FROM messages WHERE chat_id = ? AND thread_ts IS NULL", (self.chat["id"],)))
+        self.assertEqual(self.rows("SELECT text FROM messages WHERE chat_id = ? AND author_kind = 'agent'",
+                                   (self.workspace["id"],)), [("Started in demo.",)])
+        # Both calls are recorded: the project coordinator's, made for the workspace, and the workspace's own.
+        calls = [json.loads(d) for (d,) in self.rows(
+            "SELECT data FROM events WHERE type = 'comms.call' AND json_extract(data, '$.tool') = 'create_task'")]
+        self.assertEqual(sorted((c["role"], c.get("acting_for"), c.get("project")) for c in calls),
+                         [("project-coordinator", self.ws, None), ("workspace-coordinator", None, "demo")])
+
+    async def test_a_retried_start_is_the_same_task_and_copies_nothing_twice(self) -> None:
+        said, started = await self._start()
+        again = await self.call(self.ws_token, "create_task", project="demo", message_id=said["id"],
+                                title="Dark mode", instructions="Add a dark theme.", ack="Started in demo.", **CHOICE)
+        self.assertEqual((again["task_id"], again.get("repeated")), (started["task_id"], True))
+        self.assertEqual(self.rows("SELECT count(*) FROM messages WHERE chat_id = ? AND author_kind = 'owner'",
+                                   (self.chat["id"],)), [(1,)])
+        self.assertEqual(self.rows("SELECT count(*) FROM workspace_requests"), [(1,)])
+
+    async def test_work_it_starts_itself_is_anchored_on_its_own_line(self) -> None:
+        started = await self.call(self.ws_token, "create_task", project="demo", title="Tidy the README",
+                                  instructions="Fix the broken links.", **CHOICE)
+        [(author, text)] = self.rows("SELECT author_id, text FROM messages WHERE id = ?", (started["thread_id"],))
+        self.assertEqual((author, text), ("workspace-coordinator",
+                                          "The workspace coordinator started a thread here: “Tidy the README”."))
+        self.assertEqual(self.rows("SELECT count(*) FROM workspace_requests"), [(0,)])
+
+    async def test_it_steers_and_lists_a_projects_threads(self) -> None:
+        said, started = await self._start()
+        listed = await self.call(self.ws_token, "list_thread_sessions", project="demo")
+        self.assertIn(started["thread_id"], json.dumps(listed))
+        more = await self.owner_message(self.workspace, "Make the dark mode the default")
+        sent = await self.call(self.ws_token, "message_thread", project="demo", thread_id=started["thread_id"],
+                               context_message_ids=[more["id"]])
+        self.assertEqual(sent["thread_id"], started["thread_id"])
+        self.assertEqual(self.rows("SELECT count(*) FROM workspace_requests"), [(2,)])
+        fetched = await self.call(self.ws_token, "fetch_thread", project="demo", thread_id=started["thread_id"])
+        self.assertEqual(fetched["thread_id"], started["thread_id"])
+
+    async def test_it_needs_a_real_project_and_cites_only_its_chat_or_that_projects(self) -> None:
+        said = await self.owner_message(self.workspace, "Add dark mode")
+        self.assertIn("no project 'nope'", await self.refused(
+            self.ws_token, "create_task", project="nope", message_id=said["id"], title="x", instructions="x"))
+        other = await self.project("other")
+        elsewhere = await self.owner_message(other, "not yours to cite")
+        self.assertIn("There is no message", await self.refused(
+            self.ws_token, "create_task", project="demo", message_id=elsewhere["id"], title="x", instructions="x"))
+        self.assertIn("is not a tool for", await self.refused(await self.token(self.pc), "share_files", paths=["a"]))
+
+    async def test_a_founder_stop_of_the_project_coordinator_holds_the_workspaces_calls_there(self) -> None:
+        from services.cowork_agent.storm.control import founder
+        said = await self.owner_message(self.workspace, "Add dark mode")
+        await founder.stop(self.kit.engine, "coordinator", self.chat["id"])
+        refused = await self.refused(self.ws_token, "create_task", project="demo", message_id=said["id"],
+                                     title="x", instructions="x", **CHOICE)
+        self.assertTrue(refused.startswith("Stopped by the founder at "), refused)
+        self.assertEqual(self.rows("SELECT count(*) FROM threads"), [(0,)])
+        self.assertEqual(self.rows("SELECT count(*) FROM messages WHERE chat_id = ?", (self.chat["id"],)), [(0,)])
+
+    async def test_the_tools_name_their_project_only_for_the_workspace(self) -> None:
+        listed = {t["name"]: t for t in tools.tools_for("workspace-coordinator")}
+        self.assertEqual(listed["create_task"]["inputSchema"]["required"], ["project", "title", "instructions"])
+        self.assertNotIn("project_ack", listed["create_task"]["inputSchema"]["properties"])
+        self.assertNotIn("project", listed["fetch_thread"]["inputSchema"]["required"])
+        project = {t["name"]: t for t in tools.tools_for("project-coordinator")}
+        self.assertNotIn("project", project["create_task"]["inputSchema"]["properties"])

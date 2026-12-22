@@ -7,7 +7,7 @@ import contextlib
 import logging
 from pathlib import Path
 
-from services.cowork_agent.acp.transport import AcpConnection
+from services.cowork_agent.acp.transport import AcpConnection, AcpResponseError
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.opencode import local_models
 from services.cowork_agent.adapters.opencode.runtime.config import session_config, write_config
@@ -57,6 +57,7 @@ async def _list(binary: str, cwd: str, env: dict[str, str]) -> list[c.ModelInfo]
     rpc = AcpConnection(process, on_update=lambda method, params: None, on_request=_refuse)
     opened: dict = {}
     per_model: dict[str, tuple[c.EffortOption, ...] | None] = {}
+    refused: set[str] = set()
     try:
         started = asyncio.get_running_loop().time()
         async with asyncio.timeout(TIMEOUT_S):
@@ -69,15 +70,23 @@ async def _list(binary: str, cwd: str, env: dict[str, str]) -> list[c.ModelInfo]
         try:
             async with asyncio.timeout_at(deadline):
                 for model in found:
-                    reply = await rpc.call("session/set_config_option", dict(sessionId=opened.get("sessionId"),
-                                                                              configId="model", value=model.id), timeout=None)
+                    try:
+                        reply = await rpc.call("session/set_config_option", dict(sessionId=opened.get("sessionId"),
+                                                                                  configId="model", value=model.id),
+                                               timeout=None)
+                    except AcpResponseError as error:
+                        # listed but not selectable (a free model withdrawn upstream): no session could run it,
+                        # so it is left out instead of failing the whole list
+                        logger.warning("opencode models probe: %s was refused (%s), left out", model.id, error.message)
+                        refused.add(model.id)
+                        continue
                     selected = reply.get("configOptions") if isinstance(reply, dict) else None
                     if (option(selected, "model") or {}).get("currentValue") == model.id:
                         per_model[model.id] = effort_options(selected)
         except TimeoutError:
             logger.warning("opencode models probe hit its %ss cap: %d of %d models' efforts not read (kept as "
                            "unknown)", MAX_PROBE_S, len(found) - len(per_model), len(found))
-        return _models(options, per_model)
+        return [m for m in _models(options, per_model) if m.id not in refused]
     finally:
         if opened:
             with contextlib.suppress(c.RuntimeFailure, TimeoutError):     # the list is already read

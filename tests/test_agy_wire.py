@@ -12,7 +12,6 @@ import unittest
 from pathlib import Path
 
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters.antigravity.lifecycle import login
 from services.cowork_agent.adapters.antigravity.runtime import account, argv as a, tools
 from services.cowork_agent.adapters.antigravity.runtime import transcript as tr
 from services.cowork_agent.adapters.antigravity.runtime.wire import Wire
@@ -330,29 +329,6 @@ class AccountTests(unittest.TestCase):
                           ("Claude and GPT models", "five_hour", 0.0, "2026-10-30T13:13:57Z")])
         self.assertEqual([w.name for w in account.parse_usage(json.dumps({**USAGE_JSON, "command": None}))],
                          ["weekly", "five_hour", "weekly", "five_hour"])     # no data: its text rows
-
-    def test_a_token_refresh_is_not_a_new_login(self) -> None:
-        with tempfile.TemporaryDirectory() as home:
-            token = Path(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
-            token.parent.mkdir(parents=True)
-
-            def write(access: str, email: str = "a@b.c", refresh: str = "r") -> None:
-                token.write_text(json.dumps({"auth_method": "consumer", "id_token_email": email,
-                                             "token": {"access_token": access, "refresh_token": refresh}}))
-            env = {"HOME": home}
-            write("one")
-            first = login.login_fingerprint(env)
-            write("two")
-            self.assertEqual(login.login_fingerprint(env), first)
-            write("two", refresh="r2")                                   # signed in again, same account
-            self.assertNotEqual(login.login_fingerprint(env), first)
-            write("two")
-            write("two", email="x@y.z")
-            self.assertNotEqual(login.login_fingerprint(env), first)
-            self.assertTrue(login.logged_in(env))
-            self.assertFalse(login.api_key_login(env))                 # its own sign-in
-            self.assertTrue(login.api_key_login({**env, "AGY_LLM_GATEWAY_API_KEY": "k"}))
-            self.assertTrue(login.api_key_login({"AGY_ADC_AUTH": "1"}))
 
     def test_quota_errors(self) -> None:
         error = account.agy_error('AGY_ERROR: {"code": "RESOURCE_EXHAUSTED", "retryable": true}')

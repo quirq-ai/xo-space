@@ -42,6 +42,7 @@ from typing import Any, Mapping
 
 from services.cowork_agent.scopes import VisualizerScope
 from services.cowork_agent.storm import jobs as storm_jobs
+from services.cowork_agent.storm import made as made_mod
 from services.cowork_agent.storm.chats import lifecycle, memory, recycle, requests, rows
 from services.cowork_agent.storm.chats import shared as shared_files
 from services.cowork_agent.storm.comms import args as a
@@ -56,6 +57,7 @@ from services.cowork_agent.storm.comms.tools import (
     LONG_TEXT_MAX,
     MAX_SHARED,
     SHARE_TITLE_MAX,
+    URL_MAX,
     SHORT_TEXT_MAX,
     TEXT_MAX,
     TIME_MAX,
@@ -219,11 +221,46 @@ def _titles(args: Mapping[str, Any], count: int) -> list[str | None]:
     return [" ".join(x.split()) or None for x in raw] + [None] * (count - len(raw))
 
 
+def _url(raw: Any, what: str) -> str:
+    """An http(s) URL an agent hands over."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise CommsError("invalid_argument", f"{what} needs a url.")
+    url = raw.strip()
+    if len(url) > URL_MAX or not url.lower().startswith(("http://", "https://")) or any(c.isspace() for c in url):
+        raise CommsError("invalid_argument", f"{url[:80]!r} isn't an http(s) URL of at most {URL_MAX} characters.")
+    return url
+
+
+def _title(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise CommsError("invalid_argument", "A title is a string.")
+    if len(raw) > SHARE_TITLE_MAX:
+        raise CommsError("too_long", f"A title is at most {SHARE_TITLE_MAX} characters.")
+    return " ".join(raw.split()) or None
+
+
+def _shared_links(args: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """``links``: ``[{url, title}]``, each once, at most ``MAX_SHARED``."""
+    raw = args.get("links") or []
+    if not isinstance(raw, list) or len(raw) > MAX_SHARED:
+        raise CommsError("invalid_argument", f"links is a list of at most {MAX_SHARED} {{url, title}}.")
+    found: dict[str, dict[str, Any]] = {}
+    for item in raw:
+        if not isinstance(item, Mapping) or set(item) - {"url", "title"}:
+            raise CommsError("invalid_argument", "Each link is {\"url\": an http(s) URL, \"title\": plain words}.")
+        url = _url(item.get("url"), "Each link")
+        found[url] = {"url": url, "title": _title(item.get("title"))}
+    return list(found.values())
+
+
 async def share_files(t: ToolCall) -> dict[str, Any]:
     caller = t.caller
     paths = a.ids(t.args, "paths", limit=MAX_SHARED)
-    if not paths:
-        raise CommsError("missing_argument", "paths must name at least one file.")
+    links = _shared_links(t.args)
+    if not paths and not links:
+        raise CommsError("missing_argument", "Share at least one file (paths) or link (links).")
     caption = a.text(t.args, "caption", required=False, limit=CAPTION_MAX)
     titles = _titles(t.args, len(paths))
     shared = await asyncio.to_thread(_shareable, caller.cwd, paths)
@@ -233,9 +270,11 @@ async def share_files(t: ToolCall) -> dict[str, Any]:
     # What the event, the outputs and the message carry: placed for inline display (chats/shared.py).
     described = await asyncio.to_thread(lambda: [shared_files.describe(caller.chat_id, caller.cwd, f)
                                                  for f in shared])
+    links = [{**link, "made_id": made_mod.link_id(caller.chat_id, link["url"])} for link in links]
 
     def fn(w: Writes) -> dict[str, Any]:
-        w.append("share", {"files": described, "caption": caption, "folder": caller.cwd}, chat_id=caller.chat_id,
+        data = {"files": described, "caption": caption, "folder": caller.cwd, **({"links": links} if links else {})}
+        w.append("share", data, chat_id=caller.chat_id,
                  session_id=caller.session_id, thread_ts=caller.thread_ts,
                  turn_id=current_turn(w, caller.session_id), epoch=caller.epoch)
         if caller.thread_ts:
@@ -243,7 +282,8 @@ async def share_files(t: ToolCall) -> dict[str, Any]:
             known = {f["path"] for f in thread["outputs"]}
             rows.update_thread(w, caller.chat_id, caller.thread_ts,
                                outputs=[*thread["outputs"], *(f for f in described if f["path"] not in known)])
-        return {"shared": shared}
+        return {"shared": shared, **({"links": [{"url": x["url"], "title": x["title"]} for x in links]}
+                                     if links else {})}
     return await t.write(fn)
 
 
@@ -293,9 +333,14 @@ def _artifact_args(t: ToolCall) -> list[dict[str, str]]:
         raise CommsError("invalid_argument", f"artifacts is a list of at most {MAX_SHARED}.")
     out = []
     for item in raw:
-        if not isinstance(item, Mapping) or len(item) != 1 or set(item) - {"path", "commit"}:
-            raise CommsError("invalid_argument", "Each artifact is {\"path\": a file in your folder} or "
+        keys = set(item) if isinstance(item, Mapping) else set()
+        if not (len(keys) == 1 and keys <= {"path", "commit"} or "url" in keys and keys <= {"url", "title"}):
+            raise CommsError("invalid_argument", "Each artifact is {\"path\": a file in your folder}, "
+                                                 "{\"url\": an http(s) URL, \"title\": plain words} or "
                                                  "{\"commit\": a ref}.")
+        if "url" in keys:
+            out.append({"url": _url(item["url"], "A url artifact"), "title": _title(item.get("title"))})
+            continue
         key = next(iter(item))
         out.append({key: a.text(item, key, limit=TEXT_MAX if key == "path" else WORD_MAX)})
     return out
@@ -345,6 +390,7 @@ async def submit_result(t: ToolCall) -> dict[str, Any]:
         found = count > 0
     wanted = _artifact_args(t)
     artifacts = [await asyncio.to_thread(_file_hash, caller.cwd, item["path"]) if "path" in item
+                 else {"kind": "link", **item} if "url" in item
                  else await _commit(caller.cwd, item["commit"]) for item in wanted]
     model = await t.model_of(caller.session_id, caller.agent)
     key = ledger.request_key("submit_result", caller.session_id, summary, artifacts)
@@ -356,6 +402,9 @@ async def submit_result(t: ToolCall) -> dict[str, Any]:
                                       summary=summary, artifacts=artifacts, cost_usd=cost, request_key=key)
         task = tasks.move(w, task, state="done", actor=caller.session_id)
         number = tasks.round_of(w, task, result.id)
+        if made and caller.thread_ts:   # what it handed over is the thread's artifacts (but code and commits)
+            made_mod.write_items(w, caller.chat_id, caller.thread_ts, made_mod.result_items(caller.cwd, artifacts),
+                                 turn_id=current_turn(w, caller.session_id))
         thread = rows.get_thread(w, caller.chat_id, caller.thread_ts) if made else None
         if thread is not None and thread["job"]:        # a job's run: its result is the job's too
             storm_jobs.record_result(w, chat_id=caller.chat_id, thread_ts=caller.thread_ts, found=found,

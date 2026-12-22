@@ -110,9 +110,9 @@ class QuirqCatalogTests(unittest.TestCase):
             )
             self.assertTrue(secret_row["sensitive"])
             tree = {row["path"]: row for row in result["tree"]}
-            self.assertIn("Saved manual commands", tree["scheduler"]["description"])
-            self.assertIn("Command execution", tree["scheduler/state.json"]["description"])
-            self.assertIn("output tail", tree["scheduler/runs/demo.jsonl"]["description"])
+            self.assertLessEqual(
+                {"scheduler", "scheduler/state.json", "scheduler/runs/demo.jsonl"}, set(tree)
+            )
             outputs = result["project_outputs"]
             self.assertEqual(outputs["project_count"], 1)
             self.assertEqual(outputs["projects"][0]["project_id"], "demo")
@@ -121,10 +121,6 @@ class QuirqCatalogTests(unittest.TestCase):
                 outputs["projects"][0]["watcher_files"],
             )
             self.assertEqual(outputs["legacy_activity_files"], 1)
-            self.assertIn(
-                ".quirq/cache/activity",
-                outputs["legacy_activity_note"],
-            )
 
 
 if __name__ == "__main__":

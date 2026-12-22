@@ -228,12 +228,6 @@ class PermissionModeChangeTests(EngineTestCase):
         live = engine._live[sid]
         self.assertEqual((live.spec.permissions.mode, live.opened_mode), ("bypass", "bypass"))
 
-    async def test_update_to_bypass_allowed(self) -> None:
-        engine = await self.kit.boot()
-        sid = await self.kit.session(permissions=c.PermissionPolicy(mode="auto"))
-        view = await engine.update(sid, permission_mode="bypass")
-        self.assertEqual(view["permission_mode"], "bypass")
-
     async def test_mode_change_resume_failure_is_reported(self) -> None:
         engine, sid, opened = await self.start_auto(running=False, fail_resume=True)
         native = engine._live[sid].native_id

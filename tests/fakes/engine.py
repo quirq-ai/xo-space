@@ -93,7 +93,6 @@ that doesn't match writes ``mismatch`` there and on stderr, and exits 97.
 
 from __future__ import annotations
 
-import argparse
 import fcntl
 import json
 import os
@@ -105,8 +104,6 @@ import socket
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 
 MISMATCH_EXIT = 97
 
@@ -461,6 +458,8 @@ class Fake:
         headers = {k: re.sub(r"\$\{(\w+)\}", lambda m: os.environ.get(m.group(1), ""), v)
                    for k, v in entry.get("headers", {}).items()}
         body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+        import urllib.error, urllib.request  # here, not at the top: every fake process would pay for it
+
         request = urllib.request.Request(entry["url"], data=json.dumps(body).encode(), method="POST",
                                          headers={"Content-Type": "application/json", **headers})
         try:
@@ -490,17 +489,16 @@ def dig(obj: object, path: str) -> object:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--cli", required=True)
-    parser.add_argument("--scenario", required=True)
-    parser.add_argument("--record", required=True)
-    parser.add_argument("argv", nargs=argparse.REMAINDER)
-    args = parser.parse_args()
-    argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
-    with open(args.scenario, encoding="utf-8") as f:
+    # The one launcher (``tests.fakes.install``) always writes
+    # ``--cli NAME --scenario FILE --record FILE -- ARGV...``; parsed by hand,
+    # since argparse alone is a third of the fake's start-up.
+    flags, sep, argv = sys.argv[1:7], sys.argv[7:8], sys.argv[8:]
+    opts = dict(zip(flags[::2], flags[1::2]))
+    if sorted(opts) != ["--cli", "--record", "--scenario"] or sep != ["--"]:
+        sys.exit(f"usage: engine.py --cli NAME --scenario FILE --record FILE -- ARGV... (got {sys.argv[1:]})")
+    with open(opts["--scenario"], encoding="utf-8") as f:
         scenario = json.load(f)
-    Fake(args.cli, scenario, args.record, argv).run()
-
+    Fake(opts["--cli"], scenario, opts["--record"], argv).run()
 
 if __name__ == "__main__":
     main()

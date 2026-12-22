@@ -243,8 +243,13 @@ deletes only this Space's local copy, so it does not check or change project
 sharing (`members` in the removal response is always empty; revoke access from
 Inbox → Sharing). It checks the folder's safety and the local collaborator
 roster: each other collaborator must be removed first, and an unreadable
-roster or git configuration blocks removal. The server repeats its
-checks when Delete is pressed, regardless of the earlier preview. Deletion
+roster or git configuration blocks removal. XO's own thread worktrees go with
+the project, uncommitted and unpushed work included (`worktrees` in the
+removal response is always empty); a worktree XO didn't make blocks removal.
+The server repeats its checks when Delete is pressed, regardless of the earlier
+preview, then stops what the project's threads are running and erases. An erase
+that fails partway answers 500 `removal_failed`: what is left keeps the project's
+name and can be removed again. Any other error means nothing was deleted. Deletion
 removes local files; it does not delete the remote repository or backups.
 Automatic sharing clones remember the local removal so they do not recreate
 the folder. Explicitly cloning it again restores it; **Clone project** on

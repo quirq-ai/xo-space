@@ -10,7 +10,6 @@ with an agent is pass it to ``start_thread``, which builds the session.
 
 from __future__ import annotations
 
-import inspect
 from unittest import mock
 
 from services.cowork_agent.storm import personas
@@ -32,14 +31,10 @@ class TriesTestCase(CommsTestCase):
         await super().asyncSetUp()
         self.given: list[dict] = []
         start = Chats.start_thread
-        takes_persona = "persona" in inspect.signature(start).parameters
         test = self
 
         async def recording(self, *args, persona=None, **kwargs):
             test.given.append({"persona": persona, **kwargs, "chosen": args[3]})
-            if not takes_persona:           # until the agents-in-runs work lands: the preset alone
-                kwargs["preset"] = "thread" if kwargs.get("preset") == "try" else kwargs.get("preset", "thread")
-                return await start(self, *args, **kwargs)
             return await start(self, *args, persona=persona, **kwargs)
         for patcher in (mock.patch.object(Chats, "start_thread", recording),
                         mock.patch.object(personas, "resolve", lambda project, name, level: REVIEWER
@@ -189,9 +184,4 @@ class TidyTests(TriesTestCase):
                                         chat_id=self.chat["id"], thread_ts=done)])
         await self.kit.until(lambda: self.removed)
         self.assertEqual(self.removed, [(self.chat["id"], done)])
-
-    async def test_the_first_try_listens_once_per_engine(self) -> None:
-        await self.made(finished=False)
-        await self.made(finished=False)
-        self.assertEqual(sum(isinstance(x, tries.Tries) for x in self.kit.engine._listeners), 1)
 

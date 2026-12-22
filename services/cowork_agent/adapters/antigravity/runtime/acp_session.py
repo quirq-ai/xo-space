@@ -125,7 +125,8 @@ class AcpSession(AgySession):
         if self._prepare is not None:
             await self._prepare()
         env = await asyncio.to_thread(session_env, spec_env=spec.env, socket=self._server.path if self._server
-                                      else None, label=f"agy session {self.id}")
+                                      else None, label=f"agy session {self.id}",
+                                      coordinator=spec.replaced_when_full)
         self._planned = None
         self._sent_in_process = 0
         self._agy = {"mode": None, "model": None, "effort": None}
@@ -384,7 +385,9 @@ class AcpSession(AgySession):
         self._require_live()
         self._guard.check(self.model)
         async with self._send_lock:
-            await self._check_login()
+            if await self._check_login():         # a fresh process takes this message (the engine recycles)
+                raise RuntimeFailure("credentials_changed", "the agy login changed since this session started; "
+                                     "it restarts before this message", retryable=True)
             await self._withdraw_plan(end_input=False)
             self._restart = False                        # settings change over ACP: nothing restarts
             if self._handle is not None and self._planned is not None:

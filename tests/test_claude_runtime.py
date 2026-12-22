@@ -101,11 +101,14 @@ class CommandLineTests(unittest.TestCase):
         switches = command.session_switches(spec)
         self.assertEqual(switches, {"CLAUDE_CODE_COORDINATOR_MODE": "1", "CLAUDE_CODE_MCP_PREWAIT_SERVERS": "xo_comms",
                                     "CLAUDE_CODE_TERMINAL_MCP_TOOLS": "mcp__xo_comms__reply", "XO_COMMS_TOKEN": "t"})
-        # a coordinator keeps claude's own compaction point: it is replaced (300k) before it
-        self.assertNotIn("CLAUDE_CODE_AUTO_COMPACT_WINDOW", switches)
-        # anything else compacts at 250k: claude compacts 33k under its auto-compact window
-        thread = command.session_switches(c.SessionSpec(cwd="/w"))
-        self.assertEqual(thread["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "283000")
+        # the compaction point is in XO's settings file, which a person's own settings env can't override:
+        # a session XO replaces (at 300k) compacts at 600k, past that; anything else at 250k, claude
+        # compacting 33k under its auto-compact window
+        replaced = c.SessionSpec(cwd="/w", replaced_when_full=True)
+        self.assertEqual(command.settings(replaced, ())["env"], {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "633000"})
+        thread = c.SessionSpec(cwd="/w")
+        self.assertEqual(command.settings(thread, ())["env"], {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "283000"})
+        self.assertNotIn("CLAUDE_CODE_AUTO_COMPACT_WINDOW", command.session_switches(thread))
         self.assertEqual(command.mcp_config(spec), {"mcpServers": {
             "xo_comms": {"type": "http", "url": "http://x/mcp",
                          "headers": {"Authorization": "Bearer ${XO_COMMS_TOKEN}"}, "alwaysLoad": True,
@@ -148,15 +151,16 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--max-budget-usd") + 1], "2.5")
         self.assertEqual(json.loads(argv[argv.index("--json-schema") + 1]), {"type": "object"})
         self.assertEqual(command.settings(spec, ("Read(~/.ssh/**)",)),
-                         {"permissions": {"ask": ["Read(~/.ssh/**)", "Write"]}})
+                         {"permissions": {"ask": ["Read(~/.ssh/**)", "Write"]},
+                          "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "283000"}})
         none = argv_for(c.SessionSpec(cwd="/w", tools=c.ToolPolicy(preset="none")))
         self.assertEqual(none[none.index("--tools") + 1], "")
 
     def test_credential_ask_rules_cover_every_listed_path(self) -> None:
         rules = command.credential_ask_rules(Path("/home/u"), Path("/home/u/.quirq"),
-                                             Path("/home/u/.gemini/antigravity-cli/antigravity-oauth-token"))
+                                             Path("/home/u/.gemini/antigravity-cli/antigravity-oauth-token*"))
         for target in ("~/.ssh/**", "~/.aws/**", "~/.config/gh/**", "~/.claude/.credentials.json",
-                       "~/.codex/auth.json", "~/.gemini/antigravity-cli/antigravity-oauth-token", "~/.quirq/**"):
+                       "~/.codex/auth.json", "~/.gemini/antigravity-cli/antigravity-oauth-token*", "~/.quirq/**"):
             self.assertIn(f"Read({target})", rules)
             self.assertIn(f"Edit({target})", rules)
         outside = command.credential_ask_rules(Path("/home/u"), Path("/srv/state"), Path("/home/u/t"))
@@ -872,9 +876,12 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         creds.write_text(json.dumps({"claudeAiOauth": {"refreshToken": "old", "accessToken": "a2"}}))
         self.assertEqual([e for e in self.cli.of(c.Notice) if e.code == "credentials_changed"], [])
         creds.write_text(json.dumps({"claudeAiOauth": {"refreshToken": "new", "accessToken": "a3"}}))
-        await self.cli.session.send(c.UserInput(text="two"))
-        await wait_for_event(self.cli.events, c.TurnFinished, count=2)
+        with self.assertRaises(c.RuntimeFailure) as caught:          # held: a fresh process takes it
+            await self.cli.session.send(c.UserInput(text="two"))
+        self.assertEqual((caught.exception.code, caught.exception.retryable), ("credentials_changed", True))
+        await wait_for_event(self.cli.events, c.Notice)
         self.assertEqual(len([e for e in self.cli.of(c.Notice) if e.code == "credentials_changed"]), 1)
+        self.assertEqual(len(self.cli.of(c.TurnStarted)), 1)       # "two" never reached the old process
 
     async def test_update_model_live(self) -> None:
         self.cli = FakeClaude([*claude.initialize(), *claude.host_control("set_model"), {"sleep": 30}])

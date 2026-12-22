@@ -13,6 +13,12 @@ the owner's own words in a thread, and each runtime its project allows that
 ``create_task`` now offers or no longer does. Nothing new gives no block. The
 bound is to the second, so something at its very edge may be told twice,
 never missed; ``read_state`` has the whole picture.
+
+The workspace coordinator runs the whole Space, so each of its turns also
+starts with a ``<space>`` brief (``space_brief``): every project, its open
+tasks with their thread's state and latest report, what finished or failed
+since its last turn, and the items waiting on the owner. It is the state as
+of now, read from the store, so it is there even when nothing changed.
 """
 
 from __future__ import annotations
@@ -43,6 +49,13 @@ INTRO = ("What happened in this project since your last turn, from XO's records.
 WORKSPACE_INTRO = ("What the work on the owner's requests you forwarded did since your last turn, from XO's records. "
                    "Results, failures and quiet threads wake you on their own; none of this did. read_state lists "
                    "your requests.")
+SPACE_INTRO = ("The Space as of now, from XO's records: each project's open tasks, what ended since your last turn, "
+               "and the owner's open items. Act on it in any project (the thread tools take project); "
+               "fetch_project_card and fetch_thread have the detail.")
+#: How much the brief names: projects, open tasks a project, and a report's length.
+SPACE_PROJECTS = 20
+SPACE_TASKS = 8
+SPACE_REPORT = 160
 OWNER_IN_THREAD = ("The owner's messages in a thread are their own instructions for that thread: never contradict "
                    "them.")
 
@@ -56,8 +69,22 @@ class SinceLastTurn:
         if meta.role not in TOLD_ROLES or not meta.chat_id:
             return None
         lines = await engine.store.read(lambda conn: _lines(conn, meta.chat_id, meta.role, since))
+        brief = None
+        if meta.role == "workspace-coordinator":
+            brief = await engine.store.read(lambda conn: space_brief(conn, meta.chat_id, since))
         if not lines:
+            return self._space(engine, brief)
+        return "\n".join(filter(None, (self._space(engine, brief), self._since(engine, meta, lines))))
+
+    @staticmethod
+    def _space(engine: Engine, brief: list[str] | None) -> str | None:
+        if not brief:
             return None
+        body = "\n".join(escape_text(line) for line in (SPACE_INTRO, *brief))
+        return f'<space current-time="{escape_attr(iso(engine.clock.time()))}">\n{body}\n</space>'
+
+    @staticmethod
+    def _since(engine: Engine, meta: Meta, lines: list[tuple[str, str, str]]) -> str:
         kept = lines[-LISTED:]
         earlier = [f"{len(lines) - len(kept)} earlier, in read_state."] if len(lines) > len(kept) else []
         owner = [OWNER_IN_THREAD] if any(kind == "owner" for _at, kind, _text in kept) else []
@@ -131,3 +158,49 @@ def _workspace_lines(conn: sqlite3.Connection, chat_id: str, bound: str) -> list
 
 def _named(title: Any, ts: str) -> str:
     return f"“{title or ts}” ({ts})"
+
+
+def space_brief(conn: sqlite3.Connection, workspace_chat: str, since: str) -> list[str]:
+    """The workspace coordinator's view of the Space: one block of lines per
+    live project, then the owner's open items by chat. ``since`` bounds
+    "ended": the workspace coordinator's last turn, as for its digest."""
+    last = conn.execute("SELECT max(t.started_at) FROM turns t JOIN sessions s ON s.id = t.session_id "
+                        "WHERE s.chat_id = ? AND s.role = 'workspace-coordinator'", (workspace_chat,)).fetchone()[0]
+    bound = last or since
+    projects = conn.execute("SELECT id, coalesce(project_name, project_pid) FROM chats WHERE kind = 'project' AND "
+                            "retired_at IS NULL ORDER BY coalesce(project_name, project_pid)").fetchall()
+    waiting = dict(conn.execute("SELECT chat_id, count(*) FROM review_items WHERE state = 'open' GROUP BY chat_id"))
+    out: list[str] = []
+    for chat_id, name in projects[:SPACE_PROJECTS]:
+        open_tasks = conn.execute(
+            "SELECT t.thread_ts, th.title, t.last_report, t.reported_at, s.status, th.updated_at FROM tasks t "
+            "JOIN threads th ON th.chat_id = t.chat_id AND th.ts = t.thread_ts LEFT JOIN sessions s ON "
+            "s.id = th.session_id WHERE t.chat_id = ? AND t.state = 'open' AND th.deleted_at IS NULL "
+            "ORDER BY th.updated_at DESC", (chat_id,)).fetchall()
+        ended = conn.execute(
+            "SELECT t.thread_ts, th.title, t.state FROM tasks t JOIN threads th ON th.chat_id = t.chat_id AND "
+            "th.ts = t.thread_ts WHERE t.chat_id = ? AND t.state != 'open' AND t.updated_at >= ? AND "
+            "th.deleted_at IS NULL ORDER BY t.updated_at", (chat_id, bound)).fetchall()
+        items = waiting.get(chat_id, 0)
+        head = f"Project “{name}”: {len(open_tasks)} open task{'' if len(open_tasks) == 1 else 's'}"
+        head += f", {items} item{'' if items == 1 else 's'} waiting on the owner." if items else "."
+        out.append(head)
+        for ts, title, report, at, status, active in open_tasks[:SPACE_TASKS]:
+            said = f" Latest report ({at}): {_clip(report)}" if report else " No report yet."
+            out.append(f"- {_named(title, ts)}: {status or 'no session'}, active {active}.{said}")
+        if len(open_tasks) > SPACE_TASKS:
+            out.append(f"- {len(open_tasks) - SPACE_TASKS} more open, in fetch_project_card.")
+        for ts, title, state in ended:
+            out.append(f"- Ended since your last turn: {_named(title, ts)}, {state}.")
+    if len(projects) > SPACE_PROJECTS:
+        out.append(f"{len(projects) - SPACE_PROJECTS} more projects, in list_projects.")
+    if not projects:
+        out.append("No projects yet.")
+    if mine := waiting.get(workspace_chat, 0):
+        out.append(f"This chat: {mine} item{'' if mine == 1 else 's'} waiting on the owner (list_review).")
+    return out
+
+
+def _clip(text: str) -> str:
+    flat = " ".join(text.split())
+    return flat if len(flat) <= SPACE_REPORT else flat[:SPACE_REPORT - 1] + "…"

@@ -21,6 +21,11 @@ from . import model_probe
 
 MODELS_FAILURE_TTL_S = 30
 KEEP_WAITING_S = 5
+#: Where XO has grok compact a coordinator, in percent of its window: an undocumented env that wins over
+#: ``[session] auto_compact_threshold_percent`` in its config.toml (grok 1.0.116, 2026-12-22: it compacted
+#: at 60% under 50 and not at 90% under 95). Its replace point is half of it.
+COMPACT_ENV, COORDINATOR_COMPACT_AT = "GROK_AUTO_COMPACT_THRESHOLD_PERCENT", 80
+REPLACE_AT = "*:40%:inferred"
 
 
 class GrokRuntime(AcpRuntime):
@@ -42,6 +47,7 @@ class GrokRuntime(AcpRuntime):
     #: ``search_tool`` looks a tool up in its MCP catalog (names and descriptions), its only way to learn
     #: an MCP tool's catalog key; claude's ToolSearch, which claude never asks about, is the same lookup.
     internal_tools = frozenset({"search_tool"})
+    replace_at = (REPLACE_AT,)
 
     def __init__(self):
         super().__init__()
@@ -60,6 +66,9 @@ class GrokRuntime(AcpRuntime):
             with tempfile.TemporaryDirectory(prefix="xo-grok-probe-") as folder:
                 return await model_probe.models(binary, cwd=folder)
         return list(await self._models.get(key, read))
+
+    def login_fingerprint(self):
+        return lifecycle.login_fingerprint(base_env(names=self.extra_env + self.auth_env))
 
     def tool_name(self, call):
         tool = (call.get("_meta") or {}).get("x.ai/tool")
@@ -80,6 +89,23 @@ class GrokRuntime(AcpRuntime):
 
     def requests(self):
         return {"_x.ai/ask_user_question": _ask}
+
+    def context(self, session, result):
+        """grok sends no ``usage_update``. Its ``session/prompt`` result's ``_meta`` counts the turn's last
+        model call (``inputTokens``, its whole prompt, and ``totalTokens``, that plus its answer) beside the
+        turn's sums (``usage``); the window is its model's ``totalContextTokens`` in ``session/new``."""
+        meta = result.get("_meta") if isinstance(result, dict) else None
+        used = meta.get("totalTokens") if isinstance(meta, dict) else None
+        model, _effort = session.running()
+        size = next((entry["_meta"].get("totalContextTokens") for entry in session.models.get("availableModels") or ()
+                     if isinstance(entry, dict) and entry.get("modelId") == model
+                     and isinstance(entry.get("_meta"), dict)), None)
+        if isinstance(used, int) and isinstance(size, int) and size > 0:
+            return used, size
+        return None
+
+    def session_env(self, spec):
+        return {COMPACT_ENV: str(COORDINATOR_COMPACT_AT)} if spec.replaced_when_full else {}
 
     @staticmethod
     async def steer(session, text):

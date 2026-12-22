@@ -11,7 +11,6 @@ from services.cowork_agent import scopes
 from services.cowork_agent.visualizer import state
 from services.cowork_agent.visualizer.sinks import activity
 from services.cowork_agent.visualizer.workspace import activity as workspace_activity
-from routers.cowork_agent.bff import workspace_visualizer
 
 
 class ActivityStateTests(unittest.TestCase):
@@ -109,33 +108,6 @@ class ActivityStateTests(unittest.TestCase):
                 payload = scope.read_activity()
 
             self.assertEqual(payload["open_sessions"][0]["session_id"], "current")
-
-    def test_workspace_endpoint_preserves_snapshot_freshness(self) -> None:
-        class FakeWorkspaceScope:
-            def read_activity(self):
-                return {
-                    "schema": 1,
-                    "updated_at": "2026-07-25T00:00:02Z",
-                    "open_sessions": [{
-                        "session_id": "session-1",
-                        "runtime": "claude_code",
-                        "agent": "claude-test",
-                        "user_id": "local",
-                        "opened_at": "2026-07-25T00:00:00Z",
-                        "last_activity_at": "2026-07-25T00:00:01Z",
-                        "project_id": "demo",
-                    }],
-                }
-
-        with patch.object(
-            workspace_visualizer.scopes,
-            "resolve_scope",
-            return_value=FakeWorkspaceScope(),
-        ):
-            response = workspace_visualizer.workspace_activity()
-
-        self.assertEqual(response.updated_at, "2026-07-25T00:00:02Z")
-        self.assertEqual(response.open_sessions[0].project_id, "demo")
 
 
 if __name__ == "__main__":

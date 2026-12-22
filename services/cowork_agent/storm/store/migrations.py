@@ -378,6 +378,42 @@ UPDATE sessions SET spec = json_set(spec, '$.permissions.mode', 'auto')
 UPDATE sessions SET spec = json_set(spec, '$.tools.deny', json('[]'))
     WHERE preset IN ('thread', 'job') AND json_extract(spec, '$.permissions.mode') IN ('auto', 'bypass');
 """,
+    # Artifacts are what a thread hands over: a result's files and links are made rows (``result``), so is a
+    # deployed app's address (``deploy``), and a
+    # file found gone says when (``gone_at``). A CHECK changes only by a rebuild; its index goes with it.
+    14: """
+DROP INDEX made_by_chat;
+ALTER TABLE made RENAME TO made_v13;
+CREATE TABLE made (
+    id         TEXT PRIMARY KEY,
+    seq        INTEGER NOT NULL,
+    chat_id    TEXT NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+    thread_ts  TEXT,
+    message_id TEXT,
+    turn_id    TEXT,
+    kind       TEXT NOT NULL CHECK (kind IN ('file', 'image', 'link', 'branch')),
+    source     TEXT NOT NULL CHECK (source IN ('share', 'result', 'deploy', 'write', 'reply', 'branch')),
+    path       TEXT,
+    url        TEXT,
+    name       TEXT NOT NULL,
+    title      TEXT,
+    mime       TEXT,
+    bytes      INTEGER,
+    copy_path  TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    pinned_at  TEXT,
+    gone_at    TEXT,
+    CHECK ((kind = 'link') = (url IS NOT NULL)),
+    CHECK (kind NOT IN ('file', 'image') OR path IS NOT NULL)
+);
+INSERT INTO made (id, seq, chat_id, thread_ts, message_id, turn_id, kind, source, path, url, name, title, mime, bytes,
+                  copy_path, created_at, updated_at, pinned_at)
+    SELECT id, seq, chat_id, thread_ts, message_id, turn_id, kind, source, path, url, name, title, mime, bytes,
+           copy_path, created_at, updated_at, pinned_at FROM made_v13;
+DROP TABLE made_v13;
+CREATE INDEX made_by_chat ON made (chat_id, updated_at);
+""",
 }
 
 

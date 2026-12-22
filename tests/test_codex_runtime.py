@@ -129,12 +129,12 @@ class ParamsTests(unittest.TestCase):
         self.assertIn(p.COORDINATOR_ADDENDUM, params["developerInstructions"])
         self.assertIn("Read code yourself with read-only shell commands", params["developerInstructions"])
         self.assertEqual(params["config"]["web_search"], "disabled")
-        # a coordinator is replaced before codex would compact it: its own limit stays
-        self.assertNotIn("model_auto_compact_token_limit", params["config"])
 
-    def test_a_thread_compacts_at_250k(self) -> None:
+    def test_a_thread_compacts_at_250k_and_a_replaced_session_at_codexs_own_point(self) -> None:
         params = p.thread_params(c.SessionSpec(cwd="/w"), mode="auto")
         self.assertEqual(params["config"]["model_auto_compact_token_limit"], 250_000)
+        replaced = p.thread_params(c.SessionSpec(cwd="/w", replaced_when_full=True), mode="auto")
+        self.assertNotIn("model_auto_compact_token_limit", replaced["config"])
 
     def test_no_comms_server_means_no_terminal_or_sub_agent_note(self) -> None:
         spec = c.SessionSpec(cwd="/w", system_prompt=c.SystemPrompt(text="role"))
@@ -1042,14 +1042,18 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         usage = await self.cli.runtime.usage()
         self.assertEqual([(w.name, w.status) for w in usage.windows], [("weekly", "limited")])
 
-    async def test_a_new_login_is_reported_at_the_turn_boundary(self) -> None:
+    async def test_a_new_login_holds_the_next_message_for_a_fresh_process(self) -> None:
         steps = [*cx.started(T), *cx.text_turn(T, "tu", "one")]
         self.cli = FakeCodex(steps)
         await self.cli.open()
         (self.cli.home / ".codex" / "auth.json").write_text(json.dumps(
             {"auth_mode": "chatgpt", "tokens": {"account_id": "acct-2", "refresh_token": "r"}}), encoding="utf-8")
-        await self.turn()
+        with self.assertRaises(c.RuntimeFailure) as caught:
+            await self.cli.session.send(c.UserInput(text="go"))
+        self.assertEqual((caught.exception.code, caught.exception.retryable), ("credentials_changed", True))
+        await wait_for_event(self.cli.events, c.Notice)
         self.assertEqual([e.code for e in self.cli.of(c.Notice)], ["credentials_changed"])
+        self.assertEqual(self.cli.of(c.TurnStarted), [])           # the old process never got it
 
     async def test_update_applies_from_the_next_turn(self) -> None:
         steps = [*cx.started(T, reply={"reasoningEffort": "medium"}),

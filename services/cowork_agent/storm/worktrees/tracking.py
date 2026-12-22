@@ -175,7 +175,9 @@ class Tracker:
                 "SELECT t.chat_id, t.ts, t.worktree_path, t.resolved_at, g.state, g.checked_at, t.branch, "
                 "t.updated_at "
                 "FROM threads t LEFT JOIN thread_git g ON g.chat_id = t.chat_id AND g.thread_ts = t.ts "
-                "WHERE t.branch IS NOT NULL AND t.worktree_path IS NOT NULL AND t.deleted_at IS NULL").fetchall()
+                "WHERE t.branch IS NOT NULL AND t.worktree_path IS NOT NULL AND t.deleted_at IS NULL "
+                # A removed project's threads have nothing left to read.
+                "AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.id = t.chat_id AND c.retired_at IS NOT NULL)").fetchall()
         rows = await self.engine.store.read(read)
         now = self.engine.clock.time()
         live: dict[Path, list[tuple[str, str, str]]] = {}

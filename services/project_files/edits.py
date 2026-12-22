@@ -877,7 +877,7 @@ TRASH_DIRNAME = "trash"
 
 def prune(folder: Path, *, now: datetime | None = None) -> None:
     """Apply retention: drop old records and compact the log, prune blobs to ``MAX_BLOB_BYTES``, old ops and trash."""
-    now = now or datetime.now(timezone.utc)
+    now = now or _now()
     cutoff = now - timedelta(days=RETENTION_DAYS)
     with _locked(folder):
         parsed = _load(folder)

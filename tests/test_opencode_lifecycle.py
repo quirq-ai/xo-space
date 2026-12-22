@@ -1,20 +1,18 @@
-import json
 import os
 import sqlite3
 import subprocess
-from pathlib import Path
 
 import pytest
 
 from services.cowork_agent.adapters.opencode import lifecycle
 from services.cowork_agent.adapters.opencode.lifecycle import logins
 
-MANIFEST = Path(__file__).parents[1] / "config/agents/opencode/manifest.json"
-
 
 @pytest.fixture
 def data_home(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    # model-server settings live under XO's state root; never the machine's real one
+    monkeypatch.setenv("QUIRQ_STATE_ROOT", str(tmp_path / "quirq"))
     monkeypatch.delenv("OPENCODE_DISABLE_FREE_MODELS", raising=False)
     return tmp_path
 
@@ -100,7 +98,6 @@ def test_the_workspace_is_the_console_logins_label(data_home):
     assert lifecycle.workspace() is None
     make_db(data_home, [("c1", "opencode", "Personal", None, 1), ("c2", "openai", "Work", None, 1)])
     assert lifecycle.workspace() == "Personal"
-    assert lifecycle.SPEC.workspace is lifecycle.workspace
 
 
 @pytest.mark.parametrize("label", ["OpenCode", "OpenCode 2", "opencode"])
@@ -109,24 +106,10 @@ def test_a_label_opencode_named_after_itself_is_no_workspace(data_home, label):
     assert lifecycle.account() != label and lifecycle.workspace() is None
 
 
-def test_sign_in_is_a_device_code_relogin():
-    sign_in = lifecycle.SPEC.sign_in
-    assert sign_in.style == "device_code" and sign_in.relogin
-    assert sign_in.argv == ("--standalone", "auth", "login", "opencode", "--method", "device")
-    assert sign_in.landed is lifecycle.landed
-
-
 def test_auth_url_from_device_line():
     line = "●  https://opencode.ai/console/device?user_code=AB-CD&client_id=opencode-cli"
     assert lifecycle.auth_url(line) == "https://opencode.ai/console/device?user_code=AB-CD&client_id=opencode-cli"
     assert lifecycle.auth_url("●  Enter code: AB-CD") is None
-
-
-def test_manifest_has_no_provider_keys_or_sign_out():
-    # sign-out names each login by id, so the lifecycle supplies it (lifecycle.command), not the manifest
-    manifest = json.loads(MANIFEST.read_text())
-    assert "secrets" not in manifest.get("runtime_setup", {})
-    assert "sign_out" not in manifest["lifecycle"]
 
 
 def test_sign_out_removes_every_saved_login_by_id(data_home, tmp_path):

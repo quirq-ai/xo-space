@@ -36,6 +36,7 @@ from services.cowork_agent.storm.comms.tools import (
     LONG_TEXT_MAX,
     MAX_CITED,
     MAX_FETCH_IDS,
+    MAX_SEARCH_WORDS,
     SHORT_LINE_MAX,
     TITLE_MAX,
     WORD_MAX,
@@ -59,6 +60,8 @@ CONTROL_EVENT = "thread.control"
 #: Who a coordinator's stop is recorded as (``turn.stopped {by}``).
 STOPPED_BY = "coordinator"
 FETCH_TIMELINE = 30
+#: How many messages a search returns unless asked, and how much of each it shows around its first match.
+SEARCH_RESULTS, SEARCH_EXCERPT = 20, 300
 FETCH_THREAD = 20
 OPEN_THREADS_LISTED = 10
 THREADS_LISTED = 20
@@ -954,6 +957,35 @@ async def fetch_timeline(t: ToolCall) -> dict[str, Any]:
     limit = a.limit(t.args, FETCH_TIMELINE)
     return await t.write(lambda w: {"messages": [_brief(m) for m in rows.latest_messages(
         w, chat_id=t.caller.chat_id, thread_ts=None, limit=limit)]})
+
+
+async def search_messages(t: ToolCall) -> dict[str, Any]:
+    """The caller's chat's messages holding every word of ``query``, newest
+    first, each cut to an excerpt around its first match (``fetch_messages``
+    gives the whole text)."""
+    words = list(dict.fromkeys(a.text(t.args, "query", limit=WORD_MAX).lower().split()))
+    if len(words) > MAX_SEARCH_WORDS:
+        raise CommsError("too_many", f"query may hold at most {MAX_SEARCH_WORDS} words.")
+    thread_id = a.text(t.args, "thread_id", required=False)
+    limit = a.limit(t.args, SEARCH_RESULTS)
+
+    def fn(w: Writes) -> dict[str, Any]:
+        thread = _thread(w, t, thread_id) if thread_id else None
+        found = rows.search_messages(w, chat_id=t.caller.chat_id, thread_ts=thread["ts"] if thread else None,
+                                     words=words, limit=limit + 1)
+        return {"messages": [{**_brief(m), "text": _excerpt(m["text"], words[0])} for m in found[:limit]],
+                "has_more": len(found) > limit}
+    return await t.write(fn)
+
+
+def _excerpt(text: str, word: str) -> str:
+    """About ``SEARCH_EXCERPT`` characters of ``text`` around ``word``'s first
+    place in it, marked with … where cut."""
+    if len(text) <= SEARCH_EXCERPT:
+        return text
+    start = max(0, min(text.lower().find(word) - SEARCH_EXCERPT // 3, len(text) - SEARCH_EXCERPT))
+    return ("…" if start else "") + text[start:start + SEARCH_EXCERPT] + \
+        ("…" if start + SEARCH_EXCERPT < len(text) else "")
 
 
 async def fetch_messages(t: ToolCall) -> dict[str, Any]:

@@ -1,6 +1,8 @@
 """agy's lifecycle (the ``lifecycle`` capability): where its CLI is, whether
-it is new enough, its login check and its sign-in. Its commands and old
-Connect URLs are in ``config/agents/antigravity/manifest.json``."""
+it is new enough, its login check and its sign-in. The login check runs
+agy (``agy login --status``), so the advisory asks the runtime rather than
+polling it. Its commands and old Connect URLs are in
+``config/agents/antigravity/manifest.json``."""
 
 from __future__ import annotations
 
@@ -8,8 +10,8 @@ import os
 import re
 from pathlib import Path
 
-from services.cowork_agent.adapters.antigravity.lifecycle.login import (account_fingerprint, api_key_login, logged_in,
-                                                                    signed_in_email)
+from services.cowork_agent.adapters.antigravity.lifecycle.login import (account_fingerprint, api_key_login,
+                                                                    forget_login, logged_in, signed_in_email)
 from services.cowork_agent.adapters.antigravity.lifecycle.signin import SIGN_IN
 from services.cowork_agent.adapters.cli_status import resolve_binary
 from services.runtime_lifecycle.contract import LifecycleSpec
@@ -54,6 +56,7 @@ def update_note(cli_version: str | None) -> str | None:
     return f"agy {cli_version} is older than {floor}, the version XO is tested on; update it (agy update)"
 
 
-SPEC = LifecycleSpec(title="Antigravity", binary=find_binary, logged_in=logged_in, account=account_fingerprint,
+SPEC = LifecycleSpec(title="Antigravity", binary=find_binary, logged_in=logged_in, forget=forget_login,
+                     login_polled=False, account=account_fingerprint,
                      via_api_key=api_key_login, email=signed_in_email, sign_in=SIGN_IN,
                      update_note=update_note)

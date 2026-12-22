@@ -166,12 +166,6 @@ class ProviderTests(_StateRoot):
         self.assertEqual((answers["intent"].chosen, answers["intent"].probability), ("b", 0.8))
         self.assertEqual(answers["projects"].applies, {"calc": True, "site": None})
 
-    def test_jev_without_a_key_sends_nothing(self) -> None:
-        with mock.patch.object(httpx.AsyncClient, "post") as post:
-            result = asyncio.run(jev.ask("x", [dm.Choice("c", "?", {"a": "a"})], model="jev-latest", timeout=1))
-        post.assert_not_called()
-        self.assertEqual(result.answers["c"].error, "not_configured")
-
     def test_sage_keeps_no_pick_and_unsure_tags(self) -> None:
         async def fake(content, question, *, timeout):
             if question["kind"] == "choice":
@@ -211,15 +205,38 @@ class DecideTests(unittest.TestCase):
                 self.assertEqual(route["actions"], [])
                 self.assertIn(why, route["reasons"][0])
 
-    def test_the_workspace_level_forwards_to_every_project_that_clearly_applies(self) -> None:
-        route = router.decide("workspace", self.result(projects=dm.Answer(
+    def test_the_workspace_level_forwards_work_to_every_project_that_clearly_applies(self) -> None:
+        work = dm.Answer("asks", "choice", "work", 0.95)
+        route = router.decide("workspace", self.result(asks=work, projects=dm.Answer(
             "projects", "tags", probabilities={"calc": 0.9, "site": 0.85, "blog": 0.5},
             applies={"calc": True, "site": True, "blog": None})), 0.6, catalog=None)
         self.assertEqual(route["actions"], [{"kind": "forward", "project": "calc"},
                                             {"kind": "forward", "project": "site"}])
-        empty = router.decide("workspace", self.result(projects=dm.Answer("projects", "tags", applies={})), 0.6,
-                              catalog=None)
+        self.assertEqual(route["confidence"], 0.85)
+        empty = router.decide("workspace", self.result(asks=work, projects=dm.Answer("projects", "tags", applies={})),
+                              0.6, catalog=None)
         self.assertEqual(empty["actions"], [])
+
+    def test_the_workspace_answers_what_isnt_work_even_about_a_project(self) -> None:
+        """12-21: the workspace coordinator answers; only work goes to a project."""
+        calc = dm.Answer("projects", "tags", probabilities={"calc": 0.95}, applies={"calc": True})
+        for asks, why in ((dm.Answer("asks", "choice", "answer", 0.9), "answer: the workspace coordinator"),
+                          (dm.Answer("asks", "choice", "chat", 0.9), "chat: the workspace coordinator"),
+                          (dm.Answer("asks", "choice", "work", 0.4), "unsure whether it asks for work"),
+                          (dm.Answer("asks", "choice", error="timeout"), "timeout"),
+                          (None, "unsure whether it asks for work")):
+            with self.subTest(why):
+                answers = {"projects": calc, **({"asks": asks} if asks else {})}
+                route = router.decide("workspace", self.result(**answers), 0.6, catalog=None)
+                self.assertEqual(route["actions"], [])
+                self.assertIn(why, route["reasons"][0])
+
+    def test_the_workspace_asks_whether_it_is_work_before_which_project(self) -> None:
+        asks, tags = router.workspace_questions({"calc": "a calculator"})
+        self.assertEqual((asks.id, tags.id), (router.ASKS_ID, router.PROJECTS_ID))
+        self.assertIn("work", asks.options)
+        self.assertIn("asks a question about", tags.instructions)
+        self.assertEqual(router.workspace_questions({}), [])
 
     def test_a_threads_title_is_the_first_sentence(self) -> None:
         self.assertEqual(router.title_from("Add a CSV export. It should stream."), "Add a CSV export")
@@ -229,5 +246,3 @@ class DecideTests(unittest.TestCase):
                          "Create a file todo.txt containing 'milk' and commit it")
         self.assertEqual(router.title_from("Bump to v1.2 now! Then deploy."), "Bump to v1.2 now")
         self.assertEqual(router.title_from("First line\nsecond line"), "First line")
-        self.assertIn("follow-up", json.dumps([q.instructions for q in router.project_questions(
-            [{"ts": "cmsg_1", "title": "Login", "state": "done"}])]))

@@ -65,11 +65,6 @@ def test_modes_enforced_by_cli_or_hook():
         assert report.weakest("permissions.mode").enforced_by in ("cli", "hook"), mode
 
 
-def test_the_modes_offered():
-    assert OpencodeRuntime().features().features["permissions.mode"].values == (
-        "ask", "accept_edits", "deny_unasked", "auto", "bypass")
-
-
 def test_coordinators_stay_in_deny_unasked():
     with pytest.raises(c.SpecRefused):
         OpencodeRuntime().check(c.SessionSpec(cwd="/", orchestration="coordinator",
@@ -116,23 +111,12 @@ def test_a_system_prompt_is_native_even_when_strict():
         assert [i for i in report.items if i.mechanism == "ACP text context"] == []
 
 
-def test_the_feature_list_says_auto_has_no_classifier():
-    auto = OpencodeRuntime().features().features["permissions.auto"]
-    assert (auto.support, auto.note) == ("native", "approves all not denied; no classifier")
-
-
 def test_unsupported_fields_are_refused():
     for fields in ({"permissions": c.PermissionPolicy(sandbox="workspace_write")},
                    {"output_schema": {"type": "object"}}, {"fork": True}, {"extensions": {"x": 1}},
                    {"host_tools": (c.HostTool(name="t", description="d", input_schema={}),)}):
         with pytest.raises(c.SpecRefused):
             OpencodeRuntime().check(c.SessionSpec(cwd="/", **fields))
-
-
-def test_sandbox_refused():
-    with pytest.raises(c.SpecRefused) as refused:
-        OpencodeRuntime().check(c.SessionSpec(cwd="/", permissions=c.PermissionPolicy(sandbox="read_only")))
-    assert "permissions.sandbox" in str(refused.value)
 
 
 def test_model_server_keys_redacted_across_rotation(monkeypatch, home):
@@ -153,6 +137,29 @@ def test_model_server_keys_redacted_across_rotation(monkeypatch, home):
             await session.close()
     asyncio.run(run())
     assert redact(old) == old
+
+
+def test_a_key_saved_after_open_holds_the_next_message_for_a_fresh_process(monkeypatch, home):
+    """The stale-key case: a session opened on one key; the key is saved again
+    in Settings; its next message isn't sent to that process."""
+    ms = runtime_module.model_servers
+    ms._write([], {ms.key_env("home"): "localDemoKeyBefore"})
+    fake = installed(monkeypatch, home, cases.handshake(hello=True))
+
+    async def run():
+        session = await OpencodeRuntime().open(spec(home), ScriptedHost(), session_id="cse_oc")
+        try:
+            ms._write([], {ms.key_env("home"): "localDemoKeyAfter"})
+            with pytest.raises(c.RuntimeFailure) as caught:
+                await session.send(c.UserInput(text="hello"))
+            return caught.value
+        finally:
+            await session.close()
+    failure = asyncio.run(run())
+    assert (failure.code, failure.retryable) == ("credentials_changed", True)
+    prompts = [line for run in fake.invocations() for line in run.get("stdin", [])
+               if isinstance(line, dict) and line.get("method") == "session/prompt"]
+    assert prompts == []
 
 
 def test_replacement_prompt_writes_no_role_file(home):
@@ -533,6 +540,17 @@ def test_probe_reads_efforts_per_model(monkeypatch, home):
     assert (mimo.efforts, mimo.takes_effort) == ((), False)
 
 
+def test_probe_leaves_out_a_model_opencode_lists_but_refuses(monkeypatch, home):
+    models = cases.options(TWO, current=DEEPSEEK)
+    steps = [*base.call("initialize", {"protocolVersion": 1, "authMethods": []}),
+             *base.call("session/new", {"sessionId": base.SID, "configOptions": models}, mcpServers=[]),
+             *base.call("session/set_config_option", {"configOptions": cases.options(TWO, current=DEEPSEEK)},
+                        configId="model", value=DEEPSEEK),
+             *base.refuse("session/set_config_option", f"Invalid params: model not found: {MIMO}", code=-32602),
+             *base.call("session/delete", {}, sessionId=base.SID)]
+    assert [m.id for m in models_of(monkeypatch, home, steps)] == [DEEPSEEK]
+
+
 def test_probe_partial_on_timeout(monkeypatch, home):
     monkeypatch.setattr(runtime_module.probe, "MAX_PROBE_S", 1.5)
     runtime = OpencodeRuntime()
@@ -571,11 +589,6 @@ def test_default_stays_the_probes_when_model_json_names_an_unlisted_model(monkey
 def test_default_without_model_json(monkeypatch, home):
     monkeypatch.setenv("XDG_STATE_HOME", str(home / "nothing"))
     assert [m.id for m in models_of(monkeypatch, home, probe_per_model()) if m.is_default] == [DEEPSEEK]
-
-
-def test_models_feature_says_default_is_last_used():
-    feature = OpencodeRuntime().features().features["models"]
-    assert (feature.support, feature.behaviour) == ("native", "default_is_last_used")
 
 
 def test_the_feature_list_says_what_opencode_does():

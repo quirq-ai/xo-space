@@ -53,7 +53,7 @@ ALLOWED = (
 )
 #: Namings that predate this guard (2026-11-11), outside ``ALLOWED``: mostly
 #: each agent's connect and setup flow, whose URLs and answers are frozen
-#: (``test_connect_routes.py``, ``test_frozen_surfaces.py``), so moving them
+#: (``test_frozen_surfaces.py``), so moving them
 #: into their adapters is a change of its own. (file, word) -> how many times.
 #: Not exceptions: a count may only fall, and a file not listed may name none.
 PREDATING: dict[tuple[str, str], int] = {

@@ -32,7 +32,9 @@ class WatcherRecordsTests(unittest.TestCase):
         root = Path(tmp.name)
         (root / "state").mkdir()
         (root / "projects").mkdir()
-        env = patch.dict(os.environ, {"QUIRQ_STATE_ROOT": str(root / "state"),
+        # HOME too: a tick reads the session transcripts under it, and must not
+        # read (or take seconds over) the developer's own.
+        env = patch.dict(os.environ, {"HOME": str(root), "QUIRQ_STATE_ROOT": str(root / "state"),
                                       "XO_PROJECTS_ROOT": str(root / "projects"),
                                       "QUIRQ_WATCHER_SOURCE_MODE": "active",
                                       "XO_SCHEDULER_ENABLED": "false"})
@@ -107,6 +109,12 @@ class ServerRegistersTasksTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertRegex(source, rf'background\.register\(\s*"{re.escape(name)}",\s*{handle}\b')
         self.assertRegex(source, r'background\.register\(\s*"gateway reconcile",\s*_mcp_gateway_task,\s*finishes_by_design=True')
+
+    def test_the_server_shortens_the_thread_switch_time(self) -> None:
+        """At Python's 5 ms a few busy threads make every chat fall behind its agent."""
+        source = (ROOT / "server.py").read_text(encoding="utf-8")
+        self.assertRegex(source, r"async def lifespan\(.*\n.*\n    sys\.setswitchinterval\(THREAD_SWITCH_S\)\n")
+        self.assertRegex(source, r"\nTHREAD_SWITCH_S = 0\.0005\n")
 
 
 if __name__ == "__main__":

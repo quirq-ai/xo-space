@@ -33,6 +33,11 @@ OWN_VARS = ("AGY_ADC_AUTH", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_CLOUD_LOCATION
 SOCKET_ENV = "XO_AGY_SOCKET"
 #: Set on every agy process the runtime starts, probes included.
 ALWAYS = {"AGY_CLI_DISABLE_AUTO_UPDATE": "true", "NO_COLOR": "1"}
+#: Where agy compacts a coordinator's context on its own, as a share of the
+#: window (agy 1.6.0 honours ``<n>%`` and a token count; not in its docs, live
+#: 12-22). XO sets it, so it is always past where a coordinator is replaced
+#: (``support.REPLACE_AT``, 40%), with as much again left for its last input.
+COMPACT_ENV, COORDINATOR_COMPACT_AT = "AGY_CLI_AUTO_COMPACT_OVERRIDE", "80%"
 
 
 def _home(environ: Mapping[str, str] | None) -> Path:
@@ -57,13 +62,16 @@ def brain_dir(environ: Mapping[str, str] | None = None) -> Path:
     return agy_home(environ) / "brain"
 
 
-def session_env(*, spec_env: Mapping[str, str], socket: str | None, label: str,
+def session_env(*, spec_env: Mapping[str, str], socket: str | None, label: str, coordinator: bool = False,
                 environ: Mapping[str, str] | None = None, store: Mapping[str, str] | None = None) -> dict[str, str]:
     """The whole env for one agy process: whitelist, agy's own variables,
-    ``ALWAYS``, the session's socket, then ``spec.env``."""
+    ``ALWAYS``, a coordinator's compaction point, the session's socket, then
+    ``spec.env``."""
     environ = os.environ if environ is None else environ
     env = base_env(names=OWN_VARS, environ=environ, store=store)
     env.update(ALWAYS)
+    if coordinator:
+        env[COMPACT_ENV] = COORDINATOR_COMPACT_AT
     env.pop(SOCKET_ENV, None)
     if socket:
         env[SOCKET_ENV] = socket

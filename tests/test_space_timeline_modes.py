@@ -14,15 +14,13 @@ import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
+from unittest import mock
 
 from services.cowork_agent.visualizer.space_index import (
     MAX_HISTORY_DAYS,
     _aggregate_history,
     _git_facts,
 )
-
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 class AggregateHistoryTests(unittest.TestCase):
@@ -188,11 +186,8 @@ class GitOnlyDatesTests(unittest.TestCase):
             (repo / "untracked.py").write_text("y", encoding="utf-8")
             (root / "plain" / "notes.md").write_text("n", encoding="utf-8")
 
-            os.environ["XO_PROJECTS_ROOT"] = str(root)
-            try:
+            with mock.patch.dict(os.environ, {"XO_PROJECTS_ROOT": str(root)}):
                 data = space_index.build_space_data()
-            finally:
-                os.environ.pop("XO_PROJECTS_ROOT", None)
 
         dates = {leaf["path"]: leaf["date"] for leaf in data["leaves"]}
         self.assertRegex(dates["repo/tracked.py"], r"^\d{4}-\d{2}-\d{2}$")
@@ -201,37 +196,10 @@ class GitOnlyDatesTests(unittest.TestCase):
         # The axis spans the one commit day, not today's mtimes.
         commit_day = dates["repo/tracked.py"]
         self.assertLessEqual(data["timeline"]["start"], commit_day)
-        span = [d for d in (data["timeline"]["start"], data["timeline"]["end"])]
-        for bound in span:
+        for bound in (data["timeline"]["start"], data["timeline"]["end"]):
             self.assertRegex(bound, r"^\d{4}-\d{2}-\d{2}$")
         self.assertEqual(list(data["gitHistory"]), ["p_repo"])
 
-
-class TimelineModeWiringTests(unittest.TestCase):
-    """The Timeline controls stay connected to their data and renderer."""
-
-    def test_index_carries_the_mode_toggle(self) -> None:
-        index = (ROOT / "space_ui" / "index.html").read_text(encoding="utf-8")
-        self.assertIn('id="tmode"', index)
-        self.assertIn('data-tmode="file"', index)
-        self.assertIn('data-tmode="project"', index)
-        self.assertIn("css/timeline.css?v=", index)
-
-    def test_atlas_renders_git_history_and_remembers_the_mode(self) -> None:
-        atlas = (
-            ROOT / "space_ui" / "js" / "views" / "atlas.js"
-        ).read_text(encoding="utf-8")
-        self.assertIn("DATA.gitHistory", atlas)
-        self.assertIn("space.timelineMode", atlas)
-        self.assertIn("setTMode", atlas)
-        # Traces are a By-file tool; starting one leaves project mode.
-        self.assertIn("if(tMode!=='file')setTMode('file')", atlas)
-
-    def test_builder_emits_git_history(self) -> None:
-        source = (
-            ROOT / "services" / "cowork_agent" / "visualizer" / "space_index.py"
-        ).read_text(encoding="utf-8")
-        self.assertIn('"gitHistory": git_history', source)
 
 if __name__ == "__main__":
     unittest.main()

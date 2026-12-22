@@ -896,7 +896,8 @@ class ReviewRoundUnitTests(SecretsCase):
         tricky = 'made-up&store<value>"0042'
         self.store_file.write_text(f"TRICKY={tricky}\n")
         facts = {"goals": (), "tasks": (), "asks": (), "items": (), "threads": (), "timers": (), "founder": ()}
-        handoff = envelopes.handoff(predecessor="cse_old", reason="upgrade", note=None, note_at=None, facts=facts,
+        handoff = envelopes.handoff(predecessor="cse_old", reason="upgrade", note=None, note_at=None, messages=(),
+                                    facts=facts,
                                     chat={"id": "chat_1", "kind": "project", "project": "demo"},
                                     memory_index=f"- deploy key: {tricky}", now="now")
         self.assertIn(f"- deploy key: {R}", handoff)

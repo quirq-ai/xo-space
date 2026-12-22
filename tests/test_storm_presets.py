@@ -95,7 +95,7 @@ def build(preset: str, features: c.FeatureList = CLAUDE, **kw) -> presets.Preset
 
 class PresetSpecTests(unittest.TestCase):
     def test_every_preset_passes_the_runtimes_check_with_what_it_requires(self) -> None:
-        cases = {"plain_chat": (), "workspace_coordinator": ("orchestration", "tools.deny", "permissions.mode"),
+        cases = {"plain_chat": (), "workspace_coordinator": ("mcp_servers",),
                  "project_coordinator": ("orchestration", "tools.deny", "permissions.mode"),
                  "thread": ("mcp_servers",), "job": ("mcp_servers",),
                  "try": ("mcp_servers", "orchestration", "tools.deny", "permissions.mode")}
@@ -123,30 +123,38 @@ class PresetSpecTests(unittest.TestCase):
                           "project_coordinator": "project-coordinator", "thread": "thread", "job": "thread",
                           "try": "thread"})
 
-    def test_coordinators_are_read_only_with_comms_their_only_server(self) -> None:
-        # The workspace coordinator manages work across projects, so it thinks more (coordinators.EFFORTS).
-        for name, effort in (("workspace_coordinator", "medium"), ("project_coordinator", "low")):
-            with self.subTest(name):
-                spec = build(name, intelligence=READ).spec
-                self.assertEqual((spec.orchestration, spec.permissions.mode, spec.tools.preset),
-                                 ("coordinator", "deny_unasked", "read_only"))
-                self.assertEqual(spec.tools.allow, ("read", "search", "list", "shell:git log", "shell:git show",
-                                                    "shell:ls", "mcp:xo_comms/*"))
-                self.assertEqual(spec.tools.deny, ("edit", "create", "delete", "web_fetch", "web_search",
-                                                   "worktree", "schedule"))
-                self.assertEqual(spec.mcp_servers, (COMMS,))
-                self.assertEqual(spec.effort, effort)
-                self.assertEqual(spec.system_prompt.mode, "append")
+    def test_a_project_coordinator_is_read_only_with_comms_its_only_server(self) -> None:
+        spec = build("project_coordinator", intelligence=READ).spec
+        self.assertEqual((spec.orchestration, spec.permissions.mode, spec.tools.preset),
+                         ("coordinator", "deny_unasked", "read_only"))
+        self.assertEqual(spec.tools.allow, ("read", "search", "list", "shell:git log", "shell:git show",
+                                            "shell:ls", "mcp:xo_comms/*"))
+        self.assertEqual(spec.tools.deny, ("edit", "create", "delete", "web_fetch", "web_search",
+                                           "worktree", "schedule"))
+        self.assertEqual(spec.mcp_servers, (COMMS,))
+        self.assertEqual(spec.effort, "low")
+        self.assertEqual(spec.system_prompt.mode, "append")
 
-    def test_a_claude_coordinator_allows_exactly_the_read_set_and_comms(self) -> None:
+    def test_the_workspace_coordinator_works_like_a_thread(self) -> None:
+        """12-18/12-21: it runs the Space, so it has a thread's tools and mode
+        (the CLI's auto mode decides its file and shell actions), not a
+        coordinator's read-only set; it thinks more than a project coordinator."""
+        spec = build("workspace_coordinator", intelligence=READ).spec
+        self.assertEqual((spec.orchestration, spec.permissions.mode, spec.tools.preset, spec.tools.deny),
+                         ("none", "auto", "standard", ()))
+        self.assertEqual(spec.mcp_servers, (COMMS,))
+        self.assertEqual(spec.effort, "medium")
+        self.assertEqual(spec.system_prompt.mode, "append")
+        argv = argv_for(build("workspace_coordinator").spec)
+        self.assertNotIn("--disallowedTools", argv)
+
+    def test_a_claude_project_coordinator_allows_exactly_the_read_set_and_comms(self) -> None:
         # §0.92: claude's own allow list, exactly as ch 02 §3.4 gives it; the
         # project coordinator's `git status` reaches XO's read-only check.
-        for name in ("workspace_coordinator", "project_coordinator"):
-            with self.subTest(name):
-                argv = argv_for(build(name).spec)
-                allowed = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
-                self.assertEqual(sorted(allowed), sorted(["Read", "Grep", "Glob", "LS", "Bash(git log:*)",
-                                                          "Bash(git show:*)", "Bash(ls:*)", "mcp__xo_comms__*"]))
+        argv = argv_for(build("project_coordinator").spec)
+        allowed = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
+        self.assertEqual(sorted(allowed), sorted(["Read", "Grep", "Glob", "LS", "Bash(git log:*)",
+                                                  "Bash(git show:*)", "Bash(ls:*)", "mcp__xo_comms__*"]))
 
     def test_a_coordinators_git_status_is_allowed_by_xos_read_only_check(self) -> None:
         root = Path("/projects/app")
@@ -157,6 +165,11 @@ class PresetSpecTests(unittest.TestCase):
         verdict = decide(Action(kind="command", tool="Bash", session=coordinator, command="git status",
                                 raw={"command": "git status"}), PolicyContext(places=places, now="2026-10-19T00:00:00Z"))
         self.assertEqual(verdict.effect, "allow")
+
+    def test_both_coordinators_compact_past_their_replace_point_and_a_thread_does_not(self) -> None:
+        self.assertEqual({role: build(role).spec.replaced_when_full for role in (
+            "workspace_coordinator", "project_coordinator", "thread")},
+            {"workspace_coordinator": True, "project_coordinator": True, "thread": False})
 
     def test_workspace_and_project_coordinators_have_their_own_prompts(self) -> None:
         workspace, project = build("workspace_coordinator").spec, build("project_coordinator").spec

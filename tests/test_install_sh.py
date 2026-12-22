@@ -44,17 +44,6 @@ class InstallShTests(unittest.TestCase):
         )
         self.assertNotIn("FAIL", result.stdout)
 
-    def test_harness_targets_the_repo_script(self) -> None:
-        """Text-level: the harness must exercise this repo's install.sh by
-        default, and the exec must stay in start_server (the bug it guards)."""
-        harness = HARNESS.read_text(encoding="utf-8")
-        self.assertIn("INSTALL_SH:-", harness)
-        self.assertIn("start_server still owns the exec", harness)
-
-        script = (ROOT / "install.sh").read_text(encoding="utf-8")
-        hint = script.split("print_restart_hint() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertNotIn("exec ", hint, "print_restart_hint must be print-only")
-
 
 if __name__ == "__main__":
     unittest.main()

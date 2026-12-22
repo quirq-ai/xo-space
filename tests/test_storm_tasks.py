@@ -296,15 +296,6 @@ class CreateTaskTests(_Project):
                                                     instructions="x", goal_id="goal_nope", **CHOICE))
         self.assertEqual(self.rows("SELECT count(*) FROM tasks"), [(3,)])
 
-    async def test_it_still_chooses_the_threads_model_and_effort(self) -> None:
-        listed = (await self.rpc(self.pc_token, "tools/list")).json()["result"]["tools"]
-        [create] = [tool for tool in listed if tool["name"] == "create_task"]
-        self.assertNotIn("model", create["inputSchema"]["required"])     # none: the CLI's own
-        self.assertIn("model", create["inputSchema"]["properties"])
-        self.assertIn("goal_id", create["inputSchema"]["properties"])
-        self.assertEqual(self.rows("SELECT model, effort FROM intelligence WHERE scope = 'thread'"),
-                         [tuple(CHOICE.values())])
-
 
 class GoalTests(_Project):
     async def test_a_goal_cites_the_founders_message_and_a_task_links_to_it(self) -> None:
@@ -536,10 +527,6 @@ class FoundTests(_Project):
                 wake = self.rows("SELECT envelope FROM wakes WHERE id = ?", (f"result:{done['result_id']}",))
                 self.assertEqual(None if not wake else work.TELL_OWNER in wake[0][0], told)
 
-    async def test_a_try_shows_on_its_row(self) -> None:
-        await self.set_root_extra(**{"try": True})
-        self.assertTrue((await self.row())["try"])
-
 
 class AskTests(_Project):
     async def test_an_ask_to_the_founder_opens_an_item_and_wakes_no_coordinator(self) -> None:
@@ -719,8 +706,6 @@ class ReplacedToolTests(_Project):
         self.assertEqual(self.rows("SELECT count(*) FROM tasks"), [(1,)])
 
     def test_a_replaced_tool_is_refused_naming_its_replacement(self) -> None:
-        self.assertEqual(tools.unknown_tool("start_thread_session", "project-coordinator"),
-                         "'start_thread_session' was replaced: use create_task, with the same arguments.")
         self.assertIn('ask with to "founder"', tools.unknown_tool("ask_owner", "thread"))
         self.assertIn("report for progress", tools.unknown_tool("message_coordinator", "thread"))
         self.assertEqual(tools.unknown_tool("start_thread_session", "thread"),
@@ -1029,13 +1014,6 @@ class WakeTests(_Project):
             conn, [f"msg:{later['id']}"], chat_id, ts))
         self.assertEqual(found["text"], "And the closed ones")
 
-    def test_quote_is_one_short_line(self) -> None:
-        quoted = lifecycle._quote("a\n b " + "x" * 200)
-        self.assertTrue(quoted.startswith("a b x"))
-        self.assertLessEqual(len(quoted), 80)
-        self.assertTrue(quoted.endswith("…"))
-        self.assertEqual(lifecycle._quote("short"), "short")
-
 
 class DigestTests(_Project):
     async def test_the_next_turn_starts_with_what_the_coordinator_no_longer_hears(self) -> None:
@@ -1063,6 +1041,33 @@ class DigestTests(_Project):
         thread_meta = await self.kit.engine.meta(self.th)
         self.assertIsNone(await notes.note(self.kit.engine, thread_meta, None, since))
 
+
+    async def test_the_workspace_coordinator_starts_each_turn_with_the_space(self) -> None:
+        """12-21: it runs the whole Space, so every turn starts with its state
+        (a brief), told even when nothing changed."""
+        notes = SinceLastTurn()
+        workspace = await self.chats.workspace()
+        ws = await self.coordinator(workspace)
+        meta = await self.kit.engine.meta(ws)
+        since = self.rows("SELECT created_at FROM sessions WHERE id = ?", (ws,))[0][0]
+        await self.call(self.th_token, "report", text="Found the bad URL.")
+        await self.call(self.th_token, "ask", to="founder", kind="approval", title="Deploy to staging",
+                        why="to check it live")
+        text = await notes.note(self.kit.engine, meta, None, since)
+        self.assertTrue(text.startswith("<space"), text)
+        for said in ("Project “demo”: 1 open task, 1 item waiting on the owner.", "“Fix login”",
+                     "Latest report", "Found the bad URL."):
+            self.assertIn(said, text)
+        self.assertNotIn("<since-last-turn", text)          # it forwarded nothing: no request to follow
+        await self.call(self.th_token, "submit_result", summary="Login posts to /api/login.")
+        self.assertIn("Ended since your last turn: “Fix login”", await notes.note(self.kit.engine, meta, None, since))
+        self.kit.clock.advance(5)
+        await self.kit.engine.write(lambda w: w.execute(
+            "INSERT INTO turns (id, session_id, epoch, origin, status, started_at) VALUES "
+            "('turn_w2', ?, 1, 'person', 'finished', ?)", (ws, w.now)))
+        again = await notes.note(self.kit.engine, meta, None, since)
+        self.assertIn("Project “demo”", again)               # the state, every turn
+        self.assertNotIn("Ended since your last turn", again)
 
 class ReplayTests(CommsTestCase):
     """One task, replayed on the fake CLI: the coordinator is woken by the

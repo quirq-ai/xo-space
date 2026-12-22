@@ -265,9 +265,18 @@ class CloneJobTests(unittest.IsolatedAsyncioTestCase):
             "project_id": "d", "repository_url": "https://user:token@github.com/octo/hello"})
         self.assertEqual(response.json()["detail"]["code"], "invalid_repository_url")
 
-    def test_clone_routes_are_mounted_after_project_routes(self):
-        # A project named "clones" keeps GET /api/xo-projects/clones/tree etc.
-        self.assertIs(bff_routers[-1], clones_router)
+    async def test_a_project_named_clones_keeps_its_routes(self):
+        # With every BFF router mounted, GET /api/xo-projects/clones/tree is the tree
+        # of a project named "clones", not a lookup of clone job "tree".
+        app = FastAPI()
+        for router in bff_routers:
+            app.include_router(router)
+        (self.root / "clones").mkdir()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+            tree = await client.get("/api/xo-projects/clones/tree")
+            self.assertEqual(tree.status_code, 200, tree.text)
+            job = await client.get("/api/xo-projects/clones/0123abcd")
+            self.assertEqual((job.status_code, job.json()["detail"]["code"]), (404, "clone_not_found"))
 
 
 if __name__ == "__main__":

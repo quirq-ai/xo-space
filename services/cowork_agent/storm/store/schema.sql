@@ -132,7 +132,9 @@ CREATE TABLE chat_seen (
 -- absolute path, a link's URL, a branch's name in `name`); `seq` is the
 -- event it was last seen in; `title` is the agent's plain words for a
 -- shared file (its `name` is the file's). `copy_path` is its copy under
--- <project>/.xo/made/ once its worktree was removed.
+-- <project>/.xo/made/ once its worktree was removed. v14: what a thread
+-- submitted (`result`) and an app's address once deployed (`deploy`) are
+-- artifacts too, and only `share`, `result` and `deploy` rows are listed; `gone_at` is when a listing first found the file nowhere.
 CREATE TABLE made (
     id         TEXT PRIMARY KEY,
     seq        INTEGER NOT NULL,
@@ -141,7 +143,7 @@ CREATE TABLE made (
     message_id TEXT,
     turn_id    TEXT,
     kind       TEXT NOT NULL CHECK (kind IN ('file', 'image', 'link', 'branch')),
-    source     TEXT NOT NULL CHECK (source IN ('share', 'write', 'reply', 'branch')),
+    source     TEXT NOT NULL CHECK (source IN ('share', 'result', 'deploy', 'write', 'reply', 'branch')),
     path       TEXT,
     url        TEXT,
     name       TEXT NOT NULL,
@@ -152,6 +154,7 @@ CREATE TABLE made (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     pinned_at  TEXT,
+    gone_at    TEXT,
     CHECK ((kind = 'link') = (url IS NOT NULL)),
     CHECK (kind NOT IN ('file', 'image') OR path IS NOT NULL)
 );

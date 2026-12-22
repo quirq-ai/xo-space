@@ -163,24 +163,6 @@ class InboxRoutesTests(unittest.TestCase):
             self.assertEqual(r.json(), {"item_id": "deadbeef", "deleted": deleted})
             de.assert_called_once_with("deadbeef")
 
-    def test_router_is_registered_right_after_project_sharing(self) -> None:
-        from routers.cowork_agent.bff import bff_routers
-        from routers.cowork_agent.bff.project_sharing import router as sharing_router
-        self.assertEqual(bff_routers.index(inbox_routes.router), bff_routers.index(sharing_router) + 1)
-        paths = {route.path for route in inbox_routes.router.routes}
-        self.assertEqual(paths, {"/api/inbox", "/api/inbox/{item_id}"})
-        methods = {(m, route.path) for route in inbox_routes.router.routes for m in route.methods}
-        self.assertEqual(methods, {("GET", "/api/inbox"), ("POST", "/api/inbox"), ("PATCH", "/api/inbox"),
-                                   ("PATCH", "/api/inbox/{item_id}"), ("DELETE", "/api/inbox/{item_id}")})
-
-    def test_router_reuses_the_service_id_shape_and_list_statuses(self) -> None:
-        # one definition of each, owned by the service; the router never redefines them
-        self.assertIs(inbox_routes.ITEM_ID_RE, service.ID_RE)
-        self.assertIs(inbox_routes.LIST_STATUSES, service.LIST_STATUSES)
-        self.assertEqual(service.LIST_STATUSES, ("open", "done", "all"))
-        self.assertIsNotNone(service.ID_RE.fullmatch("deadbeef"))
-        self.assertIsNone(service.ID_RE.fullmatch("DEADBEEF"))
-
 
 if __name__ == "__main__":
     unittest.main()

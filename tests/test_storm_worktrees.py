@@ -432,18 +432,14 @@ class OtherWorktreeTests(Case):
         sh(self.project, "worktree", "add", "-q", "-b", "worktree-agent", str(cli))
         self.assertEqual(await trees.cli_worktrees(self.project), [str(cli)])
 
-    async def test_the_survey_offers_clean_xo_trees_and_lists_what_blocks(self) -> None:
-        clean = await self.make(ts="clean")
-        dirty = await self.make(ts="dirty")
-        (dirty.path / "draft.txt").write_text("x")
+    async def test_by_maker_tells_xos_trees_from_every_other_registration(self) -> None:
+        self.assertEqual(trees.by_maker(self.project), (set(), []))
+        ours = await self.make(ts="ours")
         theirs = self.project / ".claude" / "worktrees" / "mine"
         sh(self.project, "worktree", "add", "-q", "-b", "mine", str(theirs))
-        survey = await trees.survey(self.project)
-        self.assertEqual(survey["removable"], [{"path": ".xo/worktrees/thread-clean", "branch": clean.branch,
-                                                "xo": True, "chat_id": CHAT, "thread_ts": "clean"}])
-        self.assertEqual(sorted((b["path"], b["xo"], b["reason"]) for b in survey["blocking"]), [
-            (".claude/worktrees/mine", False, "A worktree XO didn't make; remove it with `git worktree remove`."),
-            (".xo/worktrees/thread-dirty", True, "Kept: 1 untracked file")])
+        (self.project / ".git" / "worktrees" / "unreadable").mkdir()
+        self.assertEqual(trees.by_maker(self.project),
+                         ({ours.path}, [".claude/worktrees/mine", ".git/worktrees/unreadable"]))
 
 
 if __name__ == "__main__":

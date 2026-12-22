@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-import re
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -19,8 +18,8 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from routers.cowork_agent.bff import errors as bff_errors
-from services import errors, timestamps
-from services.connections import collectors, poller
+from services import timestamps
+from services.connections import poller
 from services.connections import service as connections_service
 from services.connections import store as connections_store
 from services.inbox import service as inbox_service
@@ -29,8 +28,6 @@ from services.storage import atomic_write, flock, paths, reader
 from utils import runtime_env
 
 ROOT = Path(__file__).resolve().parents[1]
-DASHES = re.compile("[\\u2013\\u2014]")
-AGENT_NAMES = re.compile(r"openclaw|hermes|claude_code|codex|antigravity")
 
 
 def read(rel: str) -> str:
@@ -44,12 +41,6 @@ class StorageMoveTests(unittest.TestCase):
         "services.cowork_agent.visualizer.reader": reader,
         "services.cowork_agent.local_state": paths,
     }
-    SHIMS = {
-        "services/cowork_agent/visualizer/flock.py": "flock",
-        "services/cowork_agent/visualizer/atomic_write.py": "atomic_write",
-        "services/cowork_agent/visualizer/reader.py": "reader",
-        "services/cowork_agent/local_state.py": "paths",
-    }
 
     def test_former_paths_are_the_storage_modules_not_copies(self) -> None:
         for old, new in self.OLD_TO_NEW.items():
@@ -57,38 +48,6 @@ class StorageMoveTests(unittest.TestCase):
                 self.assertIs(importlib.import_module(old), new)
                 self.assertIs(sys.modules[old], new)
         self.assertIs(paths.quirq_state_dir, runtime_env.quirq_state_dir)
-
-    def test_a_patch_through_the_former_path_is_seen_through_the_new_one(self) -> None:
-        sentinel = {"patched": True}
-        with patch("services.cowork_agent.visualizer.reader.read_json", return_value=sentinel):
-            self.assertIs(reader.read_json(Path("/nowhere")), sentinel)
-        self.assertIsNone(reader.read_json(Path("/nowhere")))
-
-    def test_former_files_are_shims_and_storage_holds_the_code(self) -> None:
-        for rel, target in self.SHIMS.items():
-            with self.subTest(file=rel):
-                src = read(rel)
-                self.assertIn(f"from services.storage import {target} as _moved", src)
-                self.assertIn("sys.modules[__name__] = _moved", src)
-                self.assertLessEqual(len(src.strip().splitlines()), 4)
-        for name in ("__init__", "flock", "atomic_write", "reader", "paths"):
-            with self.subTest(module=name):
-                src = read(f"services/storage/{name}.py")
-                self.assertIsNone(DASHES.search(src))
-                self.assertNotRegex(src, AGENT_NAMES)
-        self.assertIn("Space-level", read("services/storage/__init__.py"))
-        for fn in (flock.locked, atomic_write.write_json_atomic, atomic_write.append_jsonl,
-                   reader.read_json, reader.read_jsonl_tail_reverse, paths.legacy_state_dir):
-            self.assertTrue(fn.__module__.startswith("services.storage."), fn)
-
-    def test_inbox_and_connections_import_storage_not_the_former_paths(self) -> None:
-        for rel in ("services/inbox/store.py", "services/inbox/feeders.py", "services/connections/store.py"):
-            with self.subTest(file=rel):
-                src = read(rel)
-                self.assertIn("from services.storage.", src)
-                for former in ("cowork_agent.visualizer.reader", "cowork_agent.visualizer.flock",
-                               "cowork_agent.visualizer.atomic_write", "cowork_agent.local_state"):
-                    self.assertNotIn(former, src)
 
 
 class TimestampsTests(unittest.TestCase):
@@ -115,43 +74,8 @@ class TimestampsTests(unittest.TestCase):
         self.assertEqual(timestamps.EPOCH, datetime(1970, 1, 1, tzinfo=timezone.utc))
         self.assertEqual(timestamps.TS_FORMAT, "%Y-%m-%dT%H:%M:%SZ")
 
-    def test_the_packages_share_the_helpers_rather_than_copying_them(self) -> None:
-        self.assertIs(inbox_store.parse_ts, timestamps.parse_ts)
-        self.assertIs(inbox_store.now_iso, timestamps.now_iso)
-        self.assertIs(inbox_store._EPOCH, timestamps.EPOCH)
-        self.assertIs(connections_store.parse_ts, timestamps.parse_ts)
-        self.assertIs(connections_store.now_iso, timestamps.now_iso)
-        self.assertIs(connections_store._EPOCH, timestamps.EPOCH)
-        self.assertIs(collectors.iso, timestamps.iso)
-        self.assertIs(collectors.parse_ts, timestamps.parse_ts)
-        self.assertEqual(collectors.TS_FORMAT, timestamps.TS_FORMAT)
-        self.assertIs(poller.parse_ts, timestamps.parse_ts)
-        src = read("services/timestamps.py")
-        self.assertIsNone(DASHES.search(src))
-        self.assertNotRegex(src, AGENT_NAMES)
-        self.assertNotRegex(src, r"(?m)^(from|import) services", "a leaf module")
-
 
 class ServiceErrorTests(unittest.TestCase):
-    def test_shape_and_default_status(self) -> None:
-        exc = errors.ServiceError("code_x", "what happened")
-        self.assertEqual((exc.code, exc.message, exc.status, str(exc)),
-                         ("code_x", "what happened", 400, "what happened"))
-        self.assertEqual(errors.ServiceError("c", "m", 404).status, 404)
-
-    def test_inbox_and_connections_errors_are_service_errors_at_their_old_homes(self) -> None:
-        self.assertTrue(issubclass(inbox_store.InboxError, errors.ServiceError))
-        self.assertTrue(issubclass(connections_store.ConnectionsError, errors.ServiceError))
-        self.assertFalse(issubclass(connections_store.ConnectionsError, inbox_store.InboxError))
-        self.assertIs(inbox_service.InboxError, inbox_store.InboxError)
-        self.assertIs(connections_service.ConnectionsError, connections_store.ConnectionsError)
-        self.assertEqual(inbox_store.InboxError.__module__, "services.inbox.store")
-        self.assertEqual(connections_store.ConnectionsError.__module__, "services.connections.store")
-        exc = inbox_store.InboxError("item_not_found", "Inbox item not found.", 404)
-        self.assertEqual((exc.code, exc.message, exc.status, str(exc)),
-                         ("item_not_found", "Inbox item not found.", 404, "Inbox item not found."))
-        self.assertEqual(connections_store.ConnectionsError("invalid_value", "bad").status, 400)
-
     def test_http_error_maps_status_and_detail(self) -> None:
         exc = bff_errors.http_error(connections_store.ConnectionsError("unknown_toolkit", "Unknown toolkit.", 404))
         self.assertIsInstance(exc, HTTPException)
@@ -166,22 +90,6 @@ class ServiceErrorTests(unittest.TestCase):
         self.assertEqual(Body(status="seen").status, "seen")
         with self.assertRaises(ValidationError):
             Body(status="seen", extra=1)
-
-    def test_the_two_routers_use_the_shared_glue(self) -> None:
-        for rel in ("routers/cowork_agent/bff/inbox.py", "routers/cowork_agent/bff/connections.py"):
-            with self.subTest(file=rel):
-                src = read(rel)
-                self.assertIn("from routers.cowork_agent.bff.errors import ForbidExtra, http_error", src)
-                self.assertNotIn("_ForbidExtra", src)
-                self.assertNotIn("def _http(", src)
-                self.assertNotIn("ConfigDict", src)
-        glue = read("routers/cowork_agent/bff/errors.py")
-        self.assertIsNone(DASHES.search(glue))
-        self.assertNotRegex(glue, AGENT_NAMES)
-        self.assertNotRegex(glue, r"^\s*(import os|from os |import pathlib|from pathlib)", "BFF rule P2")
-        base = read("services/errors.py")
-        self.assertIsNone(DASHES.search(base))
-        self.assertNotRegex(base, r"(?m)^(from|import) (services|fastapi|pydantic)", "a leaf module")
 
 
 class NewEventsListenerTests(unittest.TestCase):

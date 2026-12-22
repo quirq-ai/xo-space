@@ -12,11 +12,10 @@ import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from services.cowork_agent.adapters.grokbot.adapter import Adapter, GrokbotAdapter
+from services.cowork_agent.adapters.grokbot.adapter import GrokbotAdapter
 from services.cowork_agent.adapters.grokbot.gateway import (
     GrokbotGateway,
     GrokbotGatewayError,
-    MISSING_TOKEN_HINT,
 )
 from services.cowork_agent.adapters.grokbot.oneshot import (
     resolve_target_agent,
@@ -213,10 +212,6 @@ class SetupHealthTests(unittest.TestCase):
 
 
 class AdapterContractTests(unittest.IsolatedAsyncioTestCase):
-    def test_adapter_name(self) -> None:
-        self.assertIs(Adapter, GrokbotAdapter)
-        self.assertEqual(GrokbotAdapter({}).adapter_name, "grokbot")
-
     async def test_health_hits_unauthenticated_health(self) -> None:
         seen: list[str] = []
 
@@ -244,10 +239,11 @@ class AdapterContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["gateway"], "up")
 
     async def test_run_fails_clearly_without_token(self) -> None:
-        env = {**_clear_grokbot_env(), "SAND_DATA_ROOT": tempfile.mkdtemp()}
-        with mock.patch.dict(os.environ, env, clear=False):
-            with self.assertRaises(GrokbotGatewayError) as ctx:
-                await GrokbotAdapter({}).run("hello")
+        with tempfile.TemporaryDirectory() as sand_root:
+            env = {**_clear_grokbot_env(), "SAND_DATA_ROOT": sand_root}
+            with mock.patch.dict(os.environ, env, clear=False):
+                with self.assertRaises(GrokbotGatewayError) as ctx:
+                    await GrokbotAdapter({}).run("hello")
         self.assertIn("SAND_GATEWAY_TOKEN", str(ctx.exception))
         self.assertIn("gateway.json", str(ctx.exception))
         self.assertNotIn("token=", str(ctx.exception))
@@ -274,10 +270,6 @@ class AdapterContractTests(unittest.IsolatedAsyncioTestCase):
                     await GrokbotGateway().command("listAgents", {})
         self.assertNotIn("secret-token-value", str(ctx.exception))
         self.assertIn("[redacted]", str(ctx.exception))
-
-    def test_missing_token_hint_is_actionable(self) -> None:
-        self.assertIn("SAND_GATEWAY_TOKEN", MISSING_TOKEN_HINT)
-        self.assertIn("gateway.json", MISSING_TOKEN_HINT)
 
     async def test_run_turn_retains_session_seat_and_returns_reply(self) -> None:
         calls: list[str] = []

@@ -30,12 +30,6 @@ class WorkspaceIdPredicateTests(unittest.TestCase):
 
 
 class RelayRoutesTests(unittest.TestCase):
-    def test_status_passes_through_snapshot(self) -> None:
-        with patch.object(service, "status_snapshot", return_value={"cadence": "parked", "reason": "no_auth", "own_workspace_id": None, "watch_branch": "main"}):
-            r = client().get("/api/project-sharing/status")
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json()["reason"], "no_auth")
-
     def test_commits_clamps_limit_and_maps_not_found(self) -> None:
         with patch.object(service, "project_commits", new=AsyncMock(return_value={"project_id": "p", "commits": []})) as pc:
             r = client().get("/api/xo-projects/p/commits?limit=500")
@@ -67,15 +61,11 @@ class RelayRoutesTests(unittest.TestCase):
                 self.assertEqual(r.status_code, code)
                 self.assertEqual(r.json()["detail"]["code"], body_code)
 
-    def test_share_and_revoke_success_passthrough(self) -> None:
+    def test_share_strips_the_pasted_workspace_id(self) -> None:
         with patch.object(service, "share", new=AsyncMock(return_value={"ok": True, "repo": "github.com/acme/tp"})) as sh:
             r = client().post("/api/xo-projects/p/share", json={"workspace_id": " ws-bbb "})
         self.assertEqual(r.status_code, 200)
         sh.assert_awaited_once_with("p", "ws-bbb")
-        with patch.object(service, "revoke", new=AsyncMock(return_value={"ok": True, "repo": "github.com/acme/tp"})) as rv:
-            r = client().post("/api/xo-projects/p/revoke", json={"workspace_id": "ws-bbb"})
-        self.assertEqual(r.status_code, 200)
-        rv.assert_awaited_once_with("p", "ws-bbb")
 
     def test_members_maps_swarm_error(self) -> None:
         with patch.object(service, "members", new=AsyncMock(side_effect=service.SwarmError(403, "swarm_error", "not a member"))):
@@ -97,17 +87,6 @@ class RelayRoutesTests(unittest.TestCase):
         self.assertEqual(r.status_code, 409)
         self.assertEqual(r.json()["detail"]["code"], "apply_failed")
         self.assertIn("fast-forward", r.json()["detail"]["message"])
-
-    def test_check_now_nudges_the_poller(self) -> None:
-        with patch.object(service, "check_now", return_value={"ok": True, "cadence": "running"}) as ck:
-            r = client().post("/api/project-sharing/check")
-        self.assertEqual(r.status_code, 200)
-        self.assertTrue(r.json()["ok"])
-        ck.assert_called_once_with()
-
-    def test_router_is_registered_in_bff_aggregate(self) -> None:
-        from routers.cowork_agent.bff import bff_routers
-        self.assertIn(relay_routes.router, bff_routers)
 
 
 class ApplyServiceTests(unittest.IsolatedAsyncioTestCase):

@@ -1181,7 +1181,7 @@ class LiveFindingsTests(Case):
         decision's wake runs with it in one turn, the retry spends the grant,
         and the action runs exactly once."""
         kit = self.kit
-        desk = Desk(loop=asyncio.get_running_loop(), expires_at="2026-12-31T00:00:00Z")
+        desk = Desk(loop=asyncio.get_running_loop(), expires_at=iso(self.kit.clock.time() + 7 * 86400))
         _old, sid, item, ask = await self.parked_by_a_restart(desk)
         # If it ran before the decision, claude would ask the same action again (s4r).
         kit.scenario(started(claude.tool_call(SID, "t2", "Bash", TOUCH),
@@ -1217,7 +1217,7 @@ class LiveFindingsTests(Case):
         in s4): one new item, and allowing the old one afterwards mints
         nothing, so the action runs once."""
         kit = self.kit
-        desk = Desk(loop=asyncio.get_running_loop(), expires_at="2026-12-31T00:00:00Z")
+        desk = Desk(loop=asyncio.get_running_loop(), expires_at=iso(self.kit.clock.time() + 7 * 86400))
         _old, sid, old_item, old_ask = await self.parked_by_a_restart(desk)
         changed = {**TOUCH, "command": "ls -l parked2.txt 2>&1; " + TOUCH["command"]}
         kit.scenario(started(claude.tool_call(SID, "t2", "Bash", changed),
@@ -1255,7 +1255,7 @@ class LiveFindingsTests(Case):
         class BrokenPark(Desk):
             def park(self, w, item_id, reason):
                 raise RuntimeError("the review queue is down")
-        desk = BrokenPark(loop=asyncio.get_running_loop(), expires_at="2026-12-31T00:00:00Z")
+        desk = BrokenPark(loop=asyncio.get_running_loop(), expires_at=iso(self.kit.clock.time() + 7 * 86400))
         kit.scenario(started(claude.tool_call(SID, "t1", "Bash", TOUCH),
                              claude.can_use_tool("p1", "Bash", TOUCH, tool_use_id="t1"), {"sleep": 30}))
         engine = await kit.boot(desk=desk)
@@ -1439,7 +1439,7 @@ class GoNoGoTests(Case):
         """Note 3: a close that hangs can't stretch shutdown past its budget,
         and the held call is parked before any process is closed."""
         kit = self.kit
-        desk = Desk(loop=asyncio.get_running_loop(), expires_at="2026-12-31T00:00:00Z")
+        desk = Desk(loop=asyncio.get_running_loop(), expires_at=iso(self.kit.clock.time() + 7 * 86400))
         kit.scenario(started(claude.tool_call(SID, "t1", "Bash", TOUCH),
                              claude.can_use_tool("p1", "Bash", TOUCH, tool_use_id="t1"), {"sleep": 30}))
         engine = await kit.boot(desk=desk)

@@ -27,7 +27,8 @@ MODES = ["default", "accept-edits", "auto", "plan"]
 
 
 def probes(version: str = VERSION) -> list[dict[str, Any]]:
-    return [answer(["--version"], version), agy.plugin_list(), agy.models(), agy.help_text(), agy.usage()]
+    return [answer(["--version"], version), agy.login_status(), agy.plugin_list(), agy.models(), agy.help_text(),
+            agy.usage()]
 
 
 def call(method: str, result: Any, **match: Any) -> list[dict[str, Any]]:

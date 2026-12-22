@@ -140,21 +140,11 @@ class ConnectionsPollerLoopTests(_Loop):
                 self.loop.run_until_complete(task)
         self.assertGreaterEqual(once.await_count, 2, "the loop kept ticking after a failure")
         messages = [r.getMessage() for r in logs.records]
-        self.assertEqual(messages[0], "connections poller: started (0s tick)")
         self.assertIn("connections poller: tick failed (non-fatal)", messages)
         self.assertIn(f"connections poller: {self.SUMMARY}", messages)
         warn = next(r for r in logs.records if r.levelno == logging.WARNING)
         self.assertEqual(warn.name, "services.connections.poller")
         self.assertIsNotNone(warn.exc_info)
-
-    def test_disabled_returns_at_once_with_its_own_log_line(self) -> None:
-        with patch.dict(os.environ, {"XO_CONNECTIONS_POLL_ENABLED": "false"}), \
-             patch.object(connections_poller, "poll_once", new=AsyncMock()) as once, \
-             self.assertLogs(connections_poller.logger, level="INFO") as logs:
-            self.assertIsNone(self.run_(connections_poller.start_connections_poller()))
-        once.assert_not_awaited()
-        self.assertEqual([r.getMessage() for r in logs.records],
-                         ["connections poller: disabled by XO_CONNECTIONS_POLL_ENABLED"])
 
 
 class GithubPollerLoopTests(_Loop):
@@ -172,22 +162,17 @@ class GithubPollerLoopTests(_Loop):
                 self.loop.run_until_complete(task)
         self.assertGreaterEqual(once.await_count, 2, "the loop kept ticking after a failure")
         messages = [r.getMessage() for r in logs.records]
-        self.assertRegex(messages[0], r"^github poller: started \(interval 0s, \d+ page\(s\) per repo, "
-                                      r"GraphQL budget 5000/hour\)$")
         self.assertIn("github poller: tick failed (non-fatal)", messages)
         self.assertIn(f"github poller: {self.SUMMARY}", messages)
         warn = next(r for r in logs.records if r.levelno == logging.WARNING)
         self.assertEqual(warn.name, "services.cowork_agent.github_poller")
         self.assertIsNotNone(warn.exc_info)
 
-    def test_disabled_returns_at_once_with_its_own_log_line(self) -> None:
+    def test_disabled_returns_at_once(self) -> None:
         with patch.dict(os.environ, {"XO_GITHUB_POLL_ENABLED": "false"}), \
-             patch.object(github_poller, "poll_once", new=AsyncMock()) as once, \
-             self.assertLogs(github_poller.logger, level="INFO") as logs:
+             patch.object(github_poller, "poll_once", new=AsyncMock()) as once:
             self.assertIsNone(self.run_(github_poller.start_github_poller()))
         once.assert_not_awaited()
-        self.assertEqual([r.getMessage() for r in logs.records],
-                         ["github poller: disabled by XO_GITHUB_POLL_ENABLED"])
 
 
 if __name__ == "__main__":

@@ -203,7 +203,7 @@ class TurnTests(AcpCase):
             await session.send(c.UserInput(text="two"))
             await wait_for(events, c.SessionIdle)
         events, _, _ = await self.run_session([
-            *acp.started(), acp.prompt("one"), *acp.say("first"), acp.done(),
+            *acp.started(), acp.prompt("one"), *acp.say("first"), {"sleep": 1.0}, acp.done(),   # "two" comes in time
             acp.prompt("two"), *acp.say("second"), acp.stop(), acp.done()], drive=drive)
         self.assertEqual([(e.status, e.text) for e in of(events, c.TurnFinished)],
                          [("completed", "first"), ("completed", "second")])

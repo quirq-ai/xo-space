@@ -8,16 +8,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from services.cowork_agent import local_state, xo_cowork_state
-from services.cowork_agent.visualizer import flock, state
+from services.cowork_agent.visualizer import flock
 from services.cowork_agent.visualizer.ingest.jsonl_tail import OffsetStore
 
 
 class LocalStateTests(unittest.TestCase):
-    def test_canonical_roots_distinguish_quirq_from_legacy(self) -> None:
-        self.assertEqual(local_state.quirq_state_dir().name, ".quirq")
-        self.assertEqual(local_state.legacy_state_dir().name, ".xo-cowork")
-        self.assertEqual(state.watcher_state_dir().parts[-2:], (".quirq", "projects"))
-
     def test_quirq_root_can_be_explicitly_mounted(self) -> None:
         with patch.dict(os.environ, {"QUIRQ_STATE_ROOT": "/mounted/quirq"}):
             self.assertEqual(

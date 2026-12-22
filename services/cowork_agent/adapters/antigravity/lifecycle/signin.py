@@ -1,11 +1,11 @@
-"""agy's sign-in, ``agy acp --login``: logged out, it prints ``Open this link
-in a browser to log in with Google:`` and a Google OAuth URL, then reads the
-pasted authorization code (or the landing page's full URL) from stdin. A
-rejected code prints ``couldn't log in: token exchange failed: …
-"invalid_grant" …`` and exits 1. Signed in, it prints ``Logged in as …``
-and exits 0. It runs over a login already there too (a fresh link; one left
-unfinished keeps the old token), so "Sign in again" refreshes or switches
-the account: ``relogin``, success being its exit 0 with the token file there."""
+"""agy's sign-in, ``agy login --no-browser`` (agy 1.5.28+): it prints ``Open
+this URL in a browser to sign in with Google:`` and a Google OAuth URL, then
+reads the pasted authorization code (or the full callback URL) from stdin. A
+rejected code prints ``token exchange failed: … "invalid_grant" …`` and exits
+1. It runs over a login already there too, so "Sign in again" refreshes or
+switches the account: ``relogin``, success being its exit 0 with
+``agy login --status`` saying it is signed in. (``agy acp --login``, the
+older sign-in, refuses while agy 1.6 holds a unified Google session.)"""
 
 from __future__ import annotations
 
@@ -39,5 +39,5 @@ def code(pasted: str) -> str:
     return value
 
 
-SIGN_IN = SignIn(style="paste_code", argv=("acp", "--login"), auth_url=auth_url, code=code, landed=own_login,
+SIGN_IN = SignIn(style="paste_code", argv=("login", "--no-browser"), auth_url=auth_url, code=code, landed=own_login,
                  relogin=True, env={"AGY_CLI_DISABLE_AUTO_UPDATE": "true"})        # agy reads "true"; it ignores "1"

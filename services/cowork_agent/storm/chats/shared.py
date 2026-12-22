@@ -40,7 +40,8 @@ IMAGE_FIELDS = ("w", "h", "tint")
 def describe(chat_id: str, folder: str, entry: Mapping[str, Any]) -> dict[str, Any]:
     """One shared file, described (blocking: it reads the file's header)."""
     where = made.shared_path(folder, entry["path"])
-    out = {**entry, **made.address(where), "made_id": made.file_id(chat_id, where), "mtime": None}
+    made_id = None if made.is_code(where.name) else made.file_id(chat_id, where)     # code is never an artifact
+    out = {**entry, **made.address(where), "made_id": made_id, "mtime": None}
     try:
         out["mtime"] = iso(datetime.fromtimestamp(os.stat(where).st_mtime, timezone.utc))
     except OSError:
@@ -64,13 +65,19 @@ def _last_message(w: Writes, session_id: str, turn_id: str) -> tuple[str, int, s
         (turn_id, session_id)).fetchone()
 
 
-def _shared_since(w: Writes, session_id: str, turn_id: str, after_seq: int) -> list[dict[str, Any]]:
+def _shared_since(w: Writes, session_id: str, turn_id: str,
+                  after_seq: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The files and the links the session shared in the turn after ``after_seq``."""
     files: dict[str, dict[str, Any]] = {}
+    links: dict[str, dict[str, Any]] = {}
     for (data,) in w.execute("SELECT data FROM events WHERE type = 'share' AND session_id = ? AND turn_id = ? "
                              "AND seq > ? ORDER BY seq", (session_id, turn_id, after_seq)).fetchall():
-        for f in json.loads(data).get("files") or []:
+        data = json.loads(data)
+        for f in data.get("files") or []:
             files[f.get("made_id") or f["path"]] = f        # shared twice: the latest description
-    return list(files.values())
+        for link in data.get("links") or []:
+            links[link["url"]] = link
+    return list(files.values()), list(links.values())
 
 
 def extra_for(w: Writes, session_id: str) -> dict[str, Any]:
@@ -80,8 +87,8 @@ def extra_for(w: Writes, session_id: str) -> dict[str, Any]:
     if turn_id is None:
         return {}
     last = _last_message(w, session_id, turn_id)
-    files = _shared_since(w, session_id, turn_id, last[1] if last else 0)
-    return {"attachments": files} if files else {}
+    files, links = _shared_since(w, session_id, turn_id, last[1] if last else 0)
+    return {**({"attachments": files} if files else {}), **({"links": links} if links else {})}
 
 
 def attach_late(w: Writes, session_id: str, turn_id: str) -> str | None:
@@ -91,14 +98,18 @@ def attach_late(w: Writes, session_id: str, turn_id: str) -> str | None:
     if last is None:
         return None
     message_id, seq, raw = last
-    files = _shared_since(w, session_id, turn_id, seq)
-    if not files:
+    files, links = _shared_since(w, session_id, turn_id, seq)
+    if not files and not links:
         return None
     extra = json.loads(raw)
-    attached = {a.get("made_id") or a.get("path") or a.get("id"): a for a in extra.get("attachments") or []}
-    for f in files:
-        attached[f.get("made_id") or f["path"]] = dict(f)
-    extra["attachments"] = list(attached.values())
+    if files:
+        attached = {a.get("made_id") or a.get("path") or a.get("id"): a for a in extra.get("attachments") or []}
+        for f in files:
+            attached[f.get("made_id") or f["path"]] = dict(f)
+        extra["attachments"] = list(attached.values())
+    if links:
+        extra["links"] = list({**{x["url"]: x for x in extra.get("links") or []},
+                               **{x["url"]: dict(x) for x in links}}.values())
     w.execute("UPDATE messages SET extra = json(?) WHERE id = ?", (json.dumps(extra), message_id))
     chat_id, thread_ts = w.execute("SELECT chat_id, thread_ts FROM messages WHERE id = ?", (message_id,)).fetchone()
     w.append("message.updated", {"id": message_id, "chat_id": chat_id, "thread_ts": thread_ts, "extra": extra},

@@ -158,7 +158,7 @@ def thread_params(spec: SessionSpec, *, mode: str) -> dict[str, Any]:
         config["mcp_servers"] = servers
     if not web_search(spec):
         config["web_search"] = "disabled"
-    if spec.orchestration != "coordinator":
+    if not spec.replaced_when_full:
         config["model_auto_compact_token_limit"] = COMPACT_AT
     params["config"] = config
     return params

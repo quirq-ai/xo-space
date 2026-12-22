@@ -56,7 +56,6 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(gmail_spec("unread")["tool"], "GMAIL_FETCH_EMAILS")
         self.assertEqual(gmail_spec("unread")["args"], {"query": "is:unread", "max_results": 20, "verbose": False, "include_payload": False})
         self.assertEqual(gmail_spec("inbox")["args"], {"query": "in:inbox newer_than:1d", "max_results": 20, "verbose": False, "include_payload": False})
-        self.assertEqual(gmail_spec("inbox")["label"], "New mail in Inbox (last day)")
         self.assertEqual([s["id"] for s in collectors.catalog("googlecalendar")], ["upcoming"])
         self.assertEqual(collectors.collector("googlecalendar", "upcoming")["tool"], "GOOGLECALENDAR_EVENTS_LIST_ALL_CALENDARS")
         self.assertEqual(collectors.default_ids("googlecalendar"), ["upcoming"])
@@ -144,14 +143,6 @@ class IdentityTests(unittest.TestCase):
         long = collectors.extract_identity(spec, {"emailAddress": "x" * 500})
         self.assertEqual(len(long), collectors.IDENTITY_LABEL_MAX)
         self.assertEqual(collectors.IDENTITY_LABEL_MAX, 200)
-
-
-class GmailArgsTests(unittest.TestCase):
-    def test_gmail_asks_for_metadata_only(self) -> None:
-        for cid in ("unread", "inbox"):
-            args = collectors.collector("gmail", cid)["args"]
-            self.assertIs(args["verbose"], False, cid)
-            self.assertIs(args["include_payload"], False, cid)
 
 
 class RenderArgsTests(unittest.TestCase):
@@ -436,10 +427,6 @@ class ExtractNotionTests(unittest.TestCase):
             self.assertEqual([(it["key"], it["title"]) for it in items], [("p9", "plain title string")])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SlackAndTelegramTests(unittest.TestCase):
     NOW = datetime(2026, 9, 11, 10, 0, tzinfo=timezone.utc)
 
@@ -489,3 +476,7 @@ class SlackAndTelegramTests(unittest.TestCase):
         self.assertEqual(categories.classify("telegram", "TELEGRAM_SEND_MESSAGE"), "write")
         self.assertEqual(TOOLKITS["slack"].schemes, ("OAUTH2",))
         self.assertEqual(TOOLKITS["telegram"].schemes, ("API_KEY",))
+
+
+if __name__ == "__main__":
+    unittest.main()

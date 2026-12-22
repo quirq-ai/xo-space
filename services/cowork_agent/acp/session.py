@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
+import logging
 import mimetypes
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -10,6 +12,10 @@ from uuid import uuid4
 
 from .transport import AcpConnection
 from services.cowork_agent.adapters import contract as c
+
+#: What XO's client takes beyond ACP's base: its ID-addressed compaction updates (``compaction_update``,
+#: still marked unstable in ACP). A CLI that doesn't know the capability ignores it.
+CLIENT_CAPABILITIES = {"session": {"compaction": {}}}
 
 #: Tool names many CLIs share, and the kind XO reviews each as. A CLI's own
 #: names come from its runtime (``AcpRuntime.tool_kinds``) and win over these.
@@ -30,6 +36,21 @@ TITLES = {"command": "Run `{}`", "read": "Read `{}`", "edit_file": "Edit `{}`", 
 TITLE_TARGET_MAX = 120
 #: What an open request is answered when the turn is stopped: ACP's "cancelled".
 CANCELLED = {"outcome": {"outcome": "cancelled"}}
+#: ACP stop reasons that end a turn failed, as a stream-json CLI's max-turns result does; any other ends it
+#: completed ("cancelled": interrupted), as a refusal or an output limit in a successful result does there.
+FAILED_STOPS = frozenset({"max_turn_requests"})
+
+
+class ApiFailure(c.RuntimeFailure):
+    """A prompt that failed on the model's API (an overload, a 5xx), as a CLI's runtime marks it: the turn
+    ends with one retryable ``Error`` (``code``: ``overloaded`` or ``api_error``) before it fails, so the
+    engine queues the message again with backoff, as for any runtime's API failure."""
+
+    def __init__(self, error_code, message):
+        super().__init__("protocol", message, retryable=True)
+        self.error_code = error_code
+
+log = logging.getLogger(__name__)
 
 
 class _Plain:
@@ -47,6 +68,9 @@ class _Plain:
 
     def invoked(self, name, args):
         return name, args
+
+    def context(self, session, result):
+        return None
 
 
 def _target(kind, args):
@@ -100,7 +124,7 @@ def mcp_servers(spec: c.SessionSpec) -> list[dict]:
 
 
 class AcpSession:
-    def __init__(self, session_id, spec, host, report, process, *, guard=None, dialect=None):
+    def __init__(self, session_id, spec, host, report, process, *, guard=None, dialect=None, fingerprint=None):
         self.id = session_id
         self.spec = spec
         self.host = host
@@ -115,6 +139,7 @@ class AcpSession:
         self._events = asyncio.Queue()
         self._task = None
         self._turn = None
+        self._ending = False                # the CLI ended the turn, and the session isn't idle yet
         self._text = []
         self._denied = set()
         self._open_tools = set()
@@ -125,8 +150,14 @@ class AcpSession:
         self._calls = {}
         self._closed = asyncio.Event()
         self._native_prompt = False
+        self._context = None                # the turn's last usage_update: (used, size)
         self._options = []                  # the CLI's latest configOptions
         self._current_model = None
+        #: The models ``session/new`` (or ``session/load``) offered: ACP's ``currentModelId`` and
+        #: ``availableModels``, each as the CLI lists it (``AcpRuntime.context`` reads its window there).
+        self.models = {}
+        #: What its process signed in with as it spawned (``AcpRuntime.login_fingerprint``); None: no check.
+        self._fingerprint = fingerprint
         self._rpc = AcpConnection(process, on_update=self._update, on_request=self._request)
         self._watcher = asyncio.create_task(self._watch(process))
 
@@ -155,7 +186,7 @@ class AcpSession:
                 break
 
     async def start(self, version, meta, *, identity):
-        init = await self._rpc.call("initialize", dict(protocolVersion=1, clientCapabilities={},
+        init = await self._rpc.call("initialize", dict(protocolVersion=1, clientCapabilities=CLIENT_CAPABILITIES,
                                                         clientInfo=dict(name="xo_space", version="1")))
         if init.get("protocolVersion") != 1:
             raise c.RuntimeFailure("protocol", "Unsupported ACP protocol version")
@@ -174,7 +205,9 @@ class AcpSession:
         if not isinstance(self.native_id, str) or not self.native_id:
             raise c.RuntimeFailure("protocol", "ACP returned no session ID")
         self.state = "idle"
-        current = (result.get("models") or {}).get("currentModelId") if isinstance(result, dict) else None
+        models = result.get("models") if isinstance(result, dict) else None
+        self.models = models if isinstance(models, dict) else {}
+        current = self.models.get("currentModelId")
         self._current_model = current if isinstance(current, str) else None
         if isinstance(result, dict) and isinstance(result.get("configOptions"), list):
             self._options = result["configOptions"]
@@ -360,9 +393,17 @@ class AcpSession:
                           for e in data.get("entries", []) if isinstance(e.get("content"), str))
             self._emit(c.PlanUpdated, items=items)
         elif kind == "usage_update":
-            self._emit(c.Usage, usage=c.TokenUsage(context_tokens=data.get("used"), context_window=data.get("size")))
+            used, size = data.get("used"), data.get("size")
+            if isinstance(used, int) and isinstance(size, int):
+                self._context = (used, size)
+            self._emit(c.Usage, usage=c.TokenUsage(context_tokens=used, context_window=size))
+        elif kind == "compaction_update" and data.get("status") == "completed":
+            self._emit(c.Notice, code="compacted", message="The CLI compacted the conversation's context")
+        elif kind == "compaction_update" and data.get("status") == "failed":
+            self._emit(c.Notice, code="compaction_failed",
+                       message=str(data.get("error") or "The CLI couldn't compact the conversation's context"))
         elif kind not in ("available_commands_update", "config_option_update", "current_mode_update",
-                          "session_info_update", "user_message_chunk"):
+                          "session_info_update", "user_message_chunk", "compaction_update", "compaction_summary_chunk"):
             self._emit(c.Notice, code="unknown_wire", message=f"Unrecognized ACP update: {kind}")
 
     def _started(self, key, call, machine):
@@ -385,11 +426,34 @@ class AcpSession:
     def _tool_kind(call):
         return ACP_KINDS.get(call.get("kind"), "other")
 
+    async def _check_login(self):
+        """At a turn boundary: has what its process signs in with changed since
+        it spawned? Reported once per change as a ``Notice`` with code
+        ``credentials_changed``; the engine recycles the session (§0.79)."""
+        if self._fingerprint is None:
+            return False
+        try:
+            now = await asyncio.to_thread(self._dialect.login_fingerprint)
+        except Exception:  # noqa: BLE001 - an unreadable setting never holds a turn back
+            log.warning("acp session %s: its login fingerprint can't be read", self.id, exc_info=True)
+            return False
+        if now == self._fingerprint:
+            return False
+        self._fingerprint = now
+        self._emit(c.Notice, code="credentials_changed",
+                   message="the login or model settings changed since this process started; "
+                           "recycle the session to use them")
+        return True
+
     async def send(self, msg):
+        if await self._check_login():         # a fresh process takes this message (the engine recycles)
+            raise c.RuntimeFailure("credentials_changed", "the login or model settings changed since this process "
+                                   "started; it restarts before this message", retryable=True)
         if self.state in ("running", "waiting_host") and self._dialect.steer and not msg.images:
             # A message sent mid-turn joins the running turn when the CLI takes one (``steer``).
             text = "\n\n".join(part for part in (msg.context, msg.text) if part)
-            if await self._dialect.steer(self, text):
+            # A turn it has ended takes nothing more: nothing would read the message.
+            if not self._ending and await self._dialect.steer(self, text):
                 return self._turn
             # Not taken: the message waits for this turn's end (the engine admits it then), never lost.
             raise c.RuntimeFailure("protocol", "The CLI didn't take the message mid-turn; it waits for the turn's end",
@@ -410,6 +474,7 @@ class AcpSession:
         self._turn = str(uuid4())
         self._text = []
         self._thinking = False
+        self._context = None
         self._denied.clear()
         self._calls.clear()
         self._emit(c.TurnStarted, origin=msg.origin)
@@ -428,20 +493,41 @@ class AcpSession:
             if self._thinking:
                 self._emit(c.ThinkingDone, block_id=self._turn + "-thinking", duration_ms=None)
             counted = usage_of(result.get("usage") or (result.get("_meta") or {}).get("usage"))
+            self._context = self._context or self._dialect.context(self, result)
+            if self._context and (counted is None or counted.context_tokens is None):
+                # the prompt's totals carry no context size: keep the one the turn's usage_update (or its
+                # CLI's own reading of the result, ``AcpRuntime.context``) gave
+                used, size = self._context
+                counted = dataclasses.replace(counted or c.TokenUsage(), context_tokens=used, context_window=size)
             if counted is not None:
                 self._emit(c.Usage, usage=counted)
-            self._emit(c.TurnFinished, status="interrupted" if reason == "cancelled" else "completed",
-                       text=text, usage=counted)
+            status, error = "completed", None
+            if reason == "cancelled":
+                status = "interrupted"
+            elif reason in FAILED_STOPS:
+                status, error = "failed", f"The CLI stopped the turn: {reason}"
+            self._emit(c.TurnFinished, status=status, text=text, usage=counted, error=error)
         except Exception as exc:
+            if isinstance(exc, ApiFailure):
+                self._emit(c.Error, code=exc.error_code, message=str(exc), retryable=True, fatal=False)
+            elif self._rpc.cli_ended and self.state not in ("closing", "closed"):
+                # The CLI died mid-turn (not a close XO asked for): said as a crash, first, so the engine
+                # gives the turn's message back to try again rather than counting it handled.
+                self._emit(c.Error, code="process_died", message="The CLI exited during the turn",
+                           fatal=True, retryable=True)
             self._emit(c.TurnFinished, status="failed", error=str(exc))
         finally:
+            self._ending = True
             for task in self._reviews:
                 task.cancel()
             for key in self._open_tools:
                 self._emit(c.ToolFinished, call_id=key, status="cancelled")
             self._open_tools.clear()
+            if self.state in ("running", "waiting_host"):
+                await self._check_login()     # before its idle: the engine marks the recycle first
             self._emit(c.SessionIdle)
             self._turn = None
+            self._ending = False
             if self.state in ("running", "waiting_host"):
                 self.state = "idle"
 

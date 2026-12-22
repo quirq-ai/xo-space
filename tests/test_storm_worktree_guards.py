@@ -1,7 +1,7 @@
 """The guards today's code gains for thread worktrees (design ch 13 §7): a
 backup never carries a checkout (W3), ``ensure_xo_structure`` and the
-doctor never look inside ``.xo/worktrees/``, and project removal offers XO's
-clean worktrees first, then lists what blocks it. On real temp git
+doctor never look inside ``.xo/worktrees/``, and project removal takes XO's
+worktrees along and refuses for any other. On real temp git
 repositories (git is not an agent CLI)."""
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from services import project_management, xo_structure
 from services.cowork_agent import coder_identity
 from services.cowork_agent.storm.worktrees import trees
 from services.cowork_agent.xo_projects_sync.tarball import build_tarball
+from services.errors import ServiceError
 from tests.doctor_sandbox import DoctorSandbox
 from tests.storm_worktrees_kit import git_env, repo, sh
 
@@ -120,29 +121,69 @@ class DoctorTests(DoctorSandbox):
 
 
 class ProjectRemovalTests(Case):
-    async def test_clean_xo_trees_are_offered_first_then_what_blocks_is_listed(self) -> None:
+    async def test_xos_trees_go_with_the_project_whatever_they_hold(self) -> None:
         clean = await self.tree("clean")
         dirty = await self.tree("dirty")
         (dirty.path / "draft.txt").write_text("x")
-        theirs = self.project / ".claude" / "worktrees" / "agent"
-        sh(self.project, "worktree", "add", "-q", "-b", "agent", str(theirs))
-        status = await project_management.removal_status("demo")
-        self.assertFalse(status["can_remove"])
-        self.assertEqual(status["blockers"][0]["code"], "linked_worktree")     # today's blocker, kept
-        self.assertEqual(status["worktrees"]["removable"],
-                         [{"path": ".xo/worktrees/thread-clean", "branch": clean.branch, "xo": True,
-                           "chat_id": CHAT, "thread_ts": "clean"}])
-        self.assertEqual(sorted((b["path"], b["xo"]) for b in status["worktrees"]["blocking"]),
-                         [(".claude/worktrees/agent", False), (".xo/worktrees/thread-dirty", True)])
+        (dirty.path / "README.md").write_text("edited")
+        repo(dirty.path / "vendor" / "lib")                      # nothing in XO's trees is looked into
+        committed = await self.tree("committed")
+        (committed.path / "new.txt").write_text("x")
+        sh(committed.path, "add", "new.txt")
+        sh(committed.path, "commit", "-q", "-m", "only here")
+        gone = await self.tree("gone")
+        shutil.rmtree(gone.path)                                 # its registration is still XO's
+        with mock.patch.object(trees, "loss", side_effect=AssertionError("looked for work to lose")):
+            status = await project_management.removal_status("demo")
+            self.assertEqual((status["can_remove"], status["blockers"]), (True, []))
+            await project_management.remove_project("demo", "demo")
+        self.assertFalse(clean.path.exists())
+        self.assertEqual(list(self.root.iterdir()), [])
 
-    async def test_once_the_trees_are_gone_the_project_can_be_removed(self) -> None:
-        tree = await self.tree("clean")
-        await trees.remove(self.project, await trees.find(self.project, tree.path), tree.branch)
+    async def refused(self, *named: str) -> None:
         status = await project_management.removal_status("demo")
-        self.assertTrue(status["can_remove"], status)
-        self.assertEqual(status["worktrees"], {"removable": [], "blocking": []})
+        self.assertEqual([b["code"] for b in status["blockers"]], ["linked_worktree"])
+        with self.assertRaises(ServiceError) as caught:
+            await project_management.remove_project("demo", "demo")
+        self.assertEqual((caught.exception.code, caught.exception.status), ("linked_worktree", 409))
+        for name in named:
+            self.assertIn(name, caught.exception.message)
+        self.assertTrue((self.project / "README.md").exists())
+
+    async def test_a_worktree_xo_did_not_make_blocks_and_is_named(self) -> None:
+        ours = await self.tree("ours")
+        inside, outside = self.project / ".claude" / "worktrees" / "agent", self.base / "elsewhere"
+        sh(self.project, "worktree", "add", "-q", "-b", "agent", str(inside))
+        sh(self.project, "worktree", "add", "-q", "-b", "other", str(outside))
+        await self.refused(".claude/worktrees/agent", str(outside))
+        self.assertTrue(ours.path.exists())
+        self.assertTrue((outside / "README.md").exists())
+
+    async def test_only_xos_marker_for_that_thread_makes_a_tree_xos(self) -> None:
+        path = self.project / ".xo" / "worktrees" / "thread-mine"
+        sh(self.project, "worktree", "add", "-q", "-b", "mine", str(path))      # in XO's place, unmarked
+        await self.refused(".xo/worktrees/thread-mine")
+        marker = self.project / ".git" / "worktrees" / "thread-mine" / trees.MARKER
+        marker.write_text('{"thread": "another", "chat": "c"}')
+        await self.refused(".xo/worktrees/thread-mine")
+
+    async def test_a_removal_that_failed_partway_can_be_tried_again(self) -> None:
+        await self.tree("ours")
+        entry = project_management._erase_entry
+
+        def fails_at(stuck: str):
+            def erase(fd: int, name: str, device: int) -> None:
+                if name == stuck:
+                    raise PermissionError(stuck)
+                entry(fd, name, device)
+            return mock.patch.object(project_management, "_erase_entry", erase)
+        # Inside XO's tree, then in git's own folder once the trees are gone.
+        for stuck in ("README.md", "objects"):
+            with self.subTest(stuck=stuck), fails_at(stuck), self.assertRaises(ServiceError) as caught:
+                await project_management.remove_project("demo", "demo")
+            self.assertEqual(caught.exception.code, "removal_failed")
         await project_management.remove_project("demo", "demo")
-        self.assertFalse(self.project.exists())
+        self.assertEqual(list(self.root.iterdir()), [])
 
     async def test_a_plain_project_keeps_its_shape(self) -> None:
         plain = self.root / "plain"

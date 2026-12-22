@@ -8,7 +8,6 @@ import tempfile
 import threading
 import unittest
 from datetime import timedelta
-from pathlib import Path
 from unittest.mock import patch
 
 from fastapi import FastAPI
@@ -263,22 +262,3 @@ class SpaceCommandsTests(unittest.TestCase):
             self.assertEqual(report.started, [scheduled['id']])
             scheduler._running[scheduled['id']].thread.join(5)
             self.assertEqual(scheduler.get_job(scheduled['id'])['last_result']['trigger'], 'schedule')
-
-    def test_setup_ui_pins(self):
-        root = Path(__file__).resolve().parents[1] / 'space_ui'
-        setup = (root / 'js/views/setup.js').read_text()
-        card = (root / 'js/views/setup-commands.js').read_text()
-        results = (root / 'js/core/command-results.js').read_text()
-        self.assertIn("mountCommands(root.querySelector('#setup-commands'))", setup)
-        self.assertIn("'/space/server/restart'", setup)
-        self.assertIn('location.reload()', setup)
-        self.assertIn('probe.data.instance_id!==', setup)
-        self.assertNotIn("apiFetch('/health", setup)
-        self.assertIn('setTimeout(pollRunning,3000)', card)
-        self.assertIn('/runs?limit=20', results)
-        self.assertIn('esc(run.output_tail', results)
-        self.assertIn('openCommandResults', card)
-        self.assertIn('No jobs yet', card)
-        self.assertIn("from '../core/jobs.js?v=", card)
-        for action in ('run', 'runs', 'edit', 'delete'):
-            self.assertIn(f'data-command-action="{action}"', card)

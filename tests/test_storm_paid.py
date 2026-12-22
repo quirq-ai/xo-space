@@ -400,7 +400,9 @@ def app() -> FastAPI:
     return application
 
 
-class AskTests(ReviewTestCase):
+class AskCase(ReviewTestCase):
+    """The routes app and the ask helpers, with no tests of its own."""
+
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
         self.routes = httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://127.0.0.1")
@@ -418,6 +420,8 @@ class AskTests(ReviewTestCase):
     async def usage_items(self) -> list[dict]:
         return (await self.client.get("/api/chat/review", params={"kind": "usage"})).json()["items"]
 
+
+class AskTests(AskCase):
     async def test_wait_isnt_asked_again_in_its_window_and_the_next_window_asks_once(self) -> None:
         """Wait is the answer for that window, never an intent: the
         founder's ``ask`` on this one pool stands, and the next window asks."""
@@ -512,7 +516,7 @@ class AskTests(ReviewTestCase):
                                                         for i in listed])
 
 
-class SwitchTests(AskTests):
+class SwitchTests(AskCase):
     async def test_switching_to_always_releases_the_held_work_and_settles_the_open_question(self) -> None:
         kit = self.kit
         kit.scenario(self.started(*claude.text_turn(SID, "ok"), claude.idle(SID)))

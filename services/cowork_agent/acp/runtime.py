@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import fields
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from services.cowork_agent.adapters.cli_status import locate
 from services.cowork_agent.adapters.env_whitelist import base_env
 from services.cowork_agent.adapters.kept_check import KeptCheck, stamp
 from utils.commands import run_sync
+
+log = logging.getLogger(__name__)
 
 #: How long one probe of the CLI may run (seconds).
 PROBE_TIMEOUT_S = 10
@@ -45,6 +48,26 @@ class AcpRuntime:
     #: (it failed, timed out or wasn't taken): the send fails as retryable and the engine holds the
     #: message for the turn's end, steering nothing more into that turn. None: no message mid-turn.
     steer = None
+    #: Its ``context.replace_at`` values (contract 1.2): ``"window:tokens:basis"``, or ``"*:<n>%:basis"`` for
+    #: any other window. Empty: no size-based coordinator replacement.
+    replace_at = ()
+
+    def login_fingerprint(self):
+        """A digest of what its process signs in with, taken as it spawns, or
+        None (no check). A session compares it at each turn boundary; a change
+        restarts the process (``AcpSession._check_login``). It must not move
+        when the CLI only refreshes a token. Blocking."""
+        return None
+
+    async def spawn_fingerprint(self, fingerprint=None):
+        """``fingerprint`` (a blocking call), else ``login_fingerprint``, as a
+        process is about to spawn; None (no check) when it can't be read."""
+        try:
+            return await asyncio.to_thread(fingerprint or self.login_fingerprint)
+        except Exception:  # noqa: BLE001 - an unreadable setting never stops a session from opening
+            log.warning("%s: its login fingerprint can't be read; this process won't be checked", self.name,
+                        exc_info=True)
+            return None
 
     def requests(self):
         """The requests it sends beyond ACP's own: method → ``async handler(session, params) -> result``.
@@ -61,6 +84,15 @@ class AcpRuntime:
         whose target it can't see stays the dispatcher, which XO reviews as a tool it doesn't know.
         ``name`` comes as the CLI sent it: compare it in lower case, as ``tool_kinds`` is."""
         return name, args
+
+    def context(self, session, result):
+        """``(used, size)``: the context a turn ended with and the model's window, from its ``session/prompt``
+        ``result``, for a CLI that sends no ``usage_update``; None when it gives neither."""
+        return None
+
+    def session_env(self, spec):
+        """What XO sets in the CLI's environment for this session, over ``spec.env``."""
+        return {}
 
     def __init__(self):
         self.version = None
@@ -140,6 +172,10 @@ class AcpRuntime:
         features["system_prompt"] = c.FeatureSupport(support="emulated", note="Appended session context")
         features["effort"] = c.FeatureSupport(support="native" if self.takes_effort else "unsupported",
                                                note="each model lists its own efforts (the catalog)")
+        if self.replace_at:
+            features["replaced_when_full"] = c.FeatureSupport(support="native")
+            features["context.replace_at"] = c.FeatureSupport(support="native", values=tuple(self.replace_at),
+                                                              note="below where the CLI compacts on its own")
         features["project_config_paths"] = c.FeatureSupport(values=self.config_globs)
         features["main_checkout_config_paths"] = c.FeatureSupport(values=self.config_globs)
         features["auth_env"] = c.FeatureSupport(values=self.auth_env)
@@ -199,8 +235,10 @@ class AcpRuntime:
         binary = self.binary()
         env = await asyncio.to_thread(base_env, names=self.extra_env + self.auth_env)
         env.update(spec.env)
+        env.update(self.session_env(spec))
         # Auto and Skip: the CLI's own permissions decide, so no XO hook runs
         guard = ToolGuard(plugin=self.plugin) if spec.permissions.mode in c.REVIEWED_BY_HOST else None
+        fingerprint = await self.spawn_fingerprint()
         try:
             argv = [binary, *self.arguments(spec, guard)]
             process = await host.launcher.spawn(argv, cwd=spec.cwd, env=env, label=self.name)
@@ -208,7 +246,8 @@ class AcpRuntime:
             if guard:
                 await guard.close()
             raise
-        session = AcpSession(session_id, spec, host, report, process, guard=guard, dialect=self)
+        session = AcpSession(session_id, spec, host, report, process, guard=guard, dialect=self,
+                             fingerprint=fingerprint)
         try:
             if guard:
                 await guard.listen(session.tool_hook)

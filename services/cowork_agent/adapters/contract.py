@@ -27,7 +27,8 @@ Rules for this module (ch 01 §2):
   source of a ``UsageSnapshot``, a turn's own cost beside the session's
   running total (``TokenUsage``), ``UsageReader``, and a ``UsageWindow``
   status of None where the vendor didn't say. 1.2 added the feature list's
-  ``context.replace_at`` (``FeatureSupport``).
+  ``context.replace_at`` (``FeatureSupport``). 1.5 added
+  ``SessionSpec.replaced_when_full``.
 * Unknown CLI data is reported, never dropped: an unknown tool is
   ``ToolKind`` ``other``, an unknown sub-agent kind is ``RunKind`` ``other``,
   unexpected wire data is a ``Notice``.
@@ -42,7 +43,7 @@ from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Any, AsyncIterator, ClassVar, Iterable, Literal, Mapping, Protocol, Sequence
 
-CONTRACT_VERSION = "1.4"
+CONTRACT_VERSION = "1.5"
 
 #: An effort is the CLI's own id for it (``EffortOption.id``); only the catalog says which a model takes.
 Effort = str
@@ -95,7 +96,7 @@ EnforcedBy = Literal["cli", "hook", "host", "prompt", "none"]
 
 FailureCode = Literal["unsupported", "cli_missing", "cli_too_old", "auth_required", "rate_limited",
                       "overage_blocked", "spec_refused", "session_not_found", "process_died",
-                      "protocol", "timeout"]
+                      "protocol", "timeout", "credentials_changed"]
 
 
 # ── SessionSpec: what a session needs, as intent (ch 01 §3) ─────────────────
@@ -194,6 +195,7 @@ class SessionSpec:
     fork: bool = False
     fork_at: str | None = None            # native message or turn id
     persist: bool = True                  # False = ephemeral (no transcript)
+    replaced_when_full: bool = False      # core replaces it at context.replace_at: the CLI compacts well past that
     # output and detail
     output_schema: Mapping[str, Any] | None = None
     runs_detail: Literal["lifecycle", "steps", "text"] = "steps"
@@ -254,10 +256,11 @@ class FeatureSupport:
     ``context.replace_at`` (1.2) is the context size at which a coordinator
     on this runtime is replaced, below where its CLI compacts a context on
     its own: ``native`` with one ``"window:tokens:basis"`` value per window
-    its turns report (``TokenUsage.context_window``), ``basis`` being
+    its turns report (``TokenUsage.context_window``), or a ``"*:<n>%:basis"``
+    value, that share of any window it doesn't list, ``basis`` being
     ``measured`` (compactions seen in the CLI's transcripts on that window)
     or ``inferred`` (none seen there yet); ``unsupported`` where it isn't
-    known. A window it doesn't list has no point."""
+    known. A window it doesn't list, with no ``*`` value, has no point."""
 
     support: Literal["native", "emulated", "unsupported"] | None = None
     note: str = ""

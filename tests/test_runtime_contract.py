@@ -175,7 +175,7 @@ class ModelInfoTests(unittest.TestCase):
     def test_defaults(self):
         m = c.ModelInfo(id="x")
         self.assertEqual((m.efforts, m.effort_options, dict(m.aliases), m.cli_choice), ((), (), {}, False))
-        self.assertEqual(c.CONTRACT_VERSION, "1.4")
+        self.assertEqual(c.CONTRACT_VERSION, "1.5")
 
 
 class EventTests(unittest.TestCase):
@@ -210,7 +210,7 @@ class SupportTests(unittest.TestCase):
     def test_failures_carry_their_code(self) -> None:
         self.assertEqual(set(typing.get_args(c.FailureCode)), {
             "unsupported", "cli_missing", "cli_too_old", "auth_required", "rate_limited", "overage_blocked",
-            "spec_refused", "session_not_found", "process_died", "protocol", "timeout"})
+            "spec_refused", "session_not_found", "process_died", "protocol", "timeout", "credentials_changed"})
         report = c.SupportReport(items=())
         refused = c.SpecRefused("tools.deny would be enforced by the prompt only", report)
         self.assertIsInstance(refused, c.RuntimeFailure)

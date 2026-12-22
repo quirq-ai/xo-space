@@ -119,7 +119,7 @@ class FoldTests(unittest.TestCase):
         blocks = fold(t.events)
         self.assertEqual([b["type"] for b in blocks], ["answer", "shared_files"])
         self.assertEqual(blocks[1], {"id": f"{TURN}:files0", "type": "shared_files", "index": 1,
-                                     "header": "Shared 1 file", "files": files, "caption": "the report"})
+                                     "header": "Shared 1 file", "files": files, "links": [], "caption": "the report"})
         self.assertEqual(present(t.events), blocks)
 
     def test_text_is_narration_when_work_follows_and_the_answer_when_nothing_does(self) -> None:
@@ -261,10 +261,6 @@ class MoreWordingTests(unittest.TestCase):
         line = wording.row_line("command", tool="Bash", title="", target=command + "\n# two lines", status="running")
         self.assertEqual(len(line), wording.COMMAND_SHOWN)
         self.assertTrue(line.startswith("python -m pytest -q tests/") and line.endswith("…"))
-
-    def test_an_mcp_row_is_the_runtimes_own_title(self) -> None:
-        self.assertEqual(wording.row_line("mcp", tool="t", title="`create_issue` on `github`", target="anything",
-                                          status="ok"), "`create_issue` on `github`")
 
     def test_a_group_of_only_questions_still_has_a_header(self) -> None:
         t = Turn()

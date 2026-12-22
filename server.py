@@ -440,9 +440,20 @@ def _report_watcher_task_exit(task: "asyncio.Task") -> None:
         pass
 
 
+#: How long a busy thread may keep the others waiting (Python's own default is
+#: 5 ms). Saving one step of an agent passes between the event loop and the
+#: store's thread many times, and waits this long at each: with a few busy
+#: threads at 5 ms, every chat fell further and further behind its agent. A
+#: calm server pays nothing; threads that compete get up to about a third less
+#: done while they do.
+THREAD_SWITCH_S = 0.0005
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan handler."""
+    sys.setswitchinterval(THREAD_SWITCH_S)
+
     # Written first: the pointer must exist even if a later boot step fails,
     # so a half-started install is still discoverable.
     _write_install_pointer()
@@ -830,6 +841,14 @@ async def lifespan(app: FastAPI):
         await asyncio.wait_for(_terminals.close_all(grace=1.0), timeout=5)
     except Exception as e:
         print(f"⚠️ Terminals did not all close (non-fatal): {e}")
+
+    # Stop Launchpad deploys and watches: their events go to this process, so
+    # they cannot outlive it. A stopped deploy is safe to run again.
+    try:
+        from services.launchpad import runs as _launchpad_runs
+        await asyncio.wait_for(_launchpad_runs.shutdown(), timeout=10)
+    except Exception as e:
+        print(f"⚠️ Launchpad runs did not all stop (non-fatal): {e}")
 
     # Stop running clones: git is this process's child, and its staging
     # folder is removed as it stops.

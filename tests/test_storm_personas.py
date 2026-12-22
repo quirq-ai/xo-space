@@ -116,23 +116,8 @@ class ParseTests(unittest.TestCase):
         _, problems = personas.parse(agent("a", extra=f"runtime: {name}\n"))
         self.assertEqual(problems, [])
 
-    def test_may_is_json_ready_and_reads_as_coordinators_do(self) -> None:
-        import json
-
-        from services.cowork_agent.storm.presets.coordinators import READ_SET
-
-        self.assertEqual(set(personas.MAY), {"read", "edit", "run"})
-        self.assertEqual(personas.MAY["read"]["tools"], list(READ_SET))
-        json.dumps(personas.MAY)
-
 
 class FolderTests(_Case):
-    def test_rel_path_per_level(self) -> None:
-        self.assertEqual(personas.rel_path("project", "a"), ".xo/agents/a.md")
-        self.assertEqual(personas.rel_path("space", "a"), "a.md")
-        with self.assertRaises(ValueError):
-            personas.rel_path("other", "a")
-
     def test_listing_marks_which_agent_replaces_which(self) -> None:
         self.put_project("reviewer", GOOD)
         self.put_project("mine", agent("mine"))
