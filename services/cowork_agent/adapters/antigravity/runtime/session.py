@@ -330,7 +330,8 @@ class AgySession:
         if self._prepare is not None:
             await self._prepare()
         env = await asyncio.to_thread(session_env, spec_env=spec.env, socket=self._server.path if self._server
-                                      else None, label=f"agy session {self.id}")
+                                      else None, label=f"agy session {self.id}",
+                                      coordinator=spec.orchestration == "coordinator")
         schema_file = await asyncio.to_thread(self._schema_file)
         model = self.model or spec.model
         row = await self._row(model)

@@ -254,10 +254,11 @@ class FeatureSupport:
     ``context.replace_at`` (1.2) is the context size at which a coordinator
     on this runtime is replaced, below where its CLI compacts a context on
     its own: ``native`` with one ``"window:tokens:basis"`` value per window
-    its turns report (``TokenUsage.context_window``), ``basis`` being
+    its turns report (``TokenUsage.context_window``), or a ``"*:<n>%:basis"``
+    value, that share of any window it doesn't list, ``basis`` being
     ``measured`` (compactions seen in the CLI's transcripts on that window)
     or ``inferred`` (none seen there yet); ``unsupported`` where it isn't
-    known. A window it doesn't list has no point."""
+    known. A window it doesn't list, with no ``*`` value, has no point."""
 
     support: Literal["native", "emulated", "unsupported"] | None = None
     note: str = ""

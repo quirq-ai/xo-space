@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import mimetypes
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -10,6 +11,10 @@ from uuid import uuid4
 
 from .transport import AcpConnection
 from services.cowork_agent.adapters import contract as c
+
+#: What XO's client takes beyond ACP's base: its ID-addressed compaction updates (``compaction_update``,
+#: still marked unstable in ACP). A CLI that doesn't know the capability ignores it.
+CLIENT_CAPABILITIES = {"session": {"compaction": {}}}
 
 #: Tool names many CLIs share, and the kind XO reviews each as. A CLI's own
 #: names come from its runtime (``AcpRuntime.tool_kinds``) and win over these.
@@ -60,6 +65,9 @@ class _Plain:
 
     def invoked(self, name, args):
         return name, args
+
+    def context(self, session, result):
+        return None
 
 
 def _target(kind, args):
@@ -138,8 +146,12 @@ class AcpSession:
         self._calls = {}
         self._closed = asyncio.Event()
         self._native_prompt = False
+        self._context = None                # the turn's last usage_update: (used, size)
         self._options = []                  # the CLI's latest configOptions
         self._current_model = None
+        #: The models ``session/new`` (or ``session/load``) offered: ACP's ``currentModelId`` and
+        #: ``availableModels``, each as the CLI lists it (``AcpRuntime.context`` reads its window there).
+        self.models = {}
         self._rpc = AcpConnection(process, on_update=self._update, on_request=self._request)
         self._watcher = asyncio.create_task(self._watch(process))
 
@@ -168,7 +180,7 @@ class AcpSession:
                 break
 
     async def start(self, version, meta, *, identity):
-        init = await self._rpc.call("initialize", dict(protocolVersion=1, clientCapabilities={},
+        init = await self._rpc.call("initialize", dict(protocolVersion=1, clientCapabilities=CLIENT_CAPABILITIES,
                                                         clientInfo=dict(name="xo_space", version="1")))
         if init.get("protocolVersion") != 1:
             raise c.RuntimeFailure("protocol", "Unsupported ACP protocol version")
@@ -187,7 +199,9 @@ class AcpSession:
         if not isinstance(self.native_id, str) or not self.native_id:
             raise c.RuntimeFailure("protocol", "ACP returned no session ID")
         self.state = "idle"
-        current = (result.get("models") or {}).get("currentModelId") if isinstance(result, dict) else None
+        models = result.get("models") if isinstance(result, dict) else None
+        self.models = models if isinstance(models, dict) else {}
+        current = self.models.get("currentModelId")
         self._current_model = current if isinstance(current, str) else None
         if isinstance(result, dict) and isinstance(result.get("configOptions"), list):
             self._options = result["configOptions"]
@@ -373,9 +387,17 @@ class AcpSession:
                           for e in data.get("entries", []) if isinstance(e.get("content"), str))
             self._emit(c.PlanUpdated, items=items)
         elif kind == "usage_update":
-            self._emit(c.Usage, usage=c.TokenUsage(context_tokens=data.get("used"), context_window=data.get("size")))
+            used, size = data.get("used"), data.get("size")
+            if isinstance(used, int) and isinstance(size, int):
+                self._context = (used, size)
+            self._emit(c.Usage, usage=c.TokenUsage(context_tokens=used, context_window=size))
+        elif kind == "compaction_update" and data.get("status") == "completed":
+            self._emit(c.Notice, code="compacted", message="The CLI compacted the conversation's context")
+        elif kind == "compaction_update" and data.get("status") == "failed":
+            self._emit(c.Notice, code="compaction_failed",
+                       message=str(data.get("error") or "The CLI couldn't compact the conversation's context"))
         elif kind not in ("available_commands_update", "config_option_update", "current_mode_update",
-                          "session_info_update", "user_message_chunk"):
+                          "session_info_update", "user_message_chunk", "compaction_update", "compaction_summary_chunk"):
             self._emit(c.Notice, code="unknown_wire", message=f"Unrecognized ACP update: {kind}")
 
     def _started(self, key, call, machine):
@@ -423,6 +445,7 @@ class AcpSession:
         self._turn = str(uuid4())
         self._text = []
         self._thinking = False
+        self._context = None
         self._denied.clear()
         self._calls.clear()
         self._emit(c.TurnStarted, origin=msg.origin)
@@ -441,6 +464,12 @@ class AcpSession:
             if self._thinking:
                 self._emit(c.ThinkingDone, block_id=self._turn + "-thinking", duration_ms=None)
             counted = usage_of(result.get("usage") or (result.get("_meta") or {}).get("usage"))
+            self._context = self._context or self._dialect.context(self, result)
+            if self._context and (counted is None or counted.context_tokens is None):
+                # the prompt's totals carry no context size: keep the one the turn's usage_update (or its
+                # CLI's own reading of the result, ``AcpRuntime.context``) gave
+                used, size = self._context
+                counted = dataclasses.replace(counted or c.TokenUsage(), context_tokens=used, context_window=size)
             if counted is not None:
                 self._emit(c.Usage, usage=counted)
             status, error = "completed", None

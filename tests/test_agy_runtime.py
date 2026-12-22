@@ -19,6 +19,7 @@ from unittest import mock
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.antigravity.runtime import support
 from services.cowork_agent.adapters.antigravity.runtime import core as agy_core
+from services.cowork_agent.adapters.antigravity.runtime import env as agy_env
 from services.cowork_agent.adapters.antigravity.runtime.core import AgyRuntime, effort_scale, models_from
 from tests.fakes import agy, install as install_fake, scenario
 from tests.fakes.host import ScriptedHost
@@ -46,6 +47,18 @@ class SupportTests(unittest.TestCase):
                      c.SessionSpec(cwd="/", orchestration="coordinator", permissions=c.PermissionPolicy(mode="auto"))):
             with self.assertRaises(c.SpecRefused):
                 support.check(spec)
+
+    def test_a_coordinator_compacts_past_its_replace_point_which_acp_alone_declares(self) -> None:
+        # agy acp reports the window a share of it needs; print mode doesn't
+        self.assertEqual(support.features("1.6.0", auth_env=(), transport="acp").features[
+            "context.replace_at"].values, ("*:40%:inferred",))
+        self.assertEqual(support.features("1.6.0", auth_env=()).features["context.replace_at"].support,
+                         "unsupported")
+        coordinator = agy_env.session_env(spec_env={}, socket=None, label="t", coordinator=True, environ={})
+        self.assertEqual(coordinator[agy_env.COMPACT_ENV], "80%")
+        # anyone else keeps agy's own point, and the person's own value never reaches agy
+        thread = agy_env.session_env(spec_env={}, socket=None, label="t", environ={agy_env.COMPACT_ENV: "5%"})
+        self.assertNotIn(agy_env.COMPACT_ENV, thread)
 
     def test_a_coordinator_is_read_only_by_the_host(self) -> None:
         report = support.check(c.SessionSpec(cwd="/", orchestration="coordinator", tools=c.ToolPolicy(

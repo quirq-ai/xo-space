@@ -25,6 +25,14 @@ class PermissionModeTests(unittest.TestCase):
         self.assertEqual(features["permissions.auto"].support, "native")
         self.assertNotIn("update.permission_mode", features)
 
+    def test_grok_compacts_a_coordinator_at_80_percent_and_replaces_it_at_40(self):
+        runtime = storm.load_runtime("grok_build")
+        coordinator = c.SessionSpec(cwd="/work", orchestration="coordinator")
+        self.assertEqual(runtime.session_env(coordinator), {"GROK_AUTO_COMPACT_THRESHOLD_PERCENT": "80"})
+        self.assertEqual(runtime.session_env(c.SessionSpec(cwd="/work")), {})    # a thread: grok's own point
+        entry = runtime.features().features["context.replace_at"]
+        self.assertEqual((entry.support, entry.values), ("native", ("*:40%:inferred",)))
+
     def test_acp_check_refuses_auto_for_coordinator(self):
         runtime = storm.load_runtime("grok_build")
         for mode in ("auto", "bypass"):

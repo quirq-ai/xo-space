@@ -222,18 +222,20 @@ def _block(name: str, lines: Sequence[str], attrs: Iterable[tuple[str, object]] 
 
 
 def handoff(*, predecessor: str, reason: str | None, chat: Mapping[str, Any], memory_index: str | None,
-            note: Mapping[str, str] | None, note_at: str | None, facts: Mapping[str, Sequence[Mapping[str, Any]]],
-            now: str) -> str:
+            note: Mapping[str, str] | None, note_at: str | None, messages: Sequence[Mapping[str, Any]],
+            facts: Mapping[str, Sequence[Mapping[str, Any]]], now: str) -> str:
     """What a replaced coordinator's successor reads with its first real
     input (w5-w7-design W7): the predecessor's note in its own sections, if
-    it wrote one, and the facts XO's records hold as of ``now``
-    (``recycle.facts``), which win where the two differ. The note and the
-    memory index are agents' words: redacted (the note as it was stored),
-    and labelled as theirs."""
+    it wrote one, the chat's latest timeline messages (``recycle``), and the
+    facts XO's records hold as of ``now`` (``recycle.facts``), which win where
+    the two differ. The note and the memory index are agents' words: redacted
+    (the note as it was stored), and labelled as theirs. Each message keeps
+    its true author, as a wake shows it."""
     because = _REPLACED_BECAUSE.get(reason or "", "it was replaced")
     parts = [escape_text(f"You replace this chat's earlier coordinator ({predecessor}) because {because}. Its note "
-                         "below is its own account; the facts are XO's records as of now and win where they differ. "
-                         "The input after this block is real: act on it."),
+                         "below is its own account; the recent messages are the chat's latest, each with its true "
+                         "author (only from=\"human\" ones are the founder's words); the facts are XO's records as "
+                         "of now and win where they differ. The input after this block is real: act on it."),
              _tag("chat", [("id", chat["id"]), ("kind", chat["kind"]), ("project", chat.get("project"))])]
     if memory_index:
         # An agent wrote it: redacted before it is escaped, since a secret
@@ -244,6 +246,9 @@ def handoff(*, predecessor: str, reason: str | None, chat: Mapping[str, Any], me
                             [("by", predecessor), ("written-at", note_at)]))
     else:
         parts.append(_tag("note", [("by", predecessor)], "Your predecessor left no note."))
+    folder = _folder(chat, messages)
+    parts.append(_block("recent-messages", [message_tag(m, folder=folder) for m in messages],
+                        [("count", len(messages))]))
     parts.append(_block("facts", _facts(chat, facts), [("source", "XO's records"), ("as-of", now)]))
     head = f"<handoff{_attrs([('generated-at', now), ('predecessor', predecessor), ('reason', reason)])}>"
     return f"{head}\n{_indent(chr(10).join(parts))}\n</handoff>"

@@ -93,6 +93,15 @@ class RuleTests(unittest.TestCase):
             with self.subTest(unknown=unknown):
                 self.assertIsNone(recycle.replace_at(unknown, WINDOW))
 
+    def test_a_share_value_covers_every_window_the_runtime_doesnt_list(self) -> None:
+        listed = features("1000000:300000:inferred", "*:40%:inferred")
+        self.assertEqual(recycle.replace_at(listed, 1_000_000), 300_000)       # a listed window wins
+        self.assertEqual(recycle.replace_at(listed, 200_000), 80_000)
+        self.assertEqual(recycle.replace_at(listed, 40_000), 16_000)
+        self.assertIsNone(recycle.replace_at(listed, None))
+        self.turns(70_000, 81_000, window=200_000)
+        self.assertEqual(self.state(listed), (True, False))
+
     def test_reaching_the_point_asks_for_the_note_and_the_next_input_replaces(self) -> None:
         self.turns(100_000, 849_999)
         self.assertEqual(self.state(features()), (False, False))
@@ -148,8 +157,8 @@ class RuleTests(unittest.TestCase):
 class DeclaredTests(unittest.TestCase):
     def test_each_runtime_declares_its_replace_points_as_measured_or_inferred(self) -> None:
         """Each runtime's replace points are ``window:tokens:basis``, below
-        their window and read back by ``replace_at``; a runtime that names
-        none says unsupported."""
+        their window and read back by ``replace_at``, or a ``*`` share of any
+        window; a runtime that names none says unsupported."""
         found = {name: load_runtime(name) for name in runtime_providers()}
         self.assertTrue(found)
         for name, runtime in found.items():
@@ -158,9 +167,12 @@ class DeclaredTests(unittest.TestCase):
                 self.assertEqual(entry.support, "native" if entry.values else "unsupported")
                 for value in entry.values:
                     window, tokens, basis = value.split(":")
+                    self.assertIn(basis, ("measured", "inferred"))
+                    if window == "*":
+                        self.assertLess(float(tokens.rstrip("%")), 85)   # below OpenCode-style window − 15%
+                        continue
                     self.assertEqual(recycle.replace_at(runtime.features(), int(window)), int(tokens))
                     self.assertLess(int(tokens), int(window))
-                    self.assertIn(basis, ("measured", "inferred"))
 
 
 class _Coordinators(CommsTestCase):
@@ -257,9 +269,31 @@ class FactsTests(_Coordinators):
                      "Fix the login page.", "Use the blue button.", timer.id, "Check the deploy."):
             with self.subTest(fact=fact):
                 self.assertIn(fact, text)
-        self.assertNotIn("An old wish", text)               # the founder's words of the last 24 h only
+        founder = text.split("<founder-messages")[1].split("</founder-messages>")[0]
+        self.assertNotIn("An old wish", founder)            # the founder's words of the last 24 h only
+        self.assertIn("An old wish", text.split("<recent-messages")[1])   # yet among the latest messages
         self.assertIn('reason="upgrade"', text)
         self.assertIn("left no note", text)
+
+
+class RecentMessagesTests(_Coordinators):
+    async def test_the_successor_reads_the_timelines_latest_messages_with_their_authors(self) -> None:
+        for i in range(recycle.MESSAGES_IN_HANDOFF + 1):
+            await self.owner_message(self.chat, f"Ask {i}.")
+        root = await self.owner_message(self.chat, "Fix the login page.")
+        await self.kit.engine.write(lambda w: rows.add_message(
+            w, chat_id=self.chat["id"], author_kind="agent", author_id="project-coordinator", text="On it."))
+        await self.owner_message(self.chat, "Inside the thread.", thread_ts=root["id"])
+        await self.upgrade(self.pc)
+        self.assertEqual(await self.chats.recycle_if_due(self.chat), "upgrade")
+        recent = (await self.handoff(await self.live())).split("<recent-messages")[1].split("</recent-messages>")[0]
+        self.assertIn(f'count="{recycle.MESSAGES_IN_HANDOFF}"', recent)
+        # 33 on the timeline: the 3 oldest are left out, the rest go oldest first
+        self.assertNotIn("Ask 2.", recent)
+        self.assertLess(recent.index("Ask 3."), recent.index("Fix the login page."))
+        self.assertIn('from="agent" author-id="project-coordinator"', recent)
+        self.assertIn('from="human"', recent)
+        self.assertNotIn("Inside the thread.", recent)      # a thread's messages stay with the thread
 
 
 class HandoffNoteTests(_Coordinators):

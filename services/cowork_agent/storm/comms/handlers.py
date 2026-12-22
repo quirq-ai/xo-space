@@ -19,6 +19,7 @@ HANDLERS: Mapping[str, Handler] = {
     "list_projects": talk.list_projects, "fetch_project_card": talk.fetch_project_card,
     "list_thread_sessions": talk.list_thread_sessions, "fetch_thread": talk.fetch_thread,
     "fetch_timeline": talk.fetch_timeline, "fetch_messages": talk.fetch_messages,
+    "search_messages": talk.search_messages,
     "ask": owner.ask, "withdraw_ask": owner.withdraw_ask, "list_review": owner.list_review,
     "annotate_review": owner.annotate_review, "propose_project": owner.propose_project,
     "read_memory": work.read_memory, "update_memory": work.update_memory, "add_todo": work.add_todo,

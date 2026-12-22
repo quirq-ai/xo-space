@@ -125,7 +125,8 @@ class AcpSession(AgySession):
         if self._prepare is not None:
             await self._prepare()
         env = await asyncio.to_thread(session_env, spec_env=spec.env, socket=self._server.path if self._server
-                                      else None, label=f"agy session {self.id}")
+                                      else None, label=f"agy session {self.id}",
+                                      coordinator=spec.orchestration == "coordinator")
         self._planned = None
         self._sent_in_process = 0
         self._agy = {"mode": None, "model": None, "effort": None}

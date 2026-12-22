@@ -31,15 +31,15 @@ DESIGN = {
     "workspace-coordinator": {"post_message", "react", "no_reply_needed", "forward_to_project", "no_such_project",
                               "propose_project", "list_projects", "fetch_project_card", "fetch_thread", "fetch_timeline",
                               "read_memory", "update_memory", "ask", "withdraw_ask", "list_review",
-                              "annotate_review", "fetch_messages", "read_state", "handoff_note", *JOBS, *PERSONAS,
-                              *TIMERS},
+                              "annotate_review", "fetch_messages", "search_messages", "read_state", "handoff_note",
+                              *JOBS, *PERSONAS, *TIMERS},
     "project-coordinator": {"post_message", "react", "no_reply_needed", "create_task", "message_thread",
                             "stop_thread", "continue_thread", "change_thread_setup", "list_thread_sessions",
                             "fetch_thread", "fetch_timeline",
                             "set_thread_resolved", "read_memory", "update_memory", "ask", "withdraw_ask",
                             "list_review", "annotate_review", "add_todo", "update_todo", "list_todos",
-                            "fetch_messages", "rename_thread", "set_thread_label", "set_goal", "read_state", *JOBS,
-                            *PERSONAS, *TIMERS, "handoff_note", "manage_runtime", "list_models"},
+                            "fetch_messages", "search_messages", "rename_thread", "set_thread_label", "set_goal",
+                            "read_state", *JOBS, *PERSONAS, *TIMERS, "handoff_note", "manage_runtime", "list_models"},
     "thread": {"reply", "update_status", "report", "submit_result", "react", "no_reply_needed", "ask", "fetch_thread",
                "fetch_timeline", "set_thread_resolved", "read_memory", "withdraw_ask", "add_todo",
                "update_todo", "list_todos", "share_files", "fetch_messages", "rename_thread", "set_thread_label",
@@ -944,6 +944,31 @@ class WorkToolTests(CommsTestCase):
         self.assertTrue(earlier["messages"])
         cleared = await self.call(self.thread_token, "set_thread_label", label=None)
         self.assertIsNone(cleared["label"])
+
+    async def test_a_coordinator_searches_its_chats_messages_newest_first(self) -> None:
+        await self.call(self.thread_token, "reply", text="The staging URL is staging.example.test.")
+        await self.owner_message(self.chat, "Use the STAGING url for the demo, not 100%_live.")
+        long = await self.owner_message(self.chat, "a " * 400 + "Launch on March 3." + " b" * 400)
+        found = await self.call(self.pc_token, "search_messages", query="staging url")
+        self.assertEqual([m["text"] for m in found["messages"]],     # every word, any case, timeline and threads
+                         ["Use the STAGING url for the demo, not 100%_live.", "The staging URL is staging.example.test."])
+        self.assertEqual(found["messages"][1]["thread_ts"], self.ts)
+        self.assertFalse(found["has_more"])
+        in_thread = await self.call(self.pc_token, "search_messages", query="staging", thread_id=self.ts)
+        self.assertEqual([m["thread_ts"] for m in in_thread["messages"]], [self.ts])
+        self.assertTrue((await self.call(self.pc_token, "search_messages", query="url", limit=1))["has_more"])
+        # LIKE's own wildcards are only text: "%_" matches the one message that holds it
+        self.assertEqual(len((await self.call(self.pc_token, "search_messages", query="100%_"))["messages"]), 1)
+        self.assertEqual((await self.call(self.pc_token, "search_messages", query="0%l"))["messages"], [])
+        [excerpt] = (await self.call(self.pc_token, "search_messages", query="march"))["messages"]
+        self.assertEqual(excerpt["id"], long["id"])
+        self.assertIn("Launch on March 3.", excerpt["text"])
+        self.assertTrue(excerpt["text"].startswith("…") and excerpt["text"].endswith("…"))
+        self.assertLess(len(excerpt["text"]), 310)
+        self.assertIn("at most 8 words", await self.refused(self.pc_token, "search_messages",
+                                                            query=" ".join(f"w{i}" for i in range(9))))
+        self.assertIn("no thread", await self.refused(self.pc_token, "search_messages", query="x",
+                                                      thread_id="cmsg_nope"))
 
     async def test_the_workspace_reads_every_project(self) -> None:
         (self.kit.projects / "other").mkdir()

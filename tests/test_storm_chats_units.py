@@ -49,13 +49,16 @@ class EnvelopeTests(unittest.TestCase):
                               "card": {"headline": "Login", "needs_you": "Which URL?"}, "updated_at": NOW}]}
         handoff = envelope.handoff(predecessor="cse_0", reason="context_full", chat=CHAT,
                                    memory_index="- [Style](s.md) — terse",
-                                   note={"intent": "Ship <it>", "next_step": "Wait"}, note_at=NOW, facts=facts, now=NOW)
+                                   note={"intent": "Ship <it>", "next_step": "Wait"}, note_at=NOW,
+                                   messages=[row("hi"), row("On it <b>", author_kind="agent", author_id="pc")],
+                                   facts=facts, now=NOW)
         for part in ('predecessor="cse_0" reason="context_full"', "because its context was full", "terse",
+                     '<recent-messages count="2">', '<message from="agent" author-id="pc"', "On it &lt;b&gt;",
                      '<note by="cse_0"', "<intent>Ship &lt;it&gt;</intent>", "<next-step>Wait</next-step>",
                      'needs-you="Which URL?"', '<founder-messages count="1">', "hello &lt;b&gt;", "<goals/>"):
             self.assertIn(part, handoff)
         unwritten = envelope.handoff(predecessor="cse_0", reason="upgrade", chat=CHAT, memory_index=None, note=None,
-                                     note_at=None, facts=facts, now=NOW)
+                                     note_at=None, messages=(), facts=facts, now=NOW)
         self.assertIn('<note by="cse_0">Your predecessor left no note.</note>', unwritten)
 
 

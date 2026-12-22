@@ -37,6 +37,9 @@ class Dialect:
     def invoked(self, tool, args):
         return tool, args
 
+    def context(self, session, result):
+        return None
+
 
 def effort_option(*values):
     return {"id": "effort", "type": "select", "currentValue": values[0], "options": [{"value": v, "name": v} for v in values]}
@@ -530,6 +533,32 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
                 await self.turn_done(session)
                 usage = self.seen(session, c.TurnFinished)[0].usage
                 self.assertEqual((usage.input, usage.cache_read, usage.cache_write), (100, 50, 30))
+
+    async def test_a_turn_keeps_the_context_size_its_usage_update_gave(self):
+        # OpenCode sends usage_update {used, size} after each step; the prompt's totals carry no context size,
+        # so the turn's usage keeps the last one (the coordinator's replacement point reads it)
+        cli, _host, session = await self.make("auto", cli=OpencodeCli())
+        update = {"sessionUpdate": "usage_update", "used": 16639, "size": 40000, "cost": {"amount": 0, "currency": "USD"}}
+        cli.push({"method": "session/update", "params": {"sessionId": "native-1", "update": update}})
+        await self.settle()
+        cli.finish({"usage": {"inputTokens": 100, "outputTokens": 5, "totalTokens": 105}})
+        await self.turn_done(session)
+        usage = self.seen(session, c.TurnFinished)[0].usage
+        self.assertEqual((usage.input, usage.output, usage.context_tokens, usage.context_window), (100, 5, 16639, 40000))
+
+    async def test_a_compaction_is_a_notice_not_an_unknown_update(self):
+        sent = [msg for msg in (await self.make("auto", cli=OpencodeCli()))[0].sent if msg.get("method") == "initialize"]
+        capabilities = sent[0]["params"]["clientCapabilities"]
+        self.assertEqual((capabilities["session"], capabilities["elicitation"]), ({"compaction": {}}, {"form": {}}))
+        cli, _host, session = await self.make("auto", cli=OpencodeCli())
+        for update in ({"sessionUpdate": "compaction_update", "status": "in_progress"},
+                       {"sessionUpdate": "compaction_summary_chunk", "content": {"type": "text", "text": "## Objective"}},
+                       {"sessionUpdate": "compaction_update", "status": "completed", "summary": "## Objective"},
+                       {"sessionUpdate": "compaction_update", "status": "failed", "error": "model refused"}):
+            cli.push({"method": "session/update", "params": {"sessionId": "native-1", "update": update}})
+        await self.settle()
+        self.assertEqual([(n.code, n.message) for n in self.seen(session, c.Notice)],
+                         [("compacted", "The CLI compacted the conversation's context"), ("compaction_failed", "model refused")])
 
     async def test_a_sub_agents_call_ending_after_its_run_still_drops_its_state(self):
         cli, _host, session = await self.make("auto", cli=OpencodeCli())

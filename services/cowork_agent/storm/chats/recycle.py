@@ -59,7 +59,9 @@ REPLACE_AT = "context.replace_at"
 #: Why a coordinator was replaced, as ``sessions.retired_reason`` records it.
 CONTEXT_FULL, UPGRADE, AGENT_SWITCH = "context_full", "upgrade", "agent_switch"
 #: What a nearly full coordinator's next input asks of it.
-NEARLY_FULL = "Your context is nearly full: in this turn, write handoff_note before you end."
+NEARLY_FULL = ("Your context is nearly full: in this turn, write handoff_note before you end, and save with "
+               "update_memory what every later coordinator should know (the owner's standing preferences and "
+               "decisions).")
 #: The event that keeps a coordinator's note for its successor.
 NOTE_EVENT = "handoff.note"
 #: What ``handoff_note`` answers once the note is kept.
@@ -67,6 +69,10 @@ NOTE_KEPT = ("Kept for the coordinator that replaces you, with XO's records. Now
              "are replaced once it ends.")
 #: How far back a handoff carries the founder's words, and tasks and threads that closed.
 FACTS_WINDOW_S = 24 * 3600
+#: How many of the chat's latest timeline messages a handoff carries, as a
+#: thread's continuation does (``continuation.MESSAGES_IN_HANDOFF``): about 3k
+#: tokens (9k at most) on the 12-07..12-21 store, read once per replacement.
+MESSAGES_IN_HANDOFF = 30
 #: Session states a coordinator can be retired in (``queued``: cold, its wakes held back).
 BETWEEN_INPUTS = ("cold", "queued", "warm")
 #: Of those, the ones with no process.
@@ -107,15 +113,19 @@ def input_ended(conn, session_id: str) -> bool:
 
 def replace_at(features: FeatureList | None, window: int | None) -> int | None:
     """The context size, in tokens, at which a coordinator whose turn
-    reported ``window`` is nearly full; None when its runtime's feature list
+    reported ``window`` is nearly full: the point listed for that window,
+    else a ``*`` value's share of it; None when its runtime's feature list
     names no point for that window (or the turn reported none)."""
     entry = features.features.get(REPLACE_AT) if features is not None else None
     if entry is None or entry.support != "native" or not isinstance(window, int):
         return None
-    for value in entry.values:
-        listed, tokens, _basis = value.split(":")
-        if int(listed) == window:
+    rows = [value.split(":") for value in entry.values]
+    for listed, tokens, _basis in rows:
+        if listed != "*" and int(listed) == window:
             return int(tokens)
+    for listed, tokens, _basis in rows:
+        if listed == "*" and tokens.endswith("%"):     # any other window: a share of it
+            return int(window * float(tokens[:-1]) / 100)
     return None
 
 
@@ -268,6 +278,7 @@ def _first_input(conn, session_id: str, *, now: str, since: str) -> dict[str, An
                         (predecessor, NOTE_EVENT)).fetchone()
     return {"predecessor": predecessor, "reason": why, "chat": rows.get_chat(conn, chat_id),
             "note": json.loads(note[0])["sections"] if note else None, "note_at": note[1] if note else None,
+            "messages": rows.latest_messages(conn, chat_id=chat_id, thread_ts=None, limit=MESSAGES_IN_HANDOFF),
             "facts": facts(conn, chat_id, role, since=since), "now": now}
 
 

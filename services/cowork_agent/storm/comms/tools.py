@@ -44,6 +44,7 @@ PATH = "/mcp/space-comms"
 #: Lists in arguments are bounded (ch 12 §5).
 MAX_CITED = 8
 MAX_FETCH_IDS = 50
+MAX_SEARCH_WORDS = 8
 MAX_SHARED = 20
 MAX_OPTIONS = 4
 TITLE_MAX = 120
@@ -277,6 +278,10 @@ TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
                        "or after a message id.",
                        _schema({"ids": {"type": "array", "items": _S, "maxItems": MAX_FETCH_IDS}, "thread_id": _t(),
                                 "before": _t(), "after": _t(), "limit": _LIMIT})),
+    "search_messages": ("read", "This chat's messages holding every word of query (any case), newest first, on "
+                        "its timeline and in its threads, or in thread_id's alone; each with an excerpt. "
+                        "fetch_messages with its id gives the whole text.",
+                        _schema({"query": _t(WORD_MAX), "thread_id": _t(), "limit": _LIMIT}, ("query",))),
     "set_thread_resolved": ("act", "Mark a thread resolved (nothing more is owed) or reopen it.",
                             _schema({"thread_id": _t(), "resolved": {"type": "boolean"}}, ("resolved",))),
     "rename_thread": ("act", "Replace a thread's title.",
@@ -369,7 +374,8 @@ TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
 _JOBS = ("create_job", "list_jobs", "cancel_job")
 _PERSONAS = ("create_persona", "list_personas")
 _TIMERS = ("wake_me", "cancel_wake", "lease", "release")
-_COORDINATOR = ("post_message", "react", "no_reply_needed", "fetch_timeline", "fetch_messages", "read_memory",
+_COORDINATOR = ("post_message", "react", "no_reply_needed", "fetch_timeline", "fetch_messages", "search_messages",
+                "read_memory",
                 "update_memory", "ask", "withdraw_ask", "list_review", "annotate_review", "read_state", *_JOBS,
                 *_PERSONAS, *_TIMERS, "handoff_note")
 #: Each role's tools (ch 12 §3; w5-w7-design W5).

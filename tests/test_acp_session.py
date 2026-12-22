@@ -261,6 +261,28 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
         started = await self.events(session, c.SessionStarted)
         self.assertEqual(started[-1].model, "grok-4.7")
 
+    async def test_grok_reports_its_context_from_the_last_model_call_against_its_models_window(self):
+        models = {"currentModelId": "grok-4", "availableModels": [
+            {"modelId": "grok-3", "_meta": {"totalContextTokens": 131072}},
+            {"modelId": "grok-4", "_meta": {"totalContextTokens": 2000000}}]}
+        cli, session = await self.open("grok_build", models=models)
+        await session.send(c.UserInput(text="hi"))
+        await self.settle()
+        # _meta: the turn's last model call beside its sums (usage), as grok sent it
+        cli.finish({"_meta": {"inputTokens": 90000, "outputTokens": 400, "totalTokens": 90400,
+                              "usage": {"inputTokens": 170000, "outputTokens": 900, "cachedReadTokens": 80000}}})
+        done = (await self.events(session, c.TurnFinished))[-1]
+        self.assertEqual((done.usage.context_tokens, done.usage.context_window), (90400, 2000000))
+        self.assertEqual((done.usage.input, done.usage.cache_read, done.usage.output), (90000, 80000, 900))
+
+    async def test_grok_reports_no_context_without_its_models_window(self):
+        cli, session = await self.open("grok_build")
+        await session.send(c.UserInput(text="hi"))
+        await self.settle()
+        cli.finish({"_meta": {"totalTokens": 90400, "usage": {"inputTokens": 90000, "outputTokens": 400}}})
+        done = (await self.events(session, c.TurnFinished))[-1]
+        self.assertIsNone(done.usage.context_tokens)
+
     def test_usage_reads_both_spellings_of_cache_writes_and_reasoning(self):
         grok = usage_of({"inputTokens": 1000, "outputTokens": 50, "cachedReadTokens": 600,
                          "cacheCreationTokens": 100, "reasoningTokens": 30})

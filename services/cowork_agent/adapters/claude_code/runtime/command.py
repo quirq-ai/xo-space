@@ -115,8 +115,13 @@ def mcp_config(spec: SessionSpec) -> dict[str, object]:
 
 
 def settings(spec: SessionSpec, credential_rules: tuple[str, ...]) -> dict[str, object]:
-    """``<run>/settings.json``: permissions only, never hooks."""
-    return {"permissions": {"ask": [*credential_rules, *tool_rules(spec.tools.ask)]}}
+    """``<run>/settings.json``: permissions and the compaction point, never
+    hooks. The point is in this file's ``env``, not the process's: an ``env``
+    in the person's own or the project's settings overrides a process
+    variable, but not this file, in either isolation (live, CLI 2.1.337)."""
+    point = COORDINATOR_COMPACT_AT if spec.orchestration == "coordinator" else COMPACT_AT
+    return {"permissions": {"ask": [*credential_rules, *tool_rules(spec.tools.ask)]},
+            "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(point + COMPACT_BUFFER)}}
 
 
 def system_text(spec: SessionSpec) -> str | None:
@@ -147,14 +152,18 @@ def _preset_tools(tools: ToolPolicy) -> list[str]:
     return list(READ_ONLY_TOOLS) if tools.preset == "read_only" else []
 
 
-#: Where a session that isn't a coordinator compacts its context (the founder's
-#: choice of 11-20, from the usage audit of 11-19: threads ran at 300k to 970k,
-#: and every step resends the whole context). claude compacts about 33k under
-#: its auto-compact window (22 compactions on 1M windows began at 967k), so
-#: the window is set 33k above the point. A model whose own window is smaller
-#: compacts at its own point. A coordinator keeps its default: it is replaced
-#: before that (``support.REPLACE_AT``).
+#: Where claude compacts a context on its own, set for every session (left to
+#: claude, its server picks the point: about 367k on 1M windows on 12-22, 967k
+#: on 11-12). A thread compacts at 250k (the founder's choice of 11-20: threads
+#: ran at 300k to 970k, and every step resends the whole context). A
+#: coordinator compacts at 600k: it is replaced at 300k (``support.REPLACE_AT``),
+#: and 300k more is twice the largest growth a coordinator made in one input
+#: (149.7k), so it is replaced before claude compacts it. claude compacts about
+#: 33k under its auto-compact window (a 633k window compacts near 600k), so the
+#: window is set 33k above the point; a model whose own window is smaller
+#: compacts at its own point.
 COMPACT_AT = 250_000
+COORDINATOR_COMPACT_AT = 600_000
 COMPACT_BUFFER = 33_000
 
 
@@ -164,8 +173,6 @@ def session_switches(spec: SessionSpec) -> dict[str, str]:
     env: dict[str, str] = {}
     if spec.orchestration == "coordinator":
         env["CLAUDE_CODE_COORDINATOR_MODE"] = "1"
-    else:
-        env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(COMPACT_AT + COMPACT_BUFFER)
     prewait = [s.name for s in spec.mcp_servers if is_comms(s)]
     if prewait:
         env["CLAUDE_CODE_MCP_PREWAIT_SERVERS"] = ",".join(prewait)

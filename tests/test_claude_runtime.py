@@ -101,11 +101,13 @@ class CommandLineTests(unittest.TestCase):
         switches = command.session_switches(spec)
         self.assertEqual(switches, {"CLAUDE_CODE_COORDINATOR_MODE": "1", "CLAUDE_CODE_MCP_PREWAIT_SERVERS": "xo_comms",
                                     "CLAUDE_CODE_TERMINAL_MCP_TOOLS": "mcp__xo_comms__reply", "XO_COMMS_TOKEN": "t"})
-        # a coordinator keeps claude's own compaction point: it is replaced (300k) before it
-        self.assertNotIn("CLAUDE_CODE_AUTO_COMPACT_WINDOW", switches)
-        # anything else compacts at 250k: claude compacts 33k under its auto-compact window
-        thread = command.session_switches(c.SessionSpec(cwd="/w"))
-        self.assertEqual(thread["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "283000")
+        # the compaction point is in XO's settings file, which a person's own settings env can't override:
+        # a coordinator compacts at 600k, past where it is replaced (300k); anything else at 250k, claude
+        # compacting 33k under its auto-compact window
+        self.assertEqual(command.settings(spec, ())["env"], {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "633000"})
+        thread = c.SessionSpec(cwd="/w")
+        self.assertEqual(command.settings(thread, ())["env"], {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "283000"})
+        self.assertNotIn("CLAUDE_CODE_AUTO_COMPACT_WINDOW", command.session_switches(thread))
         self.assertEqual(command.mcp_config(spec), {"mcpServers": {
             "xo_comms": {"type": "http", "url": "http://x/mcp",
                          "headers": {"Authorization": "Bearer ${XO_COMMS_TOKEN}"}, "alwaysLoad": True,
@@ -148,7 +150,8 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--max-budget-usd") + 1], "2.5")
         self.assertEqual(json.loads(argv[argv.index("--json-schema") + 1]), {"type": "object"})
         self.assertEqual(command.settings(spec, ("Read(~/.ssh/**)",)),
-                         {"permissions": {"ask": ["Read(~/.ssh/**)", "Write"]}})
+                         {"permissions": {"ask": ["Read(~/.ssh/**)", "Write"]},
+                          "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "283000"}})
         none = argv_for(c.SessionSpec(cwd="/w", tools=c.ToolPolicy(preset="none")))
         self.assertEqual(none[none.index("--tools") + 1], "")
 

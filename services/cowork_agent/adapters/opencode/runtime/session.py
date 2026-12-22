@@ -80,7 +80,7 @@ class _Wire:
 
     def _with_opencode_params(self, method, params):
         if method == "initialize":
-            return {**params, "clientCapabilities": CLIENT_CAPABILITIES}
+            return {**params, "clientCapabilities": {**params.get("clientCapabilities", {}), **CLIENT_CAPABILITIES}}
         if method in ("session/new", "session/load"):
             added = [os.path.abspath(d) for d in self._session.spec.add_dirs]
             return {**params, "mcpServers": [], "additionalDirectories": added}

@@ -35,16 +35,14 @@ MAIN_CHECKOUT_CONFIG_PATHS = (".claude/settings.local.json",)
 
 MODES = ("ask", "accept_edits", "plan", "deny_unasked", "auto", "bypass")
 #: At what context size a coordinator on claude is replaced (storm W7), as
-#: (the window its turns report, tokens, basis). claude compacts a context
-#: on its own about 33k under the model's window: on 1M windows its 22
-#: compactions began at 967,023 to 969,529 (CLI 2.1.316 to 2.1.319;
-#: measured 2026-11-12). 300k is the founder's choice of 11-20 (it was 800k
-#: from 11-12): on 11-19 coordinators ran at 450k to 570k, and each wake
-#: resent all of it. It leaves the coordinator's last input far more than the
-#: largest growth a claude coordinator made in one input, 149.7k (its 99th
-#: percentile 12.6k). No 200k-window session has compacted yet, so its
-#: point is inferred from the same rule (compaction near 167k) until one is
-#: seen.
+#: (the window its turns report, tokens, basis). 300k is the founder's choice
+#: of 11-20 (it was 800k from 11-12): on 11-19 coordinators ran at 450k to
+#: 570k, and each wake resent all of it. XO sets where a coordinator compacts
+#: (``command.COORDINATOR_COMPACT_AT``, 600k on 1M windows, measured live with
+#: CLI 2.1.337), which leaves its last input twice the largest growth a claude
+#: coordinator made in one input, 149.7k (its 99th percentile 12.6k). A 200k
+#: model compacts at its own point, about 33k under its window; no 200k-window
+#: session has compacted yet, so that point is inferred (compaction near 167k).
 REPLACE_AT = ((1_000_000, 300_000, "measured"), (200_000, 110_000, "inferred"))
 
 
@@ -233,7 +231,7 @@ def features(cli_version: str | None) -> FeatureList:
         "tool_output_delta": f(unsupported, "claude doesn't stream a command's output"),
         "permission_parking": f(emulated, "deny naming the review item, then grant + wake"),
         "context.replace_at": f(values=tuple(f"{window}:{tokens}:{basis}" for window, tokens, basis in REPLACE_AT),
-                                note="below claude's own compaction: 22 seen on a 1,000,000 window at "
-                                     "967,023-969,529 tokens (CLI 2.1.316-2.1.319); none on 200k windows yet"),
+                                note="below where XO has claude compact a coordinator (600k on 1M windows); "
+                                     "a 200k model compacts at its own point, near 167k"),
     }
     return FeatureList(agent=AGENT, cli_version=cli_version, contract_version=CONTRACT_VERSION, features=listed)

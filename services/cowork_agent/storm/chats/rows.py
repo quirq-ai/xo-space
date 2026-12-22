@@ -240,6 +240,24 @@ def latest_messages(conn, *, chat_id: str, thread_ts: str | None, limit: int) ->
     return [message_view(r) for r in reversed(rows)]
 
 
+def search_messages(conn, *, chat_id: str, thread_ts: str | None, words: Sequence[str],
+                    limit: int) -> list[dict[str, Any]]:
+    """The chat's messages holding every one of ``words`` anywhere in their
+    text (ASCII letters in any case, as SQLite's LIKE compares), newest
+    first: on its timeline and in its threads, or in thread ``thread_ts``
+    alone; none of a deleted thread. A plain scan
+    with no index to keep: at most about 200 ms over 136k messages, 100 times
+    the 12-07..12-21 store."""
+    def like(word: str) -> str:
+        return "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    matches = " AND ".join(["m.text LIKE ? ESCAPE '\\'"] * len(words))
+    scope = "AND m.thread_ts = ?" if thread_ts else ""
+    rows = conn.execute(f"SELECT {MESSAGE_COLUMNS} FROM messages m WHERE m.chat_id = ? {scope} AND {matches} "
+                        f"AND {MESSAGE_SHOWN} ORDER BY seq DESC LIMIT ?",
+                        (chat_id, *([thread_ts] if thread_ts else []), *map(like, words), limit)).fetchall()
+    return [message_view(r) for r in rows]
+
+
 # ── threads ──────────────────────────────────────────────────────────────────
 
 THREAD_COLUMNS = ("chat_id, ts, title, label, resolved_at, session_id, cwd, branch, worktree_path, "
