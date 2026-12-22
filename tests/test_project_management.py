@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -13,6 +14,8 @@ from fastapi import FastAPI
 
 from routers.cowork_agent.bff.project_management import router
 from services import project_management as service
+from services import xo_structure
+from services.cowork_agent.visualizer.workspace_index import list_project_ids
 from services.cowork_agent.project_sharing import state
 from services.cowork_agent.xo_projects_sync import github
 from services.errors import ServiceError
@@ -209,6 +212,84 @@ class ProjectManagementTests(unittest.IsolatedAsyncioTestCase):
             await service.remove_project("demo", "demo")
         self.assertTrue((self.project / "new.txt").exists())
         self.assertTrue((self.root / "old-demo" / "README.md").exists())
+
+    def erasing(self, *, fail=None):
+        """Hold the erase in its thread: ``started`` is set when it begins, and
+        it goes on (or raises ``fail``) once ``go`` is set."""
+        started, go, erase = threading.Event(), threading.Event(), service._erase_contents
+        self.addCleanup(go.set)
+
+        def held(fd, device):
+            if not started.is_set():
+                started.set()
+                go.wait(30)
+                if fail is not None:
+                    raise fail
+            erase(fd, device)
+        p = patch.object(service, "_erase_contents", held)
+        p.start()
+        self.addCleanup(p.stop)
+        return started, go
+
+    async def test_the_server_goes_on_during_the_erase_and_writes_nothing_into_the_project(self):
+        started, go = self.erasing()
+        removal = asyncio.create_task(service.remove_project("demo", "demo"))
+        self.assertTrue(await asyncio.to_thread(started.wait, 30))     # the loop runs while the erase waits
+        self.assertFalse(self.project.exists())
+        self.assertEqual(list_project_ids(), [])        # what the watcher visits
+        self.assertFalse(xo_structure.ensure_xo_structure("demo").created)
+        go.set()
+        self.assertTrue((await removal)["removed"])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    async def test_a_cancelled_request_still_finishes_the_erase(self):
+        started, go = self.erasing()
+        removal = asyncio.create_task(service.remove_project("demo", "demo"))
+        self.assertTrue(await asyncio.to_thread(started.wait, 30))
+        removal.cancel()
+        await asyncio.sleep(0)
+        self.assertFalse(removal.done())
+        go.set()
+        self.assertTrue((await removal)["removed"])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    async def test_a_failed_erase_has_its_own_error_and_leaves_the_rest_under_its_own_name(self):
+        for failure in (PermissionError("denied"), FileNotFoundError("gone"), service._error("project_changed", "changed")):
+            with self.subTest(failure=failure):
+                _started, go = self.erasing(fail=failure)
+                go.set()
+                with self.assertRaises(ServiceError) as caught:
+                    await service.remove_project("demo", "demo")
+                self.assertEqual((caught.exception.code, caught.exception.status), ("removal_failed", 500))
+                self.assertEqual([p.name for p in self.root.iterdir()], ["demo"])
+                self.assertTrue((self.project / "README.md").exists())
+
+    async def test_what_vanishes_during_the_erase_is_no_failure(self):
+        (self.project / "build" / "out").mkdir(parents=True)
+        (self.project / "build" / "out" / "a.o").write_text("x")
+        entry, vanished = service._erase_entry, []
+
+        def raced(fd, name, device):
+            if name in ("README.md", "out"):        # someone else deletes it just before
+                vanished.append(name)
+                entry(fd, name, device)
+            entry(fd, name, device)
+        with patch.object(service, "_erase_entry", raced):
+            self.assertTrue((await service.remove_project("demo", "demo"))["removed"])
+        self.assertEqual(sorted(vanished), ["README.md", "out"])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    async def test_a_folder_that_vanishes_during_the_checks_is_no_failure(self):
+        (self.project / "build").mkdir()
+        walk = os.walk
+
+        def raced(top, **options):
+            for directory, dirs, files in walk(top, **options):
+                if "build" in dirs:
+                    (self.project / "build").rmdir()
+                yield directory, dirs, files
+        with patch.object(service.os, "walk", raced):
+            self.assertTrue((await service.removal_status("demo"))["can_remove"])
 
     async def test_confirmation_is_required(self):
         with self.assertRaisesRegex(ServiceError, "confirm"):

@@ -8,8 +8,8 @@
 * ``find``, ``loss``, ``remove``: what removing a tree would lose (ignored
   files counted, §4.2) and the removal itself, safe (§4.3) or forced by the
   person.
-* ``survey`` and ``cli_worktrees``: the project's other worktrees, for project
-  removal (§7.4) and for the ones a CLI made on its own (§6).
+* ``by_maker`` and ``cli_worktrees``: the project's worktrees by who made them,
+  for project removal (§7.4), and the ones a CLI made on its own (§6).
 
 What makes a tree XO's (§2.3): the folder ``thread-<ts>`` under
 ``.xo/worktrees/``, a branch ``xo/thread-<6 hex>``, a lock whose reason is
@@ -618,30 +618,30 @@ async def cli_worktrees(project_folder: Path) -> list[str]:
     return sorted(e.path for e in snap.entries[1:] if not _is_xo_folder(snap, e))
 
 
-async def survey(project_folder: Path) -> dict[str, list[dict[str, Any]]]:
-    """For project removal (§7.4): XO's trees that can go now, each with its
-    thread, offered first; then what blocks: XO trees that hold work, and
-    every worktree that isn't XO's."""
+def by_maker(project_folder: Path) -> tuple[set[Path], list[str]]:
+    """For project removal (§7.4), the project's linked worktrees by who made
+    them: XO's (a thread's folder, with XO's marker naming that thread), and
+    every other one as the person reads it, a registration that can't be read
+    included. Read from git's admin folders alone: no git runs, and no tree
+    is looked into. ``project_folder`` is a real path. Blocking."""
     folder = Path(project_folder)
-    snap = await snapshot(folder)
-    removable: list[dict[str, Any]] = []
-    blocking: list[dict[str, Any]] = []
-    for entry in snap.entries[1:]:
-        found = await asyncio.to_thread(snap.found, Path(entry.path))
-        shown = _shown(folder, entry.path)
-        marker = found.marker if _is_xo_folder(snap, entry) else None
-        if marker is None:
-            blocking.append({"path": shown, "branch": entry.branch, "xo": False,
-                             "reason": "A worktree XO didn't make; remove it with `git worktree remove`."})
-            continue
-        row = {"path": shown, "branch": entry.branch, "xo": True, "chat_id": marker.get("chat"),
-               "thread_ts": marker.get("thread")}
-        lost = await loss(found, xo_branch(entry.branch)) if found.checkout else Loss()
-        if lost.empty:
-            removable.append(row)
+    registry = folder / ".git" / "worktrees"
+    if not os.path.lexists(registry):
+        return set(), []
+    if registry.is_symlink() or not registry.is_dir():
+        return set(), [_shown(folder, str(registry))]
+    paths = {admin.name: Path(path) for path, admin in _admin_folders(folder / ".git").items()}
+    ours: set[Path] = set()
+    others: list[str] = []
+    for admin in sorted(registry.iterdir()):
+        path = paths.get(admin.name)
+        where = thread_of(path) if path is not None else None
+        marker = _read_marker(admin) if where is not None and where[0] == folder else None
+        if marker is not None and marker.get("thread") == where[1]:
+            ours.add(path)
         else:
-            blocking.append({**row, "reason": f"Kept: {lost.summary()}"})
-    return {"removable": removable, "blocking": blocking}
+            others.append(_shown(folder, str(path or admin)))
+    return ours, others
 
 
 def _shown(folder: Path, path: str) -> str:

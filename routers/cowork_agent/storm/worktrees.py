@@ -6,7 +6,8 @@
          count, its first 50 paths) and its branch's ``git`` state
          (ahead/behind the default branch, merged and when, upstream, last
          commit, pull request, and ``tree``; ``worktrees/state.py``); the
-         threads whose worktree was removed (``removed``), with the git state
+         threads whose worktree was removed (``removed``; ``removed_by``
+         ``project`` when it went with its project), with the git state
          last read; and the worktrees CLIs made on their own that were
          reported, listed, never managed (on the first page). Read from the
          store only: XO keeps each thread's state as it changes

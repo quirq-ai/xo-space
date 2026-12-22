@@ -20,7 +20,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping, TypeVar
+from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, TypeVar
 
 from services import project_management
 from services.cowork_agent import project_layout
@@ -29,11 +29,13 @@ from services.cowork_agent.storm import health as runtime_health, personas, pres
 from services.cowork_agent.storm.chats import attachments, recycle, router as chat_router, rows
 from services.cowork_agent.storm.engine import runtime_providers
 from services.cowork_agent.storm.comms.tools import server_for
+from services.cowork_agent.storm.control import founder
 from services.cowork_agent.storm.engine import Engine, EngineUnavailable, IntentRefused, Writes
 from services.cowork_agent.storm.engine.catalog import Catalog, Catalogs
 from services.cowork_agent.storm.engine.specs import spec_from_json
 from services.cowork_agent.storm.presets import Intelligence, PresetContext
 from services.cowork_agent.storm.presets.common import DEFAULT_SETTING, persona_record
+from services.cowork_agent.storm.records import intents
 from services.cowork_agent.storm.worktrees import place
 from services.errors import ServiceError
 from services.periodic import run_forever
@@ -335,15 +337,50 @@ class Chats:
             raise ChatRefused("chat_retired", "This chat's project was removed, so the chat is kept read-only. Start "
                                               "the work in a current project's chat.", status=409)
 
+    @contextlib.asynccontextmanager
+    async def removing_project(self, name: str, pid: str | None) -> AsyncIterator[None]:
+        """Around the erase of the project ``name``'s folder (its removal is
+        the founder's act): its chat is paused first, so all it runs has
+        ended and nothing starts there meanwhile (``founder.pause``), and is
+        retired once the folder is gone. An erase that didn't happen lifts
+        the pause, and the chat goes on; a hold the founder had set stays."""
+        pid = await self._own_pid(name, pid)
+
+        def read(conn) -> tuple[str | None, bool]:
+            chat_id = rows.live_project_chat(conn, name=name, pid=pid)
+            held = intents.load(conn).get(("chat", chat_id, "run"))
+            return chat_id, held is not None and held.live(self.engine.clock.time())
+        chat_id, held = await self.engine.store.read(read)
+        pausing = chat_id is not None and not held
+        try:
+            if pausing:
+                paused = await founder.pause(self.engine, "chat", chat_id)
+                if any(swept.survived for swept in (paused.swept, *(h.swept for h in paused.halted))):
+                    raise ServiceError("session_busy", "A process one of this project's sessions started couldn't be "
+                                                       "stopped; nothing was deleted. Try again in a moment.",
+                                       status=409)
+            yield
+            try:
+                await self.retire_project(name, pid)
+            except Exception:  # noqa: BLE001 - the project is gone either way; the log says what didn't follow
+                log.exception("storm chats: project %s was removed, but its chat couldn't be retired", name)
+        finally:
+            if pausing:
+                await asyncio.shield(founder.resume(self.engine, "chat", chat_id))
+
+    async def _own_pid(self, name: str, pid: str | None) -> str | None:
+        """``pid`` unless another project folder holds it too (a removed copy
+        must not retire its original's chat)."""
+        others = await asyncio.to_thread(lambda: {project_pid(n) for n in project_folders() if n != name})
+        return None if pid in others else pid
+
     async def retire_project(self, name: str, pid: str | None) -> str | None:
         """The project ``name`` was removed through XO (§0.102): retire its
         chat, the chat's live sessions and their open review items in one
         transaction, then stop their running turns and release their
-        processes. Its pid finds its chat only while no remaining folder
-        holds that pid (a removed copy must not retire its original's).
-        Returns the chat's id, or None when it had none."""
-        if pid is not None and pid in await asyncio.to_thread(lambda: {project_pid(n) for n in project_folders()}):
-            pid = None
+        processes. Its pid finds its chat only while no other folder holds
+        it. Returns the chat's id, or None when it had none."""
+        pid = await self._own_pid(name, pid)
 
         def retire(w: Writes) -> tuple[str, list[str]] | None:
             retired = rows.retire_project_chat(w, name=name, pid=pid)
@@ -738,7 +775,7 @@ def boot(engine: Engine, queue: Any) -> Chats:
     _chats = Chats(engine, queue)
     if queue.conversation is not None:
         queue.conversation.chats = _chats
-    project_management.on_removed(_project_removed)
+    project_management.on_removing(_removing_project)
     lifecycle = Lifecycle(_chats)
     engine.subscribe(lifecycle)
     from services.cowork_agent.storm.chats.thread_status import Publisher
@@ -763,11 +800,15 @@ def boot(engine: Engine, queue: Any) -> Chats:
     return _chats
 
 
-async def _project_removed(name: str, pid: str | None) -> None:
-    """A project removed through XO retires its chat (§0.102); with no
-    conversation running there is nothing live to retire now."""
-    if _chats is not None:
-        await _chats.retire_project(name, pid)
+@contextlib.asynccontextmanager
+async def _removing_project(name: str, pid: str | None) -> AsyncIterator[None]:
+    """A project removed through XO stops and retires its chat (§0.102); with
+    no conversation running there is nothing live to stop or retire."""
+    if _chats is None:
+        yield
+        return
+    async with _chats.removing_project(name, pid):
+        yield
 
 
 async def shutdown() -> None:

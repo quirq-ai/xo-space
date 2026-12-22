@@ -88,18 +88,23 @@ def project_chat(w: Writes, *, name: str, pid: str | None) -> tuple[dict[str, An
     return chat_view(row), created
 
 
+def live_project_chat(conn, *, name: str, pid: str | None) -> str | None:
+    """The live chat of the project ``name``, by its folder name or its pid."""
+    row = conn.execute("SELECT id FROM chats WHERE kind = 'project' AND retired_at IS NULL AND (project_name = ? "
+                       "OR (? IS NOT NULL AND project_pid = ?)) ORDER BY project_name = ? DESC LIMIT 1",
+                       (name, pid, pid, name)).fetchone()
+    return row[0] if row else None
+
+
 def retire_project_chat(w: Writes, *, name: str, pid: str | None) -> tuple[str, list[str]] | None:
     """Its project was removed through XO (§0.102): the chat is kept,
     readable by its id, but gives up its project's key, and its live sessions
     are retired with it. Their queued inputs will never run: they are
     dropped, scrubbed of what the person typed (§0.112). Returns the chat's id
     and the sessions retired, or None when the project had no live chat."""
-    row = w.execute("SELECT id FROM chats WHERE kind = 'project' AND retired_at IS NULL AND (project_name = ? "
-                    "OR (? IS NOT NULL AND project_pid = ?)) ORDER BY project_name = ? DESC LIMIT 1",
-                    (name, pid, pid, name)).fetchone()
-    if row is None:
+    chat_id = live_project_chat(w.tx.conn, name=name, pid=pid)
+    if chat_id is None:
         return None
-    chat_id = row[0]
     w.execute("UPDATE chats SET retired_at = ?, project_pid = ? WHERE id = ?",
               (w.now, RETIRED_KEY.format(id=chat_id), chat_id))
     w.append("chat", {"id": chat_id, "retired_at": w.now, "why": "project_removed"}, chat_id=chat_id)

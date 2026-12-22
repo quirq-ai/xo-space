@@ -15,11 +15,10 @@ folder's safety (worktrees, nested repositories, mounts, symlinks) and the
 local collaborator roster. For a git project it writes the relay's removal
 marker first, so the sharing relay does not clone the folder back.
 
-Linked worktrees still block removal. The status lists them (``worktrees``):
-XO's thread worktrees that hold nothing to lose are offered first, each
-removed through ``DELETE /api/chat/worktrees/{chat}/{ts}``; then what blocks,
-each with why (XO's worktrees that hold work, and any worktree XO didn't
-make).
+Confirming is enough: XO's own thread worktrees go with the project, whatever
+work they hold (owner, 2026-12-22), so nothing reads what they would lose. A
+worktree XO didn't make still blocks removal. What runs in the project is
+stopped before the erase (:func:`on_removing`).
 """
 from __future__ import annotations
 
@@ -29,18 +28,19 @@ import ctypes
 import errno
 import os
 import re
+import secrets
 import stat
 import tempfile
 import time
-from contextlib import contextmanager, suppress
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Callable
 from urllib.parse import urlsplit
 
 from services.cowork_agent import project_layout
 from services.cowork_agent.project_sharing.repo_identity import normalize_repo
-from services.cowork_agent.storm.worktrees import trees as worktrees
+from services.cowork_agent.storm.worktrees import trees
 from services.cowork_agent.visualizer import peers_store
 from services import git_clone
 from services.errors import ServiceError
@@ -127,15 +127,19 @@ def _unchanged(root: Path, path: Path, root_fd: int, project_fd: int) -> None:
 
 
 def _local_checks(path: Path, project_fd: int) -> tuple[list[dict], bool]:
-    """No linked worktrees, nested repositories, mount points or hidden rosters."""
+    """No worktrees XO didn't make, nested repositories, mount points or
+    hidden rosters. XO's own thread worktrees aren't looked into. Blocking: it
+    walks the project."""
     device = os.fstat(project_fd).st_dev
     git = path / ".git"
     has_git = git.exists() or git.is_symlink()
     if has_git and (git.is_symlink() or not git.is_dir()):
         raise _error("linked_worktree", "Remove linked worktrees with Git before removing this project.")
-    worktrees = git / "worktrees"
-    if worktrees.exists() and (worktrees.is_symlink() or not worktrees.is_dir() or any(worktrees.iterdir())):
-        raise _error("linked_worktree", "Remove this repository's linked worktrees before removing the project.")
+    ours, others = trees.by_maker(path)
+    if others:
+        shown = ", ".join(others[:3]) + (f" and {len(others) - 3} more" if len(others) > 3 else "")
+        raise _error("linked_worktree", f"This project has git worktrees XO didn't make ({shown}). Remove them with "
+                                        "`git worktree remove` before removing the project.")
     for name in (".xo", ".xo/peers.json", ".git/config"):
         if (path / name).is_symlink():
             raise _error("unsafe_project", "Project metadata must be stored inside this folder.")
@@ -149,10 +153,13 @@ def _local_checks(path: Path, project_fd: int) -> tuple[list[dict], bool]:
             raise _error("nested_repository", "Move nested repositories out before removing this project.")
         for name in list(dirs):
             child = current / name
-            if child.is_symlink():
+            try:
+                if child.is_symlink() or child in ours:
+                    dirs.remove(name)
+                elif child.stat().st_dev != device:
+                    raise _error("mounted_folder", "Unmount folders inside this project before removing it.")
+            except FileNotFoundError:   # deleted since it was listed: work may still run here
                 dirs.remove(name)
-            elif child.stat().st_dev != device:
-                raise _error("mounted_folder", "Unmount folders inside this project before removing it.")
         if ".git" in dirs:
             dirs.remove(".git")
     try:
@@ -190,38 +197,21 @@ async def _other_peers(rows: list[dict]) -> list[dict]:
             for row in rows if not own or row["user_id"] != own]
 
 
-async def _worktrees(path: Path) -> dict:
-    """The project's linked worktrees for the removal flow (storm ch 13 §7.4):
-    ``removable`` (XO's, nothing to lose: offered first), ``blocking`` (the
-    rest, each with why)."""
-    registry = path / ".git" / "worktrees"
-    if registry.is_symlink() or not registry.is_dir() or not any(registry.iterdir()):
-        return {"removable": [], "blocking": []}
-    return await worktrees.survey(path)
-
-
 async def _inspect(project_id: str, path: Path, project_fd: int, audit: dict | None = None) -> dict:
+    # "members" and "worktrees" stay empty: they only keep the response's shape.
     result = {"project_id": project_id, "can_remove": False, "blockers": [], "members": [], "peers": [], "repo": None,
               "worktrees": {"removable": [], "blocking": []}}
     try:
-        rows, has_git = _local_checks(path, project_fd)
+        rows, has_git = await asyncio.to_thread(_local_checks, path, project_fd)
         if audit is not None:
             audit.update(peers=rows, has_git=has_git, git_config=_git_config_stamp(path))
         result["peers"] = await _other_peers(rows)
-        # The origin names the removal marker; "members" stays [] so the
-        # response keeps its shape.
-        if has_git:
+        if has_git:                     # the origin names the removal marker
             result["repo"] = await _origin(path)
         if result["peers"]:
             result["blockers"].append({"code": "project_collaborators", "message": "Remove each other collaborator from the local roster before removing this project."})
     except ServiceError as exc:
         result["blockers"].append({"code": exc.code, "message": exc.message})
-    try:
-        result["worktrees"] = await _worktrees(path)
-    except (ServiceError, OSError) as exc:
-        result["blockers"].append({"code": "worktrees_unavailable", "message": "This repository's worktrees could "
-                                   f"not be listed ({getattr(exc, 'message', exc)}). Run `git worktree list` in the "
-                                   "project to see why."})
     result["can_remove"] = not result["blockers"]
     return result
 
@@ -234,33 +224,43 @@ async def removal_status(project_id: str) -> dict:
 
 
 def _erase_contents(fd: int, device: int) -> None:
-    """Delete through pinned directory descriptors; never traverse symlinks."""
-    for name in os.listdir(fd):
-        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if stat.S_ISDIR(info.st_mode):
-            child = os.open(name, _OPEN_DIR, dir_fd=fd)
-            try:
-                if not _same(info, os.fstat(child)) or info.st_dev != device:
-                    raise _error("project_changed", "The project folder changed during removal.")
-                _erase_contents(child, device)
-                if not _same(info, os.stat(name, dir_fd=fd, follow_symlinks=False)):
-                    raise _error("project_changed", "The project folder changed during removal.")
-                os.rmdir(name, dir_fd=fd)
-            finally:
-                os.close(child)
-        else:
-            os.unlink(name, dir_fd=fd)
+    """Delete through pinned directory descriptors; never traverse symlinks.
+    What is already gone is no failure. ``.git`` goes last: it says which
+    worktrees are XO's, which a retry after a failed erase needs."""
+    for name in sorted(os.listdir(fd), key=lambda name: name == ".git"):
+        with suppress(FileNotFoundError):
+            _erase_entry(fd, name, device)
 
 
-#: Called after a project is removed, with its folder name and its pid (None
-#: before it had one): what depends on the project lets go of it (storm
-#: retires its chat, §0.102). This module imports none of them.
-_removed_listeners: list[Callable[[str, str | None], Awaitable[None]]] = []
+def _erase_entry(fd: int, name: str, device: int) -> None:
+    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    if not stat.S_ISDIR(info.st_mode):
+        os.unlink(name, dir_fd=fd)
+        return
+    child = os.open(name, _OPEN_DIR, dir_fd=fd)
+    try:
+        if not _same(info, os.fstat(child)) or info.st_dev != device:
+            raise _error("project_changed", "The project folder changed during removal.")
+        _erase_contents(child, device)
+        if not _same(info, os.stat(name, dir_fd=fd, follow_symlinks=False)):
+            raise _error("project_changed", "The project folder changed during removal.")
+        os.rmdir(name, dir_fd=fd)
+    finally:
+        os.close(child)
 
 
-def on_removed(listener: Callable[[str, str | None], Awaitable[None]]) -> None:
-    if listener not in _removed_listeners:
-        _removed_listeners.append(listener)
+#: Entered around the erase with the project's folder name and its pid (None
+#: before it had one): what works in the project stops on entry (raising keeps
+#: the project), lets go of it once the erase is done, and carries on if the
+#: erase raised (storm pauses, then retires, its chat, §0.102). This module
+#: imports none of them.
+RemovalGuard = Callable[[str, "str | None"], AbstractAsyncContextManager[None]]
+_removal_guards: list[RemovalGuard] = []
+
+
+def on_removing(guard: RemovalGuard) -> None:
+    if guard not in _removal_guards:
+        _removal_guards.append(guard)
 
 
 async def remove_project(project_id: str, confirm_project_id: str) -> dict:
@@ -273,30 +273,55 @@ async def remove_project(project_id: str, confirm_project_id: str) -> dict:
             first = result["blockers"][0]
             raise _error(first["code"], first["message"])
         _unchanged(root, path, root_fd, project_fd)
-        if audit["has_git"] and await _origin(path) != result["repo"]:
-            raise _error("project_changed", "The repository origin changed. Refresh and try again.")
-        # No await between this second local read and deletion: a newly added
-        # roster entry, worktree or nested repository must not slip through.
-        current_rows, has_git = _local_checks(path, project_fd)
-        if _git_config_stamp(path) != audit["git_config"]:
-            raise _error("project_changed", "The repository configuration changed. Refresh and try again.")
-        if current_rows != audit["peers"] or has_git != audit["has_git"]:
-            raise _error("project_changed", "The collaborator roster changed. Refresh and try again.")
         meta = project_layout.load_project(project_id) or {}
         pid = str(meta["pid"]) if meta.get("pid") and not meta.get("_template") else None
-        if result["repo"]:
-            from services.cowork_agent.project_sharing import state
-            state.mark_removed(result["repo"], root)
-        _unchanged(root, path, root_fd, project_fd)
-        _erase_contents(project_fd, os.fstat(project_fd).st_dev)
-        _unchanged(root, path, root_fd, project_fd)
-        os.rmdir(project_id, dir_fd=root_fd)
-    for listener in list(_removed_listeners):
-        try:
-            await listener(project_id, pid)
-        except Exception:  # noqa: BLE001 - the project is gone either way; the log says what didn't follow
-            log.exception("project %s was removed, but a listener failed to let go of it", project_id)
+        async with AsyncExitStack() as guards:
+            for guard in _removal_guards:
+                await guards.enter_async_context(guard(project_id, pid))
+            if audit["has_git"] and await _origin(path) != result["repo"]:
+                raise _error("project_changed", "The repository origin changed. Refresh and try again.")
+            # To its end even if the request is cancelled: the thread uses the
+            # descriptors `_opened` closes, and a project half erased is gone.
+            await _uninterrupted(asyncio.to_thread(_recheck_and_erase, root, path, root_fd, project_fd, audit,
+                                                   result["repo"]), pass_cancellation_on=False)
     return {"project_id": project_id, "removed": True}
+
+
+def _recheck_and_erase(root: Path, path: Path, root_fd: int, project_fd: int, audit: dict, repo: str | None) -> None:
+    """The last look and the erase, in one call so nothing of this removal
+    runs between them: a newly added roster entry, worktree or nested
+    repository must not slip through. Any failure once the erase has begun is
+    ``removal_failed``: every other code means nothing was deleted. Blocking."""
+    current_rows, has_git = _local_checks(path, project_fd)
+    if _git_config_stamp(path) != audit["git_config"]:
+        raise _error("project_changed", "The repository configuration changed. Refresh and try again.")
+    if current_rows != audit["peers"] or has_git != audit["has_git"]:
+        raise _error("project_changed", "The collaborator roster changed. Refresh and try again.")
+    if repo:
+        from services.cowork_agent.project_sharing import state
+        state.mark_removed(repo, root)
+    _unchanged(root, path, root_fd, project_fd)
+    # Erased under a hidden name: the server goes on meanwhile, and what
+    # visits every project (the watcher restores a missing .xo/) must not
+    # write into this one. A crash leaves it to the stale staging sweep, which
+    # goes by the folder's mtime.
+    hidden = root / f"{_STAGING_PREFIX}removed-{secrets.token_hex(8)}"
+    os.utime(project_fd)
+    os.rename(path.name, hidden.name, src_dir_fd=root_fd, dst_dir_fd=root_fd)
+    try:
+        _unchanged(root, hidden, root_fd, project_fd)
+        _erase_contents(project_fd, os.fstat(project_fd).st_dev)
+        _unchanged(root, hidden, root_fd, project_fd)
+        os.rmdir(hidden.name, dir_fd=root_fd)
+    except Exception as exc:
+        log.warning("project %s was not fully removed: %s", path.name, exc)
+        try:                            # what is left stays the person's, under its own name
+            os.rename(hidden.name, path.name, src_dir_fd=root_fd, dst_dir_fd=root_fd)
+        except OSError:
+            log.exception("what is left of project %s is in %s", path.name, hidden)
+        raise _error("removal_failed", "The project couldn't be fully deleted: some of its files may already be gone, "
+                                       "and the rest is still on disk. Check that nothing else is using its folder and "
+                                       "that Space is allowed to delete everything in it, then try again.", 500) from exc
 
 
 _GITHUB_SHORTHAND = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
@@ -413,9 +438,10 @@ def _text_field(value, *, label: str, limit: int) -> str | None:
     return value or None
 
 
+#: Clones in progress, and projects being erased.
 _STAGING_PREFIX = ".space-clone-"
-#: A staging folder older than this belongs to no running clone: the server
-#: that made it stopped before it could clean up.
+#: A staging folder older than this belongs to no running clone or removal:
+#: the server that made it stopped before it could clean up.
 STALE_STAGING_S = 24 * 3600
 
 
