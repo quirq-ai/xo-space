@@ -23,13 +23,13 @@
     },
     "example": {
       "schema": 1,
-      "name": "hello-launchpad-test",
-      "app_id": "0ffce8a6-0dad-4a2a-88c1-583cf3222328",
-      "slug": "hello-launchpad-test-xo-xune4kh",
-      "url": "https://hello-launchpad-test-xo-xune4kh.apps.hello-xo.nl",
-      "workflow": "launchpad-hello-launchpad-test-xo-xune4kh.yml",
+      "name": "hello-web",
+      "app_id": "3f2b7c10-5a4d-4e8b-9c6f-7d1e2a3b4c5d",
+      "slug": "hello-web-xo-abc1234",
+      "url": "https://hello-web-xo-abc1234.apps.example.com",
+      "workflow": "launchpad-hello-web-xo-abc1234.yml",
       "repo": {
-        "full_name": "dwivedi-ai/hello-launchpad-test",
+        "full_name": "octo/hello-web",
         "remote": "launchpad",
         "branch": "main"
       },

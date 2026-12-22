@@ -182,7 +182,7 @@ class StateTests(CheckTestCase):
     def test_a_config_with_an_app_is_linked(self) -> None:
         project = make_project(self.root)
         (project / "deploy.json").write_text(json.dumps({
-            "schema": 1, "name": "hello", "app_id": "0ffce8a6-0dad-4a2a-88c1-583cf3222328", "slug": "hello-xo-1",
+            "schema": 1, "name": "hello", "app_id": "3f2b7c10-5a4d-4e8b-9c6f-7d1e2a3b4c5d", "slug": "hello-xo-1",
             "url": "https://hello.apps.test", "repo": {"full_name": "octo/hello", "remote": "launchpad", "branch": "main"},
             "port": 8080, "health_path": "/up", "env": [{"name": "API_KEY", "sensitive": True}]}))
         result = self.check(project)
@@ -190,7 +190,7 @@ class StateTests(CheckTestCase):
         self.assertEqual(result["fields"]["port"], {"value": 8080, "source": "deploy.json", "confident": True})
         self.assertEqual(result["fields"]["health_path"]["value"], "/up")
         self.assertEqual(result["fields"]["env"], [{"name": "API_KEY", "sensitive": True, "source": "deploy.json"}])
-        self.assertEqual(result["config"]["app_id"], "0ffce8a6-0dad-4a2a-88c1-583cf3222328")
+        self.assertEqual(result["config"]["app_id"], "3f2b7c10-5a4d-4e8b-9c6f-7d1e2a3b4c5d")
         self.assertEqual(result["git"]["deployed_head"], None)
         git("update-ref", "refs/remotes/launchpad/main", "HEAD", cwd=project)
         self.assertEqual(self.check(project)["git"]["deployed_head"], self.check(project)["git"]["head"])
@@ -285,7 +285,7 @@ class ParsingTests(unittest.TestCase):
         self.assertIn("name must be 1-25 lowercase letters, digits or hyphens",
                       launchpad.validate_config({"name": "Bad Name"}))
         self.assertIn("app_id needs repo: the GitHub repo the app builds from",
-                      launchpad.validate_config({"app_id": "0ffce8a6-0dad"}))
+                      launchpad.validate_config({"app_id": "3f2b7c10-5a4d"}))
         self.assertIn("port must be a number from 1 to 65535", launchpad.validate_config({"port": True}))
         self.assertIn("health_path must start with / and have no spaces, or be null",
                       launchpad.validate_config({"health_path": "health"}))

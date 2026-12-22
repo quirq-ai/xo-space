@@ -58,16 +58,16 @@ Reads files only, answers in milliseconds; call it whenever the panel opens.
 ```json
 {
   "schema": 1,
-  "project": "hello-docker-test",
+  "project": "hello-docker",
   "state": "ready",
-  "summary": "Ready to deploy as hello-docker-test on port 3000. It deploys to its origin dwivedi-ai/hello-launchpad-test if you administer it, else to a new private repo of yours.",
+  "summary": "Ready to deploy as hello-docker on port 3000. It deploys to its origin octo/hello-web if you administer it, else to a new private repo of yours.",
   "reasons": [],
   "blockers": [],
   "warnings": [],
   "config": null,
   "config_error": null,
   "fields": {
-    "name": {"value": "hello-docker-test", "source": "the project folder"},
+    "name": {"value": "hello-docker", "source": "the project folder"},
     "port": {"value": 3000, "source": "Dockerfile EXPOSE", "confident": true},
     "health_path": {"value": null, "source": "default: Launchpad checks that the port accepts connections"},
     "env": [
@@ -75,14 +75,14 @@ Reads files only, answers in milliseconds; call it whenever the panel opens.
       {"name": "LOG_LEVEL", "sensitive": false, "source": ".env.example", "default": "info"}
     ],
     "repo": {"full_name": null, "remote": null, "branch": "main",
-             "origin": "dwivedi-ai/hello-launchpad-test", "new_repo_name": "hello-docker-test", "own": false}
+             "origin": "octo/hello-web", "new_repo_name": "hello-docker", "own": false}
   },
   "build": {"dockerfile": "Dockerfile", "stack": "docker", "template": null, "port": 3000,
             "port_source": "Dockerfile EXPOSE", "port_confident": true, "health_path": null,
             "dockerfile_preview": null},
   "git": {"repo": true, "branch": "main", "detached": false, "head": "b5a49e8…", "no_commits": false,
-          "origin": "https://github.com/dwivedi-ai/hello-launchpad-test.git",
-          "origin_github": "dwivedi-ai/hello-launchpad-test", "remotes": ["origin"], "deployed_head": null},
+          "origin": "https://github.com/octo/hello-web.git",
+          "origin_github": "octo/hello-web", "remotes": ["origin"], "deployed_head": null},
   "prerequisites": {"github_connected": true, "github_source": "gh", "launchpad_key": true,
                     "launchpad_url": true, "launchpad_cli": true},
   "launchpad_web_url": "https://launchpad.example",
@@ -138,11 +138,11 @@ when the panel opens, after `check`.
 ```json
 {
   "state": "ready",
-  "github": {"connected": true, "source": "gh", "login": "dwivedi-ai",
+  "github": {"connected": true, "source": "gh", "login": "octo",
              "scopes": ["gist", "read:org", "repo", "workflow"], "scopes_known": true, "workflow_scope": true},
-  "repo": {"branch": "main", "origin": "dwivedi-ai/hello-launchpad-test", "origin_reachable": true,
+  "repo": {"branch": "main", "origin": "octo/hello-web", "origin_reachable": true,
            "is_admin": true, "default_branch": "main", "mode": "origin",
-           "full_name": "dwivedi-ai/hello-launchpad-test", "remote": "origin"},
+           "full_name": "octo/hello-web", "remote": "origin"},
   "launchpad": {"key": true, "url": "https://api.xo.builders", "cli": true, "name_free": true,
                 "sizes": {"template": "github", "default": null,
                           "allowed": ["xo.mini", "xo.small", "xo.medium", "xo.large"],
