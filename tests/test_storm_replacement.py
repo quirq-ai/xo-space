@@ -24,7 +24,7 @@ from unittest import mock
 
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.storm.engine import load_runtime, runtime_providers
-from services.cowork_agent.storm.chats import live_coordinator, recycle, rows
+from services.cowork_agent.storm.chats import delivery, live_coordinator, recycle, rows
 from services.cowork_agent.storm.health import Health
 from services.cowork_agent.storm.records import goals, results, tasks, timers
 from tests.fakes import claude
@@ -342,6 +342,18 @@ class RulesTests(_Coordinators):
         self.assertEqual(self.rows("SELECT predecessor, incarnation, retired_reason FROM sessions WHERE id = ?",
                                    (new,)), [(self.pc, 2, None)])
         self.assertEqual(self.rows("SELECT count(*) FROM wakes WHERE session_id = ?", (new,)), [(0,)])
+
+    async def test_a_message_closes_the_replaced_coordinators_ask_and_the_successor_hears_which(self) -> None:
+        asked = (await self.call(await self.token(self.pc), "ask", to="founder", kind="question",
+                                 title="SES or Postmark?", why="email"))["review_id"]
+        await self.upgrade(self.pc)
+        self.assertEqual(await self.chats.recycle_if_due(self.chat), "upgrade")
+        self.assertEqual(self.rows("SELECT state FROM review_items WHERE id = ?", (asked,)), [("open",)])
+        said = await delivery.post(self.chats, self.chat["id"], text="SES", thread_ts=None, client_id="c1")
+        self.assertEqual(self.rows("SELECT state FROM review_items WHERE id = ?", (asked,)), [("withdrawn",)])
+        message, closed = self.wakes(await self.live())
+        self.assertEqual((message[0], closed[0]), (f"msg:{said['id']}", f"review-replied:{asked}"))
+        self.assertIn("SES or Postmark?", closed[2])
 
     async def test_an_agent_switch_is_due(self) -> None:
         await self.kit.engine.write(lambda w: w.execute(

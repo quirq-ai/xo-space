@@ -12,7 +12,7 @@ from services.cowork_agent.storm.review.items import ItemSpec, risk_groups, risk
 from services.cowork_agent.storm.review.queue import _permission_title, _why
 from services.cowork_agent.storm.review.tiers import Reason, Tier
 from tests.fakes import claude
-from tests.storm_engine_kit import SID, message
+from tests.storm_engine_kit import AGENT, SID, message
 from tests.storm_review_kit import PUSH, ReviewTestCase
 
 PUSHING = {**PUSH, "description": "Push main to origin"}
@@ -117,17 +117,56 @@ class WithdrawTests(ReviewTestCase):
         closed = await engine.write(lambda w: self.queue.person_replied(w, sid))
         self.assertEqual(closed, [ask])                                    # words can't make a project
         self.assertEqual(self.withdrawn()[ask]["by"], "person_message")
-        ((text,),) = self.kit.rows("SELECT envelope FROM wakes WHERE id = ?", (f"review-replied:{ask}",))
-        self.assertIn(ask, text)
+        self.assertIn(ask, self.told(ask))
         self.assertEqual((await self.queue.get_item(proposal))["state"], "open")
 
-    async def test_a_coordinators_chat_answers_nothing(self) -> None:
+    def told(self, item_id: str) -> str:
+        """What the asker is told about the asks a message closed, the first being ``item_id``."""
+        ((text,),) = self.kit.rows("SELECT envelope FROM wakes WHERE id = ?", (f"review-replied:{item_id}",))
+        return text
+
+    async def coordinator(self, role: str = "project-coordinator") -> str:
+        return await self.kit.engine.create_session(c.SessionSpec(cwd=str(self.kit.work)), agent=AGENT, role=role,
+                                                    preset=role.replace("-", "_"), chat_id="chat_p1")
+
+    async def test_a_message_to_a_coordinator_closes_its_asks_and_reaches_it_with_them(self) -> None:
+        kit = self.kit
+        kit.scenario(self.started(*claude.text_turn(SID, "ok"), claude.idle(SID)))
         engine = await self.boot()
-        sid = await self.kit.session()
-        await engine.write(lambda w: w.execute("UPDATE sessions SET role = 'project-coordinator' WHERE id = ?", (sid,)))
-        ask = await self.open(engine, kind="approval", title="Deploy?", session_id=sid, origin="agent")
-        self.assertEqual(await engine.write(lambda w: self.queue.person_replied(w, sid)), [])
-        self.assertEqual((await self.queue.get_item(ask))["state"], "open")
+        thread = await self.thread_session()
+        sid = await self.coordinator()
+        mine = {"session_id": sid, "chat_id": "chat_p1", "origin": "agent"}
+        asks = [await self.open(engine, kind="question", title="Which DB?", **mine),
+                await self.open(engine, kind="action", title="Log in to npm", **mine)]
+        kept = [await self.open(engine, kind="create_job", title="Nightly", **mine),          # words can't make a job
+                await self.open(engine, kind="question", title="Which port?", session_id=thread, chat_id="chat_p1",
+                                thread_ts="1760518860.000100", origin="agent")]
+        await engine.deliver(sid, message(1, "what's the status?"))
+        self.assertEqual([(await self.queue.get_item(i))["state"] for i in (*asks, *kept)],
+                         ["withdrawn", "withdrawn", "open", "open"])
+        await kit.recorder.seen("turn.finished", session_id=sid)
+        self.assertEqual(self.withdrawn()[asks[0]], {"id": asks[0], "reason": "superseded",
+                                                     "why": "You wrote in the chat instead.", "by": "person_message"})
+        self.assertEqual(kit.recorder.of("review.decided"), [])
+        (read,) = self.user_texts()                                 # one turn: the message, then what it closed
+        self.assertLess(read.index("what's the status?"), read.index(asks[0]))
+        for part in (asks[1], "Which DB?", "Log in to npm", "No answer was recorded"):
+            self.assertIn(part, read)
+        self.assertNotIn("Not approved", read)
+
+    async def test_a_message_never_approves(self) -> None:
+        engine = await self.boot()
+        thread = await self.thread_session()
+        where = {thread: "1760518860.000100", await self.coordinator(): None,
+                 await self.coordinator("workspace-coordinator"): None}
+        for sid, ts in where.items():
+            with self.subTest(thread=ts):
+                ask = await self.open(engine, kind="approval", title="Deploy?", session_id=sid, chat_id="chat_p1",
+                                      thread_ts=ts, origin="agent")
+                self.assertEqual(await engine.write(lambda w: self.queue.person_replied(w, sid)), [ask])
+                self.assertIn(f"Not approved: {ask}.", self.told(ask))
+                self.assertRefused(await self.decide(ask, decision="approve"), 409, "withdrawn")
+        self.assertEqual(self.kit.recorder.of("review.decided"), [])
 
     async def test_resolving_a_thread_withdraws_what_it_asks(self) -> None:
         engine = await self.boot()
