@@ -654,6 +654,8 @@ The gates (authoritative values live in `install.sh` for local and the coder
 | `PORT` + `resolve_server_port` | bind port | binds the given port as-is | explicit `PORT`; when it is the `5002` default and busy, shifts `5002→5003` | `utils/local_port.py`, `server.py` |
 | `QUIRQ_SKIP_BOOT_INSTALL` | skip boot-time dep/skill install | default (image pre-bakes deps) | `1` | `server.py` (`_boot_installs_disabled`) |
 | `QUIRQ_WATCHER_SOURCE_MODE` | visualizer telemetry ingest source | default `active` | `all` | `services/cowork_agent/visualizer/watcher.py` |
+| `XO_LAUNCHPAD_URL` | the Launchpad API deploys go to (section 14) | unset → deploys stop (`launchpad_url_missing`) | unset → deploys stop (`launchpad_url_missing`) | `services/launchpad/launchpad.py` (`launchpad_url`) |
+| `XO_LAUNCHPAD_WEB_URL` | that Launchpad's website, for the panel's "Open in Launchpad" | unset → no link | unset → no link | `services/launchpad/runs.py` (`check`) |
 | `XO_SPACE_ID` | this workspace's id at the swarm; the commit relay parks without it. Also the Composio `user_id` (unset → `xo-space-default`) | set by the template (pending) | unset unless the user sets it | `services/cowork_agent/project_sharing/config.py`, `services/cowork_agent/connectors/composio/byo_key.py` |
 | `PROJECT_SHARING_ENABLED` / `PROJECT_SHARING_POLL_INTERVAL_SECONDS` | commit relay brake / cadence (flat, default 60s) | defaults | defaults | `services/cowork_agent/project_sharing/config.py` |
 | `QUIRQ_PUBLIC_URL` | externally reachable base URL | unset | `http://localhost:${PORT}` | `runtime_config.py` |
@@ -1124,3 +1126,53 @@ Versions are annotated SemVer tags on `main`, cut by hand when the maintainers
 decide, after validation on `development`; not every merge is a release. Installs
 follow the `main` tip, not the latest tag. The runbook, the numbering rules and the hotfix flow are in
 [RELEASING.md](RELEASING.md).
+
+## 14. Deploying to XO Launchpad
+
+A project deploys from GitHub to XO Launchpad: Launchpad writes a build
+workflow into the project's repo, GitHub Actions builds the root Dockerfile on
+every push to the deploy branch, and Launchpad rolls out each new image. It is
+a Space feature (the Deploy panel), so it lives in `services/launchpad/`:
+
+- `flow.json` is the flow's one definition: the project states (linked, ready,
+  detectable, needs-agent, not-deployable), the steps with their rules and
+  failures, the owner's decisions, the detection settings and the Dockerfile
+  templates. The script runs it, agents read it, and `GET /api/deploy/flow`
+  serves it to the UI.
+- `launchpad.py` is the script, standalone (stdlib plus `utils.commands`):
+  `check` reads files only, and `preflight`, `deploy`, `watch`, `apps`, `link`
+  and `unlink` do every GitHub and Launchpad call, emitting JSON events. It
+  calls the `xo-launchpad` CLI pinned in `requirements.txt`, from this
+  Python's own environment, never from PATH.
+- `runs.py` runs the script for the server (one deploy per project, its events
+  replayed to every viewer as server-sent events) and `agent.py` opens a
+  "Deploy to Launchpad" project thread briefed from flow.json.
+- `API.md` is the HTTP contract of `routers/cowork_agent/bff/deploy.py`
+  (`/api/deploy/*`).
+
+Credentials go only to the script, and from it to Launchpad: the script's
+environment is built from scratch with the Space's `XO_API_KEY` and a GitHub token: the one saved in
+Connections, else this machine's own `gh` login (`gh auth token`), else
+`GH_TOKEN`/`GITHUB_TOKEN` in the Space's environment. The Launchpad is the one
+`XO_LAUNCHPAD_URL` names in the Space's `.env`, never `CHAT_API_BASE_URL` and
+never a default: unset, a deploy stops with `launchpad_url_missing`. It must
+belong to the XO that issued the Space's key, since Launchpad checks keys with
+its own Clerk instance (another one answers 401 "API Key not found"). Git
+gets the token through `GIT_CONFIG_*` variables, never a URL or `.git/config`,
+and the app's environment values arrive on the script's stdin. An agent
+never deploys: the bundled `xo-deploy` skill and the thread's brief let it
+prepare only the Dockerfile, the port and `deploy.json`.
+
+`deploy.json` sits at the project root, committed. It is a pointer (app id,
+slug, URL, workflow, repo, port, health path, machine size, disk, env names),
+never a secret. The size and the disk are chosen when the app is created
+(`GET /api/deploy/sizes` lists the sizes); the size
+is fixed after that and the disk can only grow. The repo rule
+is: deploy.json's repo; else a `launchpad` remote from an earlier deploy;
+else origin, only when the user administers it; else a new private
+`<user>/<project>` repo, created once the owner agrees and added as the
+`launchpad` remote. origin is never changed.
+
+Tests: `tests/test_launchpad_check.py`, plus `tests/test_launchpad_deploy.py` and
+`tests/test_launchpad_routes.py`. The last two run the real script and git
+against a fake GitHub and a fake xo-launchpad (`tests/launchpad_kit.py`).
