@@ -15,23 +15,28 @@
   it. ``decision``: the decision model classifies it and routes it on the
   coordinator's behalf through the comms tools; whatever it doesn't route
   goes to the coordinator with a note saying why. ``off``: refused.
+* **Tagged projects** (``@name`` in the Workspace chat): XO forwards the
+  message to each of them itself, in either mode and with no model asked,
+  then the coordinator gets it with a note saying who has it, and replies.
 
 The message, its event and its wake are one transaction (ch 08 §3); with a
-decision model, the wake's place is taken by a pending ``router_decisions``
-row, settled when the model's routing is done, and handed to the
-coordinator at boot if a restart cut it short. A retried POST with the same
-``client_id`` stores one message and routes it once. Posting into a project
-or a thread skips the levels above it.
+decision model or tags, the wake's place is taken by a pending
+``router_decisions`` row, settled when the routing is done. At boot, one a
+restart cut short is finished: a model's goes to the coordinator, and tags
+are forwarded to the projects still without the message. A retried POST with
+the same ``client_id`` stores one message and routes it once. Posting into a
+project or a thread skips the levels above it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from services.cowork_agent.storm.chats import ChatRefused, Chats, describe_project, project_folders, router, rows
-from services.cowork_agent.storm.chats import attachments, deletion, envelope
+from services.cowork_agent.storm.chats import attachments, deletion, envelope, tags
 from services.cowork_agent.storm.comms import calls
 from services.cowork_agent.storm.comms.handlers import HANDLERS
 from services.cowork_agent.storm.control import founder
@@ -44,6 +49,14 @@ log = logging.getLogger(__name__)
 OWNER = "owner"
 #: What the timeline says when a message reached no one.
 UNDELIVERED = "This message reached no one: {why}. Send it again once that is fixed."
+#: The same when the projects it tagged have it, but the coordinator can't reply.
+UNANSWERED = "This message reached {projects}, but the Workspace coordinator can't reply: {why}."
+#: Who routed a message whose tags XO followed (``router_decisions.decided_by``).
+TAGS = "tags"
+#: What the coordinator reads with a message whose tags XO followed.
+FORWARDED = ("The owner tagged projects, and XO has already sent this message to {projects}. Their outcomes come back "
+             "to you. Reply to the owner here once, and don't forward it to them again.")
+NOT_FORWARDED = "XO could not send it to {project}: {why}"
 #: What a decision model sends a thread it starts (ch 11 §7.1).
 ROUTED_BRIEF = "Routed by {provider}: the owner's message is attached; do what it asks."
 
@@ -172,6 +185,9 @@ async def _to_timeline(chats: Chats, chat: Mapping[str, Any], *, text: str, clie
     if routing["mode"] == router.OFF:
         raise router.RouterRefused("router_off", "The router is off, so this chat takes no new messages. Turn it on "
                                                  "with PUT /api/chat/router.", status=409)
+    names = await asyncio.to_thread(tags.project_names) if chat["kind"] == rows.WORKSPACE and "@" in text else {}
+    tagged = tags.tagged(text, names)
+    router_of = TAGS if tagged else routing["decision_model"] if routing["mode"] == router.DECISION else None
     stored: dict[str, Any] = {}
     pending: list[str] = []
 
@@ -184,14 +200,16 @@ async def _to_timeline(chats: Chats, chat: Mapping[str, Any], *, text: str, clie
         stored.update(rows.add_message(w, chat_id=chat["id"], author_kind="owner", author_id=OWNER, text=text,
                                        client_id=client_id, extra=extra))
         founder.own_message(w, ("coordinator", chat["id"]))
-        if routing["mode"] == router.DECISION:
-            pending.append(router.record(w, chat_id=chat["id"], message_id=stored["id"],
-                                         decided_by=routing["decision_model"], route=router.PENDING))
-    if routing["mode"] == router.DECISION:
+        if router_of:
+            route = {**router.PENDING, "tagged": tagged} if tagged else router.PENDING
+            pending.append(router.record(w, chat_id=chat["id"], message_id=stored["id"], decided_by=router_of,
+                                         route=route))
+    if router_of:
         await engine.write(store)
         if pending:
-            chats.spawn(_route_with_model(chats, chat, dict(stored), routing, pending[0], typed=text),
-                        f"route:{stored['id']}")
+            work = _forward_tagged(chats, chat, dict(stored), tagged, pending[0], typed=text) if tagged else \
+                _route_with_model(chats, chat, dict(stored), routing, pending[0], typed=text)
+            chats.spawn(work, f"route:{stored['id']}")
         return stored
     await to_coordinator(chats, chat, stored, also=store, typed=text)
     return stored
@@ -235,17 +253,22 @@ async def as_coordinator(chats: Chats, chat: Mapping[str, Any], decision: str, t
 
 async def recover(chats: Chats) -> None:
     """At boot: a decision model's routing a restart cut short goes to the
-    coordinator, with what it had done already (its hops point to it)."""
+    coordinator, with what it had done already (its hops point to it); a
+    tagged message's is finished."""
     engine = chats.engine
     cut = await engine.store.read(lambda conn: conn.execute(
-        "SELECT d.id, d.chat_id, d.decided_by, d.message_id, (SELECT count(*) FROM hops h WHERE h.cause = d.id) "
-        "FROM router_decisions d WHERE json_extract(d.route, '$.pending') ORDER BY d.created_at").fetchall())
-    for decision, chat_id, provider, message_id, hops in cut:
+        "SELECT d.id, d.chat_id, d.decided_by, d.message_id, (SELECT count(*) FROM hops h WHERE h.cause = d.id), "
+        "json_extract(d.route, '$.tagged') FROM router_decisions d WHERE json_extract(d.route, '$.pending') "
+        "ORDER BY d.created_at").fetchall())
+    for decision, chat_id, provider, message_id, hops, tagged in cut:
         try:
             chat = await chats.chat(chat_id)
             message = await engine.store.read(lambda conn: rows.get_message(conn, message_id))
         except Exception:  # noqa: BLE001 - one chat's failure must not keep the others' messages back
             log.exception("storm chats: message %s, cut short by a restart, can't be read", message_id)
+            continue
+        if tagged:
+            await _forward_tagged(chats, chat, message, json.loads(tagged), decision)
             continue
         route = {"provider": provider, "actions": [], "escalated_from": provider,
                  "reasons": ["the server restarted while it routed this message"]}
@@ -254,6 +277,38 @@ async def recover(chats: Chats) -> None:
         await hand_over(chats, chat, message, decision, route,
                         note=f"The server restarted while the {provider} decision model was routing this "
                              f"message{done}.")
+
+
+async def _forward_tagged(chats: Chats, chat: Mapping[str, Any], message: Mapping[str, Any], tagged: Sequence[str],
+                          decision: str, *, typed: str | None = None) -> None:
+    """Forward the owner's message to each project it tags, then wake the
+    coordinator with who has it and who couldn't. One project's failure keeps
+    it from no other. Who has it is read from the hops this ``decision``
+    caused, so a restart part-way forwards to the others only."""
+    def reached(conn) -> set[str]:
+        return {name for (name,) in conn.execute("SELECT c.project_name FROM hops h JOIN chats c ON c.id = h.chat_id "
+                                                 "WHERE h.cause = ?", (decision,))}
+    already = await chats.engine.store.read(reached)
+    waiting = [name for name in tagged if name not in already]
+    results = await asyncio.gather(*(_forward(chats, chat, message, decision, name, tagged) for name in waiting),
+                                   return_exceptions=True)
+    have = await chats.engine.store.read(reached)
+    got = [name for name in tagged if name in have]
+    failed = [NOT_FORWARDED.format(project=name, why=getattr(result, "message", None) or type(result).__name__)
+              for name, result in zip(waiting, results) if name not in have]
+    route = {"provider": TAGS, "actions": [{"kind": "forward", "project": name} for name in got], "reasons": failed}
+    note = " ".join([*([FORWARDED.format(projects=", ".join(got))] if got else []), *failed])
+    await hand_over(chats, chat, message, decision, route, note=note, typed=typed, reached=got)
+
+
+async def _forward(chats: Chats, chat: Mapping[str, Any], message: Mapping[str, Any], decision: str, name: str,
+                   among: Sequence[str]) -> None:
+    """Forward the owner's message to the project ``name``, one ``among``
+    those that get it."""
+    scope = (f"The owner's message concerns several projects ({', '.join(among)}); each got the same message. "
+             "Act only on the part that concerns this project.") if len(among) > 1 else None
+    await as_coordinator(chats, chat, decision, "forward_to_project", project=name,
+                         context_message_ids=[message["id"]], **({"note": scope} if scope else {}))
 
 
 async def _route_with_model(chats: Chats, chat: Mapping[str, Any], message: Mapping[str, Any],
@@ -309,12 +364,14 @@ async def _thread_catalog(chats: Chats) -> Catalog | None:
 
 
 async def hand_over(chats: Chats, chat: Mapping[str, Any], message: Mapping[str, Any], decision: str,
-                    route: dict[str, Any], *, note: str, typed: str | None = None) -> None:
+                    route: dict[str, Any], *, note: str, typed: str | None = None,
+                    reached: Sequence[str] = ()) -> None:
     """Settle the decision and wake the coordinator with the message, in one
     transaction. When the coordinator can't take it (it can't start), the
     decision says so and the timeline tells the person (the POST answered
-    long ago). After a restart (``recover``) only the stored row is left, so
-    the coordinator reads it redacted."""
+    long ago), naming the projects it ``reached``. After a restart
+    (``recover``) only the stored row is left, so the coordinator reads it
+    redacted."""
     try:
         await to_coordinator(chats, chat, message, also=lambda w: router.settle(w, decision, route), note=note,
                              typed=typed)
@@ -322,11 +379,13 @@ async def hand_over(chats: Chats, chat: Mapping[str, Any], message: Mapping[str,
         log.exception("storm chats: handing message %s to its coordinator failed", message["id"])
         why = getattr(exc, "message", None) or type(exc).__name__
         route["reasons"].append(f"the coordinator could not take it: {why}")
+        why = why.rstrip(".")
+        said = UNANSWERED.format(projects=", ".join(reached), why=why) if reached else UNDELIVERED.format(why=why)
 
         def say(w: Writes) -> None:
             router.settle(w, decision, route)
             rows.add_message(w, chat_id=chat["id"], author_kind="system", author_id="xo",
-                             text=UNDELIVERED.format(why=why.rstrip(".")), reply_to=message["id"])
+                             text=said, reply_to=message["id"])
         await chats.engine.write(say)
 
 
@@ -338,11 +397,8 @@ async def _apply(chats: Chats, chat: Mapping[str, Any], message: Mapping[str, An
     provider = route["provider"]
     if chat["kind"] == rows.WORKSPACE:
         names = [a["project"] for a in actions]
-        scope = (f"The owner's message concerns several projects ({', '.join(names)}); each got the same message. "
-                 "Act only on the part that concerns this project.") if len(names) > 1 else None
         for name in names:
-            await as_coordinator(chats, chat, decision, "forward_to_project", project=name,
-                                 context_message_ids=[message["id"]], **({"note": scope} if scope else {}))
+            await _forward(chats, chat, message, decision, name, names)
         await as_coordinator(chats, chat, decision, "post_message", text=f"Sent to {', '.join(names)}.")
         return True
     action = actions[0]
