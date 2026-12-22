@@ -139,6 +139,7 @@ class AcpSession:
         self._events = asyncio.Queue()
         self._task = None
         self._turn = None
+        self._ending = False                # the CLI ended the turn, and the session isn't idle yet
         self._text = []
         self._denied = set()
         self._open_tools = set()
@@ -451,7 +452,8 @@ class AcpSession:
         if self.state in ("running", "waiting_host") and self._dialect.steer and not msg.images:
             # A message sent mid-turn joins the running turn when the CLI takes one (``steer``).
             text = "\n\n".join(part for part in (msg.context, msg.text) if part)
-            if await self._dialect.steer(self, text):
+            # A turn it has ended takes nothing more: nothing would read the message.
+            if not self._ending and await self._dialect.steer(self, text):
                 return self._turn
             # Not taken: the message waits for this turn's end (the engine admits it then), never lost.
             raise c.RuntimeFailure("protocol", "The CLI didn't take the message mid-turn; it waits for the turn's end",
@@ -515,6 +517,7 @@ class AcpSession:
                            fatal=True, retryable=True)
             self._emit(c.TurnFinished, status="failed", error=str(exc))
         finally:
+            self._ending = True
             for task in self._reviews:
                 task.cancel()
             for key in self._open_tools:
@@ -524,6 +527,7 @@ class AcpSession:
                 await self._check_login()     # before its idle: the engine marks the recycle first
             self._emit(c.SessionIdle)
             self._turn = None
+            self._ending = False
             if self.state in ("running", "waiting_host"):
                 self.state = "idle"
 

@@ -334,6 +334,30 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.state, "running")
         self.assertEqual(len(cli.calls), 1)
 
+    async def test_a_message_sent_once_the_cli_ended_the_turn_is_refused_not_joined_to_it(self):
+        """Between a turn's end and its idle the session checks the login. A message joined to the turn
+        there was credited to a turn that had ended: nothing read it, and the engine counted it handled."""
+        cli, session = await self.open("grok_build")
+        await session.send(c.UserInput(text="go"))
+        await self.settle()
+        checked, check = asyncio.Event(), session._check_login
+        self.addCleanup(checked.set)
+
+        async def slow_at_the_end():
+            if asyncio.current_task() is session._task:
+                await checked.wait()
+            return await check()
+        session._check_login = slow_at_the_end
+        cli.finish()
+        await self.events(session, c.TurnFinished)
+        with self.assertRaises(c.RuntimeFailure) as failed:
+            await session.send(c.UserInput(text="and this"))
+        self.assertTrue(failed.exception.retryable)      # the engine keeps it for the turn's end
+        self.assertEqual(cli.calls, [])
+        checked.set()
+        await self.events(session, c.SessionIdle)
+        self.assertTrue(await session.send(c.UserInput(text="and this")))
+
     async def test_the_cli_s_current_model_is_reported_when_xo_chose_none(self):
         _cli, session = await self.open(models={"currentModelId": "grok-4.7", "availableModels": []})
         started = await self.events(session, c.SessionStarted)
