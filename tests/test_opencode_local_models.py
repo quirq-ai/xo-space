@@ -218,6 +218,7 @@ def test_server_dies_mid_turn_names_the_fix(monkeypatch, home):
                 async for event in session.events():
                     if isinstance(event, c.TurnFinished):
                         out.append(event)
+                    elif isinstance(event, c.SessionIdle):      # only now does it take the next message
                         break
             servers.by_port = up().by_port
         return out
