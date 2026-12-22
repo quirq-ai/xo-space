@@ -509,6 +509,26 @@ class AskAgentTests(CommsTestCase):
                          {"chat_id": self.chat["id"], "thread_ts": later["thread_ts"], "already": True})
 
 
+class ArtifactTests(CommsTestCase):
+    async def test_a_finished_deploys_address_is_an_artifact_of_the_projects_chat(self) -> None:
+        await self.boot()
+        chat = await self.project("demo")
+
+        async def finish(kind: str, url: str) -> None:
+            process = mock.MagicMock(wait=mock.AsyncMock(return_value=0))
+            process.lines.return_value.__aiter__.return_value = [
+                json.dumps({"type": "done", "url": url, "app": {"id": "a1", "name": "demo-app"}})]
+            await runs._pump(runs.Run(id=kind, project="demo", kind=kind, started_at="t", process=process))
+        try:
+            await finish("deploy", "https://demo.example/")
+            await finish("watch", "https://watched.example/")
+        finally:
+            runs._last.clear()
+            runs._last_watch.clear()
+        self.assertEqual(self.rows("SELECT chat_id, kind, source, url, title FROM made"),
+                         [(chat["id"], "link", "deploy", "https://demo.example/", "demo-app")])
+
+
 class BriefTests(unittest.TestCase):
     def test_the_brief_carries_the_rules_and_the_check(self) -> None:
         root = temp_root()

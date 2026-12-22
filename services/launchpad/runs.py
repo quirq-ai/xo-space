@@ -346,6 +346,20 @@ async def _pump(run_: Run) -> None:
         outcome = run_.outcome or {}
         log.info("launchpad: %s %s finished: %s %s", run_.kind, run_.project, outcome.get("type"),
                  outcome.get("code") or "")
+    if run_.kind == "deploy" and outcome.get("type") == "done" and outcome.get("url"):
+        await _record_artifact(run_.project, outcome["url"], (outcome.get("app") or {}).get("name"))
+
+
+async def _record_artifact(project: str, url: str, name: str | None) -> None:
+    """The deployed app's address as an artifact of the project's chat. The
+    deploy is done either way: a failure is only logged."""
+    from services.cowork_agent.storm import chats as storm_chats, made
+    try:
+        chats = storm_chats.current()
+        chat = await chats.project(project)
+        await chats.engine.write(lambda w: made.record_deploy(w, chat["id"], url, name))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("launchpad: %s is deployed, but its address wasn't recorded as an artifact: %s", project, exc)
 
 
 async def start_deploy(name: str, options: dict[str, Any], env_values: dict[str, str]) -> tuple[Run, bool]:
