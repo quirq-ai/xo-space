@@ -352,7 +352,7 @@ class SchemaThreeTests(_Temp):
                     migrated.execute("UPDATE sessions SET retired_reason = 'tired' WHERE id = 'cse_thread000000'")
 
     async def test_a_store_at_3_passes_the_structure_check_and_reopens(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
         migrated = self.older_store(2)
         for path in (self.db, migrated):
             with self.subTest(path.name):
@@ -621,6 +621,31 @@ class SchemaThirteenTests(_Temp):
                           ("deny_unasked", '["edit"]'), ("deny_unasked", '["edit"]')])
         with self.assertRaises(sqlite3.IntegrityError):
             conn.execute("UPDATE intelligence SET permissions = 'auto_xo' WHERE scope_id = 'chat_1'")
+
+
+
+class SchemaFourteenTests(_Temp):
+    """Schema 14: a result's files are made rows (``result``) and a gone file says when (``gone_at``)."""
+
+    async def test_a_store_at_13_keeps_its_made_rows_and_takes_results(self) -> None:
+        path = SchemaThreeTests.older_store(self, 13)
+        conn = sqlite3.connect(path)
+        conn.execute("INSERT INTO chats (id, kind, project_pid, created_at) VALUES ('chat_1', 'project', 'p', 't')")
+        conn.execute("INSERT INTO made (id, seq, chat_id, kind, source, path, name, created_at, updated_at, pinned_at) "
+                     "VALUES ('made_1', 3, 'chat_1', 'file', 'write', '/p/a.md', 'a.md', 't1', 't2', 't3')")
+        conn.commit()
+        conn.close()
+        await (await Store.open(path)).close()
+        conn = sqlite3.connect(path)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+        self.assertIsNone(db._structure_difference(conn))
+        self.assertEqual(conn.execute("SELECT source, updated_at, pinned_at, gone_at FROM made").fetchall(),
+                         [("write", "t2", "t3", None)])
+        conn.execute("UPDATE made SET source = 'result', gone_at = 't4'")
+        conn.execute("UPDATE made SET source = 'deploy'")
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("UPDATE made SET source = 'guess'")
 
 
 if __name__ == "__main__":

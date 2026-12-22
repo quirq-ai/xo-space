@@ -3,7 +3,7 @@
 -- Its schema must match services/cowork_agent/storm/store/schema.sql exactly:
 -- tests/test_storm_store.py fails until both agree.
 
-PRAGMA user_version = 13;
+PRAGMA user_version = 14;
 BEGIN;
 
 -- Storm's store, schema version 4 (design ch 08 §2, with the columns chapters
@@ -145,7 +145,7 @@ CREATE TABLE made (
     message_id TEXT,
     turn_id    TEXT,
     kind       TEXT NOT NULL CHECK (kind IN ('file', 'image', 'link', 'branch')),
-    source     TEXT NOT NULL CHECK (source IN ('share', 'write', 'reply', 'branch')),
+    source     TEXT NOT NULL CHECK (source IN ('share', 'result', 'deploy', 'write', 'reply', 'branch')),
     path       TEXT,
     url        TEXT,
     name       TEXT NOT NULL,
@@ -156,6 +156,7 @@ CREATE TABLE made (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     pinned_at  TEXT,
+    gone_at    TEXT,
     CHECK ((kind = 'link') = (url IS NOT NULL)),
     CHECK (kind NOT IN ('file', 'image') OR path IS NOT NULL)
 );

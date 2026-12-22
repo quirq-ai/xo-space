@@ -1,4 +1,12 @@
-"""What a chat's threads made (shared or written files, reply links, branches), one ``made`` row each."""
+"""What a chat's threads handed the owner on purpose, one ``made`` row each.
+
+An artifact is what a thread deliberately produced for the owner: a file or
+link it shared (``share_files``) or listed as its result (``submit_result``),
+and the address of an app once it is deployed (``record_deploy``).
+Nothing is inferred from what a tool wrote or a reply mentioned, and code is
+never an artifact (``is_code``): not a source or config file, not a commit or
+a branch. Rows from before that rule (``write``, ``reply``, ``branch``) are
+kept but not listed."""
 
 from __future__ import annotations
 
@@ -16,6 +24,7 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 from services.cowork_agent import project_layout
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.storm.engine import Engine, Writes
+from services.cowork_agent.storm.engine.ports import iso as clock_iso
 from services.cowork_agent.storm.store import StoredEvent
 from services.cowork_agent.storm.worktrees import trees
 from services.errors import ServiceError
@@ -28,14 +37,28 @@ log = logging.getLogger(__name__)
 #: Under a project's ``.xo/``: the copies of what removed worktrees shared.
 MADE_DIRNAME = "made"
 GITIGNORE_TEXT = "# XO Space: copies of what threads shared, kept out of git\n*\n"
-#: The tool kinds whose successful calls made a file.
+#: The tool kinds whose successful calls wrote a file (for ``after_turn``).
 WRITE_KINDS = ("create_file", "edit_file")
+#: The sources a person's list shows: what a thread handed over on purpose.
+LISTED_SOURCES = ("share", "result", "deploy")
+#: A gone file (``gone_at``) leaves the list this long after, unless pinned.
+GONE_KEPT_DAYS = 30
+#: Code, by file name: never an artifact, even shared or submitted. HTML is a
+#: page, and Markdown, PDF, images and data are documents, not code.
+CODE_SUFFIXES = frozenset({
+    ".py", ".pyi", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt", ".swift", ".rb",
+    ".php", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".sh", ".bash", ".zsh", ".ps1", ".lua", ".sql", ".css",
+    ".scss", ".sass", ".less", ".vue", ".svelte", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".lock",
+    ".env"})
+CODE_NAMES = frozenset({"dockerfile", "makefile", "containerfile", "justfile", "procfile", "gemfile",
+                        "rakefile", "package.json", "package-lock.json", "tsconfig.json", "pyproject.toml"})
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"})
 #: A file larger than this isn't copied when its worktree goes.
 COPY_MAX_BYTES = 50 * 1024 * 1024
 #: Path segments whose files are never Made: git's, XO's own records, and
 #: what a build or install recreates.
 SKIPPED_SEGMENTS = frozenset({".git", "node_modules", "__pycache__", ".venv", ".pytest_cache"})
-#: The links one message adds at most.
+#: The links one summary yields at most (the old-records backfill).
 MAX_LINKS = 20
 DEFAULT_LIMIT = 100
 MAX_LIMIT = 500
@@ -44,7 +67,7 @@ _MD_LINK = re.compile(r"\[([^\]\n]{1,200})\]\((https?://[^\s)]+)\)")
 _URL = re.compile(r"https?://[^\s<>()\[\]\"'`]+")
 _TRAILING = ".,;:!?*_~'\""
 _COLUMNS = ("id, seq, chat_id, thread_ts, message_id, turn_id, kind, source, path, url, name, title, mime, bytes, "
-            "copy_path, created_at, updated_at, pinned_at")
+            "copy_path, created_at, updated_at, pinned_at, gone_at")
 
 _running: "Made | None" = None
 
@@ -71,6 +94,17 @@ def shared_path(folder: str | Path, path: str) -> Path:
 def file_id(chat_id: str, path: str | Path) -> str:
     """The Made item of a file at ``path`` (absolute, normalized)."""
     return item_id(chat_id, "file", str(path))
+
+
+def link_id(chat_id: str, url: str) -> str:
+    """The Made item of a link."""
+    return item_id(chat_id, "link", url)
+
+
+def is_code(name: str) -> bool:
+    """Whether a file is code by its name: never an artifact."""
+    lower = name.lower()
+    return lower in CODE_NAMES or any(lower.endswith(suffix) for suffix in CODE_SUFFIXES)
 
 
 def _file_kind(name: str, mime: str | None) -> tuple[str, str]:
@@ -117,6 +151,7 @@ class Made:
         self.engine = engine
         engine.subscribe(self)
         _running = self
+        self._spawn("", self._backfill())
 
     async def stop(self) -> None:
         global _running
@@ -138,10 +173,6 @@ class Made:
                 self._spawn(event.chat_id, self._shared(event))
             elif event.type == "turn.finished" and event.turn_id and event.session_id:
                 self._spawn(event.chat_id, self._turn_wrote(event))
-            elif event.type == "message" and event.data.get("author_kind") == "agent":
-                self._spawn(event.chat_id, self._linked(event))
-            elif event.type == "thread.git" and event.thread_ts:
-                self._spawn(event.chat_id, self._branch(event))
 
     def ephemeral(self, event: c.Event, epoch: int) -> None:
         """Nothing live matters here."""
@@ -153,9 +184,13 @@ class Made:
             if not isinstance(f, Mapping) or not f.get("path") or not folder.is_absolute():
                 continue
             path = shared_path(folder, f["path"])
+            if is_code(path.name):
+                continue
             kind, mime = _file_kind(path.name, f.get("type"))
             items.append({"kind": kind, "source": "share", "path": str(path), "name": f.get("name") or path.name,
                           "title": f.get("title"), "mime": mime, "bytes": f.get("bytes")})
+        items += [_link_item(link["url"], link.get("title"), "share") for link in event.data.get("links") or []
+                  if isinstance(link, Mapping) and link.get("url")]
         await self._record(event, items, turn_id=event.turn_id)
 
     async def _turn_wrote(self, event: StoredEvent) -> None:
@@ -177,9 +212,8 @@ class Made:
             return cwd, steps, reply
         cwd, steps, reply = await engine.store.read(read)
         started: dict[str, tuple[str, str]] = {}
-        items: dict[str, dict[str, Any]] = {}
         wrote: dict[str, tuple[Path, str]] = {}
-        for type_, call_id, kind, target, status, size in steps:
+        for type_, call_id, kind, target, status, _size in steps:
             if type_ == "step.tool":
                 if kind in WRITE_KINDS and target:
                     started[call_id] = (kind, target)
@@ -193,9 +227,6 @@ class Made:
             path = Path(os.path.normpath(path))
             if _skipped(path):
                 continue
-            file_kind, mime = _file_kind(path.name, None)
-            items[str(path)] = {"kind": file_kind, "source": "write", "path": str(path), "name": path.name,
-                                "mime": mime, "bytes": size}
             if str(path) not in wrote or started[call_id][0] == "create_file":
                 wrote[str(path)] = (path, started[call_id][0])
         message_id = reply[0] if reply else None
@@ -203,28 +234,8 @@ class Made:
             task = asyncio.ensure_future(_hooked(hook, event, list(wrote.values()), message_id))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
-        await self._record(event, list(items.values()), turn_id=event.turn_id, message_id=message_id,
-                           tie_turn=True)
-
-    async def _linked(self, event: StoredEvent) -> None:
-        found = links(event.data.get("text") or "")
-        if not found:
-            return
-        engine = self._engine()
-        session = event.data.get("author_session_id")
-        turn = await engine.store.read(lambda conn: conn.execute(
-            "SELECT id FROM turns WHERE session_id = ? AND status = 'running' ORDER BY started_at DESC LIMIT 1",
-            (session,)).fetchone()) if session else None
-        items = [{"kind": "link", "source": "reply", "url": url, "name": name[:300], "mime": None, "bytes": None}
-                 for url, name in found]
-        await self._record(event, items, turn_id=turn[0] if turn else None, message_id=event.data.get("id"))
-
-    async def _branch(self, event: StoredEvent) -> None:
-        git = event.data.get("git") or {}
-        if not git.get("branch") or not git.get("commits"):
-            return
-        await self._record(event, [{"kind": "branch", "source": "branch", "name": git["branch"], "mime": None,
-                                    "bytes": None}])
+        # The files themselves aren't artifacts; what the turn shared before its reply now points at the reply.
+        await self._record(event, [], turn_id=event.turn_id, message_id=message_id, tie_turn=True)
 
     # ── writing rows ─────────────────────────────────────────────────────
 
@@ -232,52 +243,53 @@ class Made:
                       message_id: str | None = None, tie_turn: bool = False) -> None:
         if not items and not (tie_turn and message_id):
             return
-        chat_id, thread_ts = event.chat_id, event.thread_ts
+        await self._engine().write(lambda w: write_items(w, event.chat_id, event.thread_ts, items, turn_id=turn_id,
+                                                         message_id=message_id, tie_turn=tie_turn))
+
+    async def _backfill(self) -> None:
+        """Once per start, idempotently: what threads listed in their results
+        before results were artifacts (``result_items``) becomes ``result``
+        rows, and a link a reply carried that its thread's result summary
+        names (not a loopback address) is promoted. No row's time changes."""
+        def read(conn) -> tuple[list[tuple], list[tuple]]:
+            submitted = conn.execute(
+                "SELECT k.chat_id, k.thread_ts, json_extract(s.spec, '$.cwd'), r.artifacts, r.summary, r.created_at "
+                "FROM results r JOIN tasks k ON k.id = r.task_id LEFT JOIN sessions s ON s.id = r.submitted_by "
+                "WHERE k.thread_ts IS NOT NULL ORDER BY r.created_at").fetchall()
+            linked = conn.execute("SELECT id, chat_id, thread_ts, url FROM made WHERE source = 'reply'").fetchall()
+            return submitted, linked
+        submitted, linked = await self._engine().store.read(read)
+        rows: dict[tuple[str, str], tuple[str, str | None, dict[str, Any]]] = {}
+        named: dict[tuple[str, str], set[str]] = {}
+        for chat_id, thread_ts, cwd, raw, summary, at in submitted:
+            named.setdefault((chat_id, thread_ts), set()).update(url for url, _ in links(summary or ""))
+            if not cwd:
+                continue
+            for item in result_items(cwd, json.loads(raw or "[]")):
+                key = (chat_id, _key_of(chat_id, item))
+                rows.setdefault(key, (at, thread_ts, item))
+        promote = [id_ for id_, chat_id, thread_ts, url in linked
+                   if url in named.get((chat_id, thread_ts), ()) and not _loopback(url)]
+        if not rows and not promote:
+            return
 
         def write(w: Writes) -> None:
-            if w.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone() is None:
-                return
-            seq = 0                         # the seq of this transaction's event, set once it is appended
-            changed: list[str] = []
-            for item in items:
-                key_kind, key = (("link", item["url"]) if item["kind"] == "link" else
-                                 ("branch", item["name"]) if item["kind"] == "branch" else ("file", item["path"]))
-                id_ = item_id(chat_id, key_kind, key)       # a file's is file_id(chat_id, path)
-                before = w.execute("SELECT source, message_id, turn_id, bytes, mime, title FROM made WHERE id = ?",
-                                   (id_,)).fetchone()
+            for (chat_id, id_), (at, thread_ts, item) in rows.items():
+                before = w.execute("SELECT source FROM made WHERE id = ?", (id_,)).fetchone()
                 if before is None:
-                    w.execute(
-                        f"INSERT INTO made ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, "
-                        "NULL)",
-                        (id_, seq, chat_id, thread_ts, message_id, turn_id, item["kind"], item["source"],
-                         item.get("path"), item.get("url"), item["name"], item.get("title"), item["mime"],
-                         item["bytes"], w.now, w.now))
-                    changed.append(id_)
-                    continue
-                source = "share" if "share" in (before[0], item["source"]) else item["source"]
-                after = (source, before[1] or message_id, turn_id or before[2],
-                         item["bytes"] if item["bytes"] is not None else before[3], item["mime"] or before[4],
-                         item.get("title") or before[5])
-                if after == tuple(before) and item["kind"] == "branch":
-                    continue                # a branch read again, unchanged: nothing new
-                w.execute("UPDATE made SET source = ?, message_id = ?, turn_id = ?, bytes = ?, mime = ?, title = ?, "
-                          "seq = ?, updated_at = ?, thread_ts = coalesce(thread_ts, ?) WHERE id = ?",
-                          (*after, seq, w.now, thread_ts, id_))
-                changed.append(id_)
-            if tie_turn and message_id:     # what the turn shared before its reply now points at the reply
-                for (id_,) in w.execute("SELECT id FROM made WHERE turn_id = ? AND message_id IS NULL",
-                                        (turn_id,)).fetchall():
-                    w.execute("UPDATE made SET message_id = ? WHERE id = ?", (message_id, id_))
-                    changed.append(id_)
-            if changed:
-                _announce(w, sorted(set(changed)), chat_id, thread_ts)
+                    if w.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone() is not None:
+                        _insert(w, id_, 0, chat_id, thread_ts, None, None, item, at)
+                elif before[0] not in LISTED_SOURCES:
+                    w.execute("UPDATE made SET source = 'result' WHERE id = ?", (id_,))
+            for id_ in promote:
+                w.execute("UPDATE made SET source = 'result' WHERE id = ? AND source = 'reply'", (id_,))
         await self._engine().write(write)
 
     # ── copies before a worktree goes ────────────────────────────────────
 
     async def before_removal(self, chat_id: str, thread_ts: str, tree: Path) -> None:
-        """Copy what the thread shared from ``tree`` to the project's
-        ``.xo/made/thread-<ts>/``; failures are logged, never raised (the
+        """Copy what the thread shared or submitted from ``tree`` to the
+        project's ``.xo/made/thread-<ts>/``; failures are logged, never raised (the
         removal goes on, and the item says it no longer exists)."""
         engine = self._engine()
         where = trees.thread_of(tree)
@@ -286,7 +298,8 @@ class Made:
         project = where[0]
         prefix = os.path.normpath(str(tree)) + os.sep
         rows = await engine.store.read(lambda conn: conn.execute(
-            "SELECT id, path FROM made WHERE chat_id = ? AND source = 'share' AND copy_path IS NULL AND path LIKE ? "
+            "SELECT id, path FROM made WHERE chat_id = ? AND source IN ('share', 'result') AND copy_path IS NULL "
+            "AND path LIKE ? "
             "ESCAPE '\\'", (chat_id, _like_prefix(prefix))).fetchall())
         copied: list[tuple[str, str]] = []
         for id_, path in rows:
@@ -311,25 +324,55 @@ class Made:
     async def listing(self, chat: Mapping[str, Any], *, since: str | None = None, before: str | None = None,
                       thread: str | None = None, pinned: bool | None = None,
                       limit: int = DEFAULT_LIMIT) -> list[dict[str, Any]]:
-        """The chat's items, the most recently made or touched first."""
+        """The chat's items, the most recently made or touched first: what
+        its threads shared or submitted, and anything pinned; a file gone
+        for ``GONE_KEPT_DAYS`` leaves it."""
         engine = self._engine()
         since, before = _when(since, "since"), _when(before, "before")
         limit = max(1, min(limit, MAX_LIMIT))
+        now = engine.clock.time()
+        gone_before = clock_iso(now - GONE_KEPT_DAYS * 86400)
 
         def read(conn) -> tuple[list[tuple], dict[str, dict]]:
             found = conn.execute(
                 f"SELECT {_COLUMNS} FROM made m WHERE chat_id = :chat AND (:thread IS NULL OR thread_ts = :thread) "
-                f"AND {_SHOWN} AND (:since IS NULL OR updated_at >= :since) "
+                f"AND {_SHOWN} AND (pinned_at IS NOT NULL OR (source IN {LISTED_SOURCES} "
+                "AND (gone_at IS NULL OR gone_at >= :gone_before))) AND (:since IS NULL OR updated_at >= :since) "
                 "AND (:before IS NULL OR updated_at < :before) "
                 "AND (:pinned IS NULL OR (pinned_at IS NOT NULL) = :pinned) "
                 "ORDER BY updated_at DESC, seq DESC LIMIT :limit",
                 {"chat": chat["id"], "thread": thread, "since": since, "before": before,
-                 "pinned": None if pinned is None else int(pinned), "limit": limit}).fetchall()
+                 "pinned": None if pinned is None else int(pinned), "limit": limit,
+                 "gone_before": gone_before}).fetchall()
             git = {t: json.loads(s) for t, s in conn.execute(
                 "SELECT thread_ts, state FROM thread_git WHERE chat_id = ?", (chat["id"],)).fetchall()}
             return found, git
         found, git = await engine.store.read(read)
-        return await asyncio.to_thread(lambda: [_located(_view(r), git) for r in found])
+        located = await asyncio.to_thread(lambda: [_located(_view(r), git) for r in found])
+        changed = [(i["id"], None if i["exists"] else clock_iso(now)) for i in located
+                   if i["kind"] in ("file", "image") and (i["gone_at"] is None) != i["exists"]]
+        if changed:                                 # a file found gone, or back: the list says so from now
+            def mark(w: Writes) -> None:
+                for id_, gone_at in changed:
+                    w.execute("UPDATE made SET gone_at = ? WHERE id = ?", (gone_at, id_))
+            await engine.write(mark)
+            when = dict(changed)
+            located = [{**i, "gone_at": when[i["id"]]} if i["id"] in when else i for i in located]
+        return located
+
+    async def remove(self, chat: Mapping[str, Any], made_id: str) -> dict[str, Any]:
+        """Take an item off the chat's list (the file itself stays); sharing
+        or submitting it again brings it back."""
+        def write(w: Writes) -> bool:
+            row = w.execute("SELECT thread_ts FROM made WHERE id = ? AND chat_id = ?", (made_id, chat["id"])).fetchone()
+            if row is None:
+                return False
+            w.execute("DELETE FROM made WHERE id = ?", (made_id,))
+            w.append(EVENT, {"items": [], "removed": [made_id]}, chat_id=chat["id"], thread_ts=row[0])
+            return True
+        if not await self._engine().write(write):
+            raise MadeRefused("made_not_found", f"This chat has no made item {made_id!r}.", status=404)
+        return {"removed": made_id}
 
     async def pin(self, chat: Mapping[str, Any], made_id: str, pinned: bool) -> dict[str, Any]:
         engine = self._engine()
@@ -371,6 +414,93 @@ class Made:
             log.error("storm made: recording what a thread made failed", exc_info=task.exception())
 
 
+def write_items(w: Writes, chat_id: str, thread_ts: str | None, items: list[dict[str, Any]], *,
+                turn_id: str | None = None, message_id: str | None = None, tie_turn: bool = False) -> list[str]:
+    """Record ``items`` as the chat's Made rows in ``w``'s transaction, with
+    one ``made`` event for what changed; returns the changed ids."""
+    if w.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone() is None:
+        return []
+    seq = 0                         # the seq of this transaction's event, set once it is appended
+    changed: list[str] = []
+    for item in items:
+        id_ = _key_of(chat_id, item)
+        before = w.execute("SELECT source, message_id, turn_id, bytes, mime, title FROM made WHERE id = ?",
+                           (id_,)).fetchone()
+        if before is None:
+            _insert(w, id_, seq, chat_id, thread_ts, message_id, turn_id, item, w.now)
+            changed.append(id_)
+            continue
+        source = max(before[0], item["source"], key=_RANK.get)    # shared beats submitted beats the old sources
+        after = (source, before[1] or message_id, turn_id or before[2],
+                 item["bytes"] if item["bytes"] is not None else before[3], item["mime"] or before[4],
+                 item.get("title") or before[5])
+        w.execute("UPDATE made SET source = ?, message_id = ?, turn_id = ?, bytes = ?, mime = ?, title = ?, "
+                  "seq = ?, updated_at = ?, gone_at = NULL, thread_ts = coalesce(thread_ts, ?) WHERE id = ?",
+                  (*after, seq, w.now, thread_ts, id_))
+        changed.append(id_)
+    if tie_turn and message_id:     # what the turn shared before its reply now points at the reply
+        for (id_,) in w.execute("SELECT id FROM made WHERE turn_id = ? AND message_id IS NULL",
+                                (turn_id,)).fetchall():
+            w.execute("UPDATE made SET message_id = ? WHERE id = ?", (message_id, id_))
+            changed.append(id_)
+    if changed:
+        _announce(w, sorted(set(changed)), chat_id, thread_ts)
+    return changed
+
+
+def result_items(cwd: str, artifacts: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The Made items of a result's artifacts (``submit_result``): its files
+    but code, and its links; a commit is never one."""
+    items = []
+    for artifact in artifacts:
+        if artifact.get("kind") == "file" and artifact.get("path"):
+            path = shared_path(cwd, artifact["path"])
+            if is_code(path.name):
+                continue
+            kind, mime = _file_kind(path.name, None)
+            items.append({"kind": kind, "source": "result", "path": str(path), "name": path.name, "mime": mime,
+                          "bytes": artifact.get("bytes")})
+        elif artifact.get("kind") == "link" and artifact.get("url"):
+            items.append(_link_item(artifact["url"], artifact.get("title"), "result"))
+    return items
+
+
+#: Which source a row keeps when it is recorded again.
+_RANK = {"share": 3, "deploy": 3, "result": 2, "write": 1, "reply": 1, "branch": 1}
+
+
+def record_deploy(w: Writes, chat_id: str, url: str, name: str | None = None, *,
+                  thread_ts: str | None = None) -> list[str]:
+    """A deployed app's live address (Launchpad's ``public_url``, else its
+    ``url``) as the chat's artifact, in ``w``'s transaction: what a deploy
+    hands over is always one, whoever pressed Deploy."""
+    return write_items(w, chat_id, thread_ts, [_link_item(url, name, "deploy")])
+
+
+def _link_item(url: str, title: str | None, source: str) -> dict[str, Any]:
+    return {"kind": "link", "source": source, "url": url, "name": (title or url)[:300], "title": title,
+            "mime": None, "bytes": None}
+
+
+def _key_of(chat_id: str, item: Mapping[str, Any]) -> str:
+    """An item's row id: a link's is its URL's, a branch's its name's, a file's its path's (``file_id``)."""
+    key_kind, key = (("link", item["url"]) if item["kind"] == "link" else
+                     ("branch", item["name"]) if item["kind"] == "branch" else ("file", item["path"]))
+    return item_id(chat_id, key_kind, key)
+
+
+def _insert(w: Writes, id_: str, seq: int, chat_id: str, thread_ts: str | None, message_id: str | None,
+            turn_id: str | None, item: Mapping[str, Any], at: str) -> None:
+    w.execute(f"INSERT INTO made ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL)",
+              (id_, seq, chat_id, thread_ts, message_id, turn_id, item["kind"], item["source"], item.get("path"),
+               item.get("url"), item["name"], item.get("title"), item["mime"], item["bytes"], at, at))
+
+
+def _loopback(url: str) -> bool:
+    host = re.sub(r"^https?://([^/?#]*@)?(\[[^\]]*\]|[^/:?#]*).*$", r"\2", url, flags=re.S).lower()
+    return host in LOOPBACK_HOSTS
+
+
 async def _hooked(hook, event: StoredEvent, wrote: list[tuple[Path, str]], message_id: str | None) -> None:
     try:
         await hook(event, wrote, message_id)
@@ -401,11 +531,11 @@ def _rows(conn, ids: Iterable[str]) -> list[tuple]:
 
 def _view(row: Sequence[Any]) -> dict[str, Any]:
     (id_, _seq, chat_id, thread_ts, message_id, turn_id, kind, source, path, url, name, title, mime, size, copy_path,
-     created_at, updated_at, pinned_at) = row
+     created_at, updated_at, pinned_at, gone_at) = row
     return {"id": id_, "chat_id": chat_id, "kind": kind, "source": source, "path": path, "url": url,
             "name": name, "title": title, "mime": mime, "bytes": size, "thread_ts": thread_ts, "message_id": message_id,
             "turn_id": turn_id, "copy_path": copy_path, "created_at": created_at, "updated_at": updated_at,
-            "pinned": pinned_at is not None, "pinned_at": pinned_at}
+            "pinned": pinned_at is not None, "pinned_at": pinned_at, "gone_at": gone_at}
 
 
 def _located(view: dict[str, Any], git: Mapping[str, dict]) -> dict[str, Any]:

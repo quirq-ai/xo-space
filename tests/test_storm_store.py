@@ -242,9 +242,9 @@ class SchemaTests(_Temp):
         self.db.parent.mkdir()
         load_sample(self.db, V1_SAMPLE)
         before = columns_of(self.db)
-        step = db.migrations.STEPS[2].replace("CREATE INDEX made_by_chat ON made (chat_id, updated_at);", "")
-        self.assertNotEqual(step, db.migrations.STEPS[2])
-        with patch.object(db.migrations, "STEPS", {**db.migrations.STEPS, 2: step}), \
+        step = db.migrations.STEPS[14].replace("CREATE INDEX made_by_chat ON made (chat_id, updated_at);", "")
+        self.assertNotEqual(step, db.migrations.STEPS[14])
+        with patch.object(db.migrations, "STEPS", {**db.migrations.STEPS, 14: step}), \
                 patch.object(db, "_refuse_unknown", lambda conn, path: 1):
             with self.assertRaises(StoreRefused) as caught:
                 await Store.open(self.db)

@@ -119,7 +119,7 @@ class FoldTests(unittest.TestCase):
         blocks = fold(t.events)
         self.assertEqual([b["type"] for b in blocks], ["answer", "shared_files"])
         self.assertEqual(blocks[1], {"id": f"{TURN}:files0", "type": "shared_files", "index": 1,
-                                     "header": "Shared 1 file", "files": files, "caption": "the report"})
+                                     "header": "Shared 1 file", "files": files, "links": [], "caption": "the report"})
         self.assertEqual(present(t.events), blocks)
 
     def test_text_is_narration_when_work_follows_and_the_answer_when_nothing_does(self) -> None:

@@ -149,6 +149,7 @@ def _short(text: str) -> str:
     return line if len(line) <= COMMAND_SHOWN else line[: COMMAND_SHOWN - 1] + "…"
 
 
-def shared_header(count: int) -> str:
+def shared_header(count: int, links: int = 0) -> str:
     """The shared-files block (ch 09 §2)."""
-    return f"Shared {count} file{'s' if count != 1 else ''}"
+    parts = [f"{n} {word}{'s' if n != 1 else ''}" for n, word in ((count, "file"), (links, "link")) if n]
+    return f"Shared {' and '.join(parts) or '0 files'}"

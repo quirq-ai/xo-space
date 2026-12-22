@@ -1,6 +1,7 @@
-"""What a chat's threads made (v2): shares, files a turn wrote, links in
-replies and branches become Made items, the person pins them, and what a
-thread shared is copied under .xo/made/ before its worktree goes."""
+"""What a chat's threads made: what they shared or submitted (but code)
+becomes Made items, never what a turn wrote, a reply linked or a branch;
+the person pins and removes them, a gone file says when, and what a thread
+handed over is copied under .xo/made/ before its worktree goes."""
 
 from __future__ import annotations
 
@@ -93,36 +94,75 @@ class MadeTests(CommsTestCase):
         (event,) = [json.loads(d) for (d,) in self.rows("SELECT data FROM events WHERE type = 'made'")]
         self.assertEqual({i["name"] for i in event["items"]}, {"notes.md", "chart.png"})
         (self.folder / "notes.md").unlink()
-        self.assertFalse({i["name"]: i for i in await self.listed()}["notes.md"]["exists"])
+        gone = {i["name"]: i for i in await self.listed()}["notes.md"]
+        self.assertEqual((gone["exists"], gone["gone_at"] is not None), (False, True))
+        (self.folder / "notes.md").write_text("# Back")
+        self.assertIsNone({i["name"]: i for i in await self.listed()}["notes.md"]["gone_at"])
+        removed = await self.http.delete(f"{self.url}/{notes['id']}")
+        self.assertEqual(removed.json(), {"removed": notes["id"]})
+        self.assertEqual([i["name"] for i in await self.listed()], ["chart.png"])
+        self.assertEqual((await self.http.delete(f"{self.url}/{notes['id']}")).status_code, 404)
 
-    async def test_a_turns_successful_writes_are_made_and_tied_to_its_reply(self) -> None:
+    async def test_shared_links_and_a_results_files_and_links_but_never_code(self) -> None:
         (self.folder / "app.py").write_text("print(1)\n")
-        turn_id = await self.turn([
-            ("step.tool", {"call_id": "c1", "tool": "Write", "kind": "create_file", "title": "Write app.py",
-                           "target": str(self.folder / "app.py")}),
-            ("step.tool_done", {"call_id": "c1", "status": "ok", "size": 9}),
-            ("step.tool", {"call_id": "c2", "tool": "Edit", "kind": "edit_file", "title": "Edit x",
-                           "target": "x.py"}),
-            ("step.tool_done", {"call_id": "c2", "status": "error"}),
-            ("step.tool", {"call_id": "c3", "tool": "Write", "kind": "create_file", "title": "Write",
-                           "target": "node_modules/pkg/index.js"}),
-            ("step.tool_done", {"call_id": "c3", "status": "ok"}),
-            ("step.tool", {"call_id": "c4", "tool": "Read", "kind": "read", "title": "Read", "target": "README"}),
-            ("step.tool_done", {"call_id": "c4", "status": "ok"}),
-        ])
-        reply = await self.call(self.thread_token, "reply", text="Wrote [the app](https://example.com/app).")
-        await self.end(turn_id)
+        (self.folder / "site.html").write_text("<p>hi</p>")
+        shared = await self.call(self.thread_token, "share_files", paths=["app.py"],
+                                 links=[{"url": "https://demo.example/", "title": "The demo"}])
+        self.assertEqual(shared["links"], [{"url": "https://demo.example/", "title": "The demo"}])
+        (event,) = [json.loads(d) for (d,) in self.rows("SELECT data FROM events WHERE type = 'share'")]
+        self.assertEqual(([f["made_id"] for f in event["files"]], event["links"][0]["made_id"]),
+                         ([None], made.link_id(self.chat["id"], "https://demo.example/")))
+        await self.call(self.thread_token, "submit_result", summary="Done.", artifacts=[
+            {"path": "site.html"}, {"path": "app.py"}, {"url": "https://docs.example/r", "title": "Report"}])
         items = {i["name"]: i for i in await self.listed()}
-        self.assertEqual(set(items), {"app.py", "the app"})
-        app_item, link = items["app.py"], items["the app"]
-        self.assertEqual((app_item["source"], app_item["turn_id"], app_item["message_id"], app_item["bytes"]),
-                         ("write", turn_id, reply["message_id"], 9))
-        self.assertEqual((link["kind"], link["url"], link["message_id"], link["turn_id"], link["exists"]),
-                         ("link", "https://example.com/app", reply["message_id"], turn_id, True))
-        # Shared later: one item, now a share.
-        await self.call(self.thread_token, "share_files", paths=["app.py"])
-        items = [i for i in await self.listed() if i["name"] == "app.py"]
-        self.assertEqual([(i["source"], i["message_id"]) for i in items], [("share", reply["message_id"])])
+        self.assertEqual({n: (i["kind"], i["source"]) for n, i in items.items()},
+                         {"The demo": ("link", "share"), "site.html": ("file", "result"),
+                          "Report": ("link", "result")})
+        await self.kit.engine.write(lambda w: made.record_deploy(w, self.chat["id"], "https://app.example/", "app"))
+        self.assertEqual({(i["name"], i["source"]) for i in await self.listed() if i["kind"] == "link"},
+                         {("The demo", "share"), ("Report", "result"), ("app", "deploy")})
+        self.assertIn("http(s) URL", await self.refused(self.thread_token, "share_files", links=[{"url": "ftp://x"}]))
+
+    async def test_writes_reply_links_and_branches_are_not_made(self) -> None:
+        (self.folder / "report.md").write_text("# R")
+        turn_id = await self.turn([
+            ("step.tool", {"call_id": "c1", "tool": "Write", "kind": "create_file", "title": "Write",
+                           "target": str(self.folder / "report.md")}),
+            ("step.tool_done", {"call_id": "c1", "status": "ok", "size": 3}),
+        ])
+        hooked = []
+        self.made.after_turn.append(lambda event, wrote, message_id: _note(hooked, wrote, message_id))
+        reply = await self.call(self.thread_token, "reply", text="See [docs](https://example.com/app).")
+        await self.end(turn_id)
+        git = {"branch": "xo/thread-abc123", "branch_exists": True, "commits": 2, "merged": False}
+        await self.kit.engine.write(lambda w: w.append("thread.git", {"ts": self.ts, "git": git},
+                                                       chat_id=self.chat["id"], thread_ts=self.ts))
+        self.assertEqual(await self.listed(), [])
+        await self.kit.until(lambda: hooked)
+        self.assertEqual(hooked, [([self.folder / "report.md"], reply["message_id"])])      # file versions still hear
+
+    async def test_old_results_and_their_summarys_links_are_backfilled_once(self) -> None:
+        (self.folder / "old.md").write_text("old")
+        link = made.link_id(self.chat["id"], "https://book.example/")
+
+        def old(w: Writes) -> None:
+            for id_, url in ((link, "https://book.example/"), ("made_local", "http://localhost:3000/")):
+                w.execute("INSERT INTO made (id, seq, chat_id, thread_ts, kind, source, url, name, created_at, "
+                          "updated_at) VALUES (?, 1, ?, ?, 'link', 'reply', ?, ?, 't', 't')",
+                          (id_, self.chat["id"], self.ts, url, url))
+        await self.kit.engine.write(old)
+        await self.call(self.thread_token, "submit_result", summary="Live at https://book.example/ and "
+                        "http://localhost:3000/.", artifacts=[{"path": "old.md"}])
+        await self.kit.engine.write(lambda w: w.execute("DELETE FROM made WHERE source = 'result'"))
+        await self.kit.engine.write(lambda w: w.execute("UPDATE made SET source = 'reply' WHERE id = ?", (link,)))
+        for _ in range(2):
+            again = Made()
+            again.start(self.kit.engine)
+            await self.kit.until(lambda: not again._tasks)
+            await again.stop()
+        self.made.start(self.kit.engine)
+        self.assertEqual(sorted((i["name"], i["source"]) for i in await self.listed()),
+                         [("https://book.example/", "result"), ("old.md", "result")])
 
     async def test_the_person_pins_and_lists_pinned_and_pages(self) -> None:
         for name in ("a.md", "b.md", "c.md"):
@@ -145,19 +185,6 @@ class MadeTests(CommsTestCase):
         self.assertEqual((missing.status_code, missing.json()["detail"]["code"]), (404, "made_not_found"))
         bad = await self.http.get(self.url, params={"since": "soon"})
         self.assertEqual((bad.status_code, bad.json()["detail"]["code"]), (400, "bad_since"))
-
-    async def test_a_thread_branch_with_commits_is_made_once(self) -> None:
-        git = {"branch": "xo/thread-abc123", "branch_exists": True, "commits": 2, "merged": False}
-        for _ in range(2):
-            await self.kit.engine.write(lambda w: w.append("thread.git", {"ts": self.ts, "git": git},
-                                                           chat_id=self.chat["id"], thread_ts=self.ts))
-        await self.kit.engine.write(lambda w: w.append("thread.git", {"ts": self.ts, "git": {**git, "commits": 0,
-                                                                                              "branch": "other"}},
-                                                       chat_id=self.chat["id"], thread_ts=self.ts))
-        (branch,) = await self.listed()
-        self.assertEqual((branch["kind"], branch["name"], branch["path"], branch["exists"]),
-                         ("branch", "xo/thread-abc123", None, False))       # no thread_git row: not known to exist
-        self.assertEqual(len(self.rows("SELECT 1 FROM events WHERE type = 'made'")), 1)
 
 
 @unittest.skipUnless(shutil.which("git"), "git is not installed")
@@ -183,10 +210,10 @@ class CopyOnRemovalTests(Case):
         await self.engine.write(lambda w: w.append("share", {"files": [
             {"path": "out/report.md", "name": "report.md", "type": "text/markdown", "bytes": 8}],
             "folder": str(tree)}, chat_id=CHAT, thread_ts=TS, session_id=sid))
-        await self.engine.write(lambda w: w.execute(       # written, never shared: not copied
-            "INSERT INTO made (id, seq, chat_id, thread_ts, kind, source, path, name, created_at, updated_at) "
-            "VALUES ('made_kept', 1, ?, ?, 'file', 'write', ?, 'kept.md', ?, ?)",
-            (CHAT, TS, str(tree / "kept.md"), w.now, w.now)))
+        await self.engine.write(lambda w: w.execute(       # written, never shared (pinned): not copied
+            "INSERT INTO made (id, seq, chat_id, thread_ts, kind, source, path, name, created_at, updated_at, "
+            "pinned_at) VALUES ('made_kept', 1, ?, ?, 'file', 'write', ?, 'kept.md', ?, ?, ?)",
+            (CHAT, TS, str(tree / "kept.md"), w.now, w.now, w.now)))
         await self.kit.until(lambda: not self.made._tasks)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://127.0.0.1") as http:
             refused = await http.delete(f"/api/chat/worktrees/{CHAT}/{TS}")
@@ -207,6 +234,10 @@ class CopyOnRemovalTests(Case):
 
     def sh_status(self) -> str:
         return sh(self.project, "status", "--porcelain", "--untracked-files=all")
+
+
+async def _note(into: list, wrote, message_id) -> None:
+    into.append(([path for path, _kind in wrote], message_id))
 
 
 if __name__ == "__main__":

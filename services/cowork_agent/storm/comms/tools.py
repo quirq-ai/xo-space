@@ -67,6 +67,7 @@ ASK_TITLE_MAX = 200
 WHY_MAX = 1000                  # an ask's why, a proposal's purpose
 CAPTION_MAX = 500
 SHARE_TITLE_MAX = 80            # a shared file's title, shown in place of its file name
+URL_MAX = 2000                  # a shared or submitted link
 #: What an ask's title is: the owner reads it as the headline.
 ASK_TITLE_HINT = ("In plain words: what will happen and why. Put an exact command or paths in detail.command / "
                   "detail.paths, not in the title.")
@@ -202,8 +203,11 @@ TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
                "coordinator reads at its next turn and in read_state. It wakes no one; when you need an answer, use "
                "ask.", _schema({"text": _t(LONG_TEXT_MAX)}, ("text",))),
     "submit_result": ("terminal", "Record what you delivered for your task, as you report it: a summary, and its "
-                      "artifacts, each a file in your working folder (path) or a commit (commit: a ref such as "
-                      "HEAD or a branch). XO takes each file's sha256 and each commit's sha itself, records them "
+                      "artifacts, each a file in your working folder (path), a link (url, with a short title) or a "
+                      "commit (commit: a ref such as HEAD or a branch). The files (but code) and links become the "
+                      "owner's artifacts: list what you made for them (a report, a page, a deployed address), not "
+                      "files you only edited or used along the way. XO takes each file's sha256 and each commit's "
+                      "sha itself, records them "
                       "with your agent, model and cost, marks your task done and wakes your coordinator. Reply in "
                       "your thread so the owner sees the result. In a scheduled run, found says whether it found "
                       "something the owner should see (true) or nothing new (false), and found_count, when the "
@@ -211,7 +215,8 @@ TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
                       _schema({"summary": _t(LONG_TEXT_MAX), "found": {"type": "boolean"},
                                "found_count": {"type": "integer", "minimum": 0},
                                "artifacts": {"type": "array", "maxItems": MAX_SHARED, "items": _schema(
-                                   {"path": _t(TEXT_MAX), "commit": _t(WORD_MAX)})}}, ("summary",))),
+                                   {"path": _t(TEXT_MAX), "url": _t(URL_MAX), "title": _t(SHARE_TITLE_MAX),
+                                    "commit": _t(WORD_MAX)})}}, ("summary",))),
     "ask": ("act", "Ask someone, which wakes them. to \"founder\" (the owner): a decision (approval), an answer "
             "(question) or something only they can do (action), with kind, title, why and detail; it returns at "
             "once with the item's id, and the answer arrives later as a new wake. With blocking false (the "
@@ -362,16 +367,19 @@ TOOLS: Mapping[str, tuple[str, str, dict[str, Any]]] = {
                     "label, description), its default effort and whether it is the runtime's default; "
                     "default_is_last_used says the runtime's default is the model it ran last.",
                     _schema({"agent": _t(WORD_MAX)})),
-    "share_files": ("act", "Show the owner files from your working folder. Pictures (PNG, JPEG, WebP, GIF) appear "
-                    "in the conversation as pictures, several as an album; other files as cards. Share the finished "
-                    "result rather than every draft, say in the caption what the pictures show, and give each file "
-                    "a short title in plain words (titles[i] names paths[i]): it is what the owner sees in place of "
-                    "the file name.",
+    "share_files": ("act", "Show the owner files from your working folder, or links (links: a deployed site, a "
+                    "running preview, a page published elsewhere). Pictures (PNG, JPEG, WebP, GIF) appear "
+                    "in the conversation as pictures, several as an album; other files and links as cards. What "
+                    "you share (but code) is the owner's artifacts, so share what you made for them. Share the "
+                    "finished result rather than every draft, say in the caption what the pictures show, and give "
+                    "each file a short title in plain words (titles[i] names paths[i]): it is what the owner sees "
+                    "in place of the file name.",
                     _schema({"paths": {"type": "array", "items": _S, "maxItems": MAX_SHARED},
                              "titles": {"type": "array", "items": _t(SHARE_TITLE_MAX), "maxItems": MAX_SHARED,
                                         "description": "One per path, in the same order; optional."},
-                             "caption": _t(CAPTION_MAX)},
-                            ("paths",))),
+                             "links": {"type": "array", "maxItems": MAX_SHARED, "items": _schema(
+                                 {"url": _t(URL_MAX), "title": _t(SHARE_TITLE_MAX)}, ("url",))},
+                             "caption": _t(CAPTION_MAX)})),
 }
 
 _JOBS = ("create_job", "list_jobs", "cancel_job")
