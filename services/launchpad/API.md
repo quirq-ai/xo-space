@@ -36,6 +36,12 @@ POST bodies are JSON (`415 json_required` for another content type; a body may
 be `{}`), and every write passes Space's browser write guard (`ALLOWED_ORIGINS`,
 same origin, or a same-machine proxy), like every other Space write.
 
+Every POST and DELETE also needs the `X-XO-UI-Writer` header (`403 ui_only`
+without it). The coworker UI's proxy adds it to the routes in its
+`WRITER_ROUTES`, so a new write here needs its line there too. Every route
+answers only on an address Space trusts (`403 host_not_allowed`): this machine's
+own, the workspace's Coder app URL, or an origin in `ALLOWED_ORIGINS`.
+
 ## The states
 
 `check.state` is one of:

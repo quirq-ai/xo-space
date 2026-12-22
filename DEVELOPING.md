@@ -1161,7 +1161,9 @@ its own Clerk instance (another one answers 401 "API Key not found"). Git
 gets the token through `GIT_CONFIG_*` variables, never a URL or `.git/config`,
 and the app's environment values arrive on the script's stdin. An agent
 never deploys: the bundled `xo-deploy` skill and the thread's brief let it
-prepare only the Dockerfile, the port and `deploy.json`.
+prepare only the Dockerfile, the port and `deploy.json`, and the routes that
+start, stop, link or unlink need the coworker UI's writer key
+(`require_ui_writer`).
 
 `deploy.json` sits at the project root, committed. It is a pointer (app id,
 slug, URL, workflow, repo, port, health path, machine size, disk, env names),

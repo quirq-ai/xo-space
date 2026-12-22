@@ -16,6 +16,10 @@
 Thin handlers over ``services/launchpad`` (``runs``, ``agent``); the contract
 is ``services/launchpad/API.md``. Errors answer ``{"detail": {"code",
 "message", "fix"?, "data"?}}``.
+
+A deploy acts with the owner's Launchpad and GitHub access, and an agent
+never deploys: every write needs the UI writer key, which only the coworker
+UI's proxy sends. Every route checks the Host it was sent to.
 """
 
 from __future__ import annotations
@@ -24,15 +28,18 @@ import re
 from contextlib import contextmanager
 from typing import Any, AsyncIterator, Iterator, Optional
 
-from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import Field, field_validator, model_validator
 
 from routers.cowork_agent.bff.errors import ForbidExtra
+from routers.cowork_agent.bff.read_host import require_read_host
+from routers.cowork_agent.bff.ui_writer import require_ui_writer
 from services.errors import ServiceError
 from services.launchpad import agent, launchpad, runs
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_read_host)])
+UI_ONLY = [Depends(require_ui_writer)]
 
 APP_NAME = r"^[a-z0-9](?:[a-z0-9-]{0,23}[a-z0-9])?$"
 #: An app the owner lets a push deploy (``needs other_apps``' ``data.apps[].id``): a slug, or a workflow file name.
@@ -182,7 +189,7 @@ async def deploy_preflight(project: str, name: Optional[str] = Query(None, patte
         return await runs.preflight(project, name)
 
 
-@router.post("/api/deploy/{project}")
+@router.post("/api/deploy/{project}", dependencies=UI_ONLY)
 async def deploy(project: str, request: Request, body: Optional[DeployRequest] = None) -> StreamingResponse:
     _require_json(request)
     body = body or DeployRequest()
@@ -191,7 +198,7 @@ async def deploy(project: str, request: Request, body: Optional[DeployRequest] =
     return _events(runs.stream(run, attached))
 
 
-@router.delete("/api/deploy/{project}")
+@router.delete("/api/deploy/{project}", dependencies=UI_ONLY)
 async def deploy_stop(project: str) -> dict:
     with _errors():
         return await runs.stop_deploy(project)
@@ -215,20 +222,20 @@ async def deploy_apps(project: str) -> dict:
         return await runs.apps(project)
 
 
-@router.post("/api/deploy/{project}/link")
+@router.post("/api/deploy/{project}/link", dependencies=UI_ONLY)
 async def deploy_link(project: str, body: LinkRequest, request: Request) -> dict:
     _require_json(request)
     with _errors():
         return await runs.link(project, body.app)
 
 
-@router.delete("/api/deploy/{project}/link")
+@router.delete("/api/deploy/{project}/link", dependencies=UI_ONLY)
 async def deploy_unlink(project: str, forget: bool = False) -> dict:
     with _errors():
         return await runs.unlink(project, forget)
 
 
-@router.post("/api/deploy/{project}/agent")
+@router.post("/api/deploy/{project}/agent", dependencies=UI_ONLY)
 async def deploy_agent(project: str, request: Request, body: Optional[AgentRequest] = None) -> dict:
     _require_json(request)
     body = body or AgentRequest()

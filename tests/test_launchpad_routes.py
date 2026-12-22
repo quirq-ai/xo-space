@@ -18,6 +18,7 @@ from routers.cowork_agent.bff import deploy as deploy_routes
 from services import project_management
 from services.cowork_agent.connectors.github import cli_auth
 from services.launchpad import agent, launchpad, runs
+from services.project_files import writer_key
 from tests.launchpad_kit import KEY, LOGIN, TOKEN, World, make_project, remove, temp_root
 from tests.storm_comms_kit import CommsTestCase
 
@@ -47,7 +48,10 @@ class RoutesTestCase(unittest.TestCase):
             patch.start()
         app = FastAPI()
         app.include_router(deploy_routes.router)
-        self.client = TestClient(app)
+        writer_key.ensure()
+        # As the coworker UI's proxy forwards: Host is Space's own address, and writes carry the key.
+        self.client = TestClient(app, base_url="http://127.0.0.1:5002",
+                                 headers={writer_key.HEADER: writer_key.current()})
         self.client.__enter__()
 
     def tearDown(self) -> None:
@@ -261,6 +265,58 @@ class AnswerShapeTests(RoutesTestCase):
             launchpad.answer(linked=None, name="x")
         line = json.loads(printed.call_args.args[0])
         self.assertEqual((line["type"], line["linked"], line["name"]), ("result", None, "x"))
+
+
+class GuardTests(RoutesTestCase):
+    """An agent on this machine can't deploy with the owner's access, and a
+    page on another hostname can't read what a deploy says."""
+
+    READS = ("flow", "sizes", "hello/check", "hello/preflight", "hello/apps", "hello/watch")
+    WRITES = (("POST", "hello", {}), ("DELETE", "hello", None), ("POST", "hello/link", {"app": "a1"}),
+              ("DELETE", "hello/link", None), ("POST", "hello/agent", {}))
+
+    def test_the_lists_here_name_every_route(self) -> None:
+        routes = {(method, route.path) for route in deploy_routes.router.routes for method in route.methods}
+        listed = {("GET", path) for path in self.READS} | {(method, path) for method, path, _ in self.WRITES}
+        self.assertEqual(routes, {(m, "/api/deploy/" + p.replace("hello", "{project}")) for m, p in listed})
+
+    def test_writes_need_the_ui_writer_key(self) -> None:
+        with mock.patch.object(deploy_routes, "runs") as ran, mock.patch.object(deploy_routes, "agent") as asked:
+            for method, path, body in self.WRITES:
+                for key in (None, "0" * 64):
+                    with self.subTest(method=method, path=path, key=key):
+                        self.client.headers.pop(writer_key.HEADER, None)
+                        response = self.client.request(method, f"/api/deploy/{path}", json=body,
+                                                       headers={writer_key.HEADER: key} if key else {})
+                        self.assertEqual((response.status_code, response.json()["detail"]["code"]), (403, "ui_only"))
+        self.assertEqual((ran.mock_calls, asked.mock_calls), ([], []))
+
+    def test_writes_work_with_the_key(self) -> None:
+        async def events():
+            yield "data: {}\n\n"
+        with mock.patch.multiple(runs, start_deploy=mock.AsyncMock(return_value=("run", False)),
+                                 stream=lambda *_: events(), stop_deploy=mock.AsyncMock(return_value={}),
+                                 link=mock.AsyncMock(return_value={}), unlink=mock.AsyncMock(return_value={})), \
+                mock.patch.object(agent, "ask_agent", mock.AsyncMock(return_value={})):
+            for method, path, body in self.WRITES:
+                with self.subTest(method=method, path=path):
+                    response = self.client.request(method, f"/api/deploy/{path}", json=body)
+                    self.assertEqual(response.status_code, 200, response.text)
+
+    def test_reads_need_no_key_on_spaces_own_address(self) -> None:
+        del self.client.headers[writer_key.HEADER]
+        for host in ("127.0.0.1:5002", "localhost:5002"):
+            for path in self.READS:
+                with self.subTest(host=host, path=path):
+                    response = self.client.get(f"/api/deploy/{path}", headers={"Host": host})
+                    self.assertEqual(response.status_code, 200, response.text)
+
+    def test_another_hostname_is_refused_even_with_the_key(self) -> None:
+        for method, path, body in (*(("GET", path, None) for path in self.READS), *self.WRITES):
+            with self.subTest(method=method, path=path):
+                response = self.client.request(method, f"/api/deploy/{path}", json=body,
+                                               headers={"Host": "rebound.example:5002"})
+                self.assertEqual((response.status_code, response.json()["detail"]["code"]), (403, "host_not_allowed"))
 
 
 class StreamTests(RoutesTestCase):
