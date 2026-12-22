@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shutil
+import signal
 import socket
 import sys
 import tempfile
@@ -295,6 +296,32 @@ async def test_server_killed_mid_turn_fails_naming_the_fix(lab):
     assert done.status == "failed" and "XO can't reach" in done.error and "Start it" in done.error, done
     await lab.start_model()
     assert (await lab.say("TEXT back again")).status == "completed"
+
+
+@live
+async def test_opencode_killed_mid_turn_is_a_crash_its_message_can_retry(lab):
+    # the CLI itself dies (SIGKILL, not a close XO asked for): its turn says process_died first, as claude's does
+    await lab.open("auto")
+    seen = len(lab.events)
+    await lab.session.send(c.UserInput(text="SLOWTEXT 20\nTEXT one two three four five six seven eight nine ten"))
+    await lab.wait(c.TextDelta, since=seen)
+    os.killpg(lab.session._rpc.process.pid, signal.SIGKILL)
+    await lab.wait(c.SessionClosed, since=seen, timeout=30)
+    ends = [e for e in lab.events[seen:] if isinstance(e, (c.Error, c.TurnFinished, c.SessionClosed))]
+    assert [type(e).__name__ for e in ends] == ["Error", "TurnFinished", "SessionClosed"], ends
+    assert (ends[0].code, ends[0].fatal, ends[0].retryable) == ("process_died", True, True), ends[0]
+    assert ends[1].status == "failed" and ends[0].turn_id == ends[1].turn_id
+
+
+@live
+async def test_closing_mid_turn_is_not_a_crash(lab):
+    await lab.open("auto")
+    seen = len(lab.events)
+    await lab.session.send(c.UserInput(text="SLOWTEXT 20\nTEXT one two three four five six seven eight nine ten"))
+    await lab.wait(c.TextDelta, since=seen)
+    await lab.session.close()
+    await lab.wait(c.SessionClosed, since=seen, timeout=30)
+    assert [e for e in lab.events[seen:] if isinstance(e, c.Error)] == []
 
 
 @live

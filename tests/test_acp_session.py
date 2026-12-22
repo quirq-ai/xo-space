@@ -6,6 +6,7 @@ answering what is open, questions, steering and usage."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import unittest
 
@@ -131,6 +132,48 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
     async def settle(self):
         for _ in range(20):
             await asyncio.sleep(0)
+
+    async def test_stop_reasons_end_the_turn_as_claudes_results_do(self):
+        # claude: its max-turns result fails the turn; a refusal or an output limit in a successful result completes it
+        for reason, status in (("end_turn", "completed"), ("max_tokens", "completed"), ("refusal", "completed"),
+                               ("max_turn_requests", "failed"), ("cancelled", "interrupted")):
+            with self.subTest(reason=reason):
+                cli, session = await self.open()
+                await session.send(c.UserInput(text="go"))
+                await self.settle()
+                cli.reply(cli.prompt_id, {"stopReason": reason})
+                done = [e for e in await self.events(session, c.SessionIdle) if isinstance(e, c.TurnFinished)]
+                self.assertEqual([e.status for e in done], [status])
+                self.assertEqual(done[0].error is not None, status == "failed")
+
+    async def test_a_failed_prompt_fails_the_turn_with_no_retryable_error(self):
+        cli, session = await self.open()
+        await session.send(c.UserInput(text="go"))
+        await self.settle()
+        cli.push({"id": cli.prompt_id, "error": {"code": -32603, "message": "boom", "data": {"status": 503}}})
+        seen = await self.events(session, c.SessionIdle)
+        self.assertEqual([e for e in seen if isinstance(e, c.Error)], [])     # only a runtime marks an API failure
+        self.assertEqual([(e.status, e.error) for e in seen if isinstance(e, c.TurnFinished)], [("failed", "boom")])
+
+    async def test_a_cli_that_dies_mid_turn_is_a_crash_and_a_close_is_not(self):
+        # as claude's session: Error(process_died) first, so the engine gives the message back to try again
+        cli, session = await self.open()
+        await session.send(c.UserInput(text="go"))
+        await self.settle()
+        await cli.terminate(0)                         # the CLI exits on its own
+        seen = await self.events(session, c.SessionClosed)
+        ends = [e for e in seen if isinstance(e, (c.Error, c.TurnFinished))]
+        self.assertEqual([type(e).__name__ for e in ends], ["Error", "TurnFinished"])
+        self.assertEqual((ends[0].code, ends[0].fatal, ends[0].retryable), ("process_died", True, True))
+        self.assertEqual(ends[1].status, "failed")
+
+        cli, session = await self.open()
+        await session.send(c.UserInput(text="go"))
+        await self.settle()
+        await session.close(1)                         # XO closes it
+        seen = await self.events(session, c.SessionClosed)
+        self.assertEqual([e for e in seen if isinstance(e, c.Error)], [])
+        self.assertEqual([e.status for e in seen if isinstance(e, c.TurnFinished)], ["failed"])
 
     async def test_a_tool_titled_by_its_machine_name_gets_a_plain_title_and_target(self):
         cli, session = await self.open("grok_build")
@@ -340,6 +383,61 @@ class GrokMcpToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(grok.invoked("Use_Tool", {"tool_name": "a__b"}), ("a__b", {}))
         self.assertEqual(grok.invoked("read_file", {"tool_name": "a__b"}), ("read_file", {"tool_name": "a__b"}))
         self.assertEqual(grok.invoked("use_tool", {"tool_name": ""}), ("use_tool", {"tool_name": ""}))
+
+
+
+class CrashingCli(FakeCli):
+    """A CLI that dies as soon as it is given a prompt."""
+
+    async def write(self, data: bytes):
+        await super().write(data)
+        if self.sent[-1].get("method") == "session/prompt":
+            await self.terminate(0)
+
+
+class AcpCrashInStormTests(unittest.IsolatedAsyncioTestCase):
+    """The engine end to end: an ACP CLI that dies mid-turn gets its message back, and the next process runs it."""
+
+    async def asyncSetUp(self):
+        from tests.storm_engine_kit import Kit
+        self.kit = Kit()
+
+    async def asyncTearDown(self):
+        await self.kit.close()
+
+    async def test_a_message_whose_cli_died_mid_turn_is_delivered_again(self):
+        from services.cowork_agent.adapters.claude_code.runtime import ClaudeRuntime
+        from tests.storm_engine_kit import message
+        clis = [CrashingCli(), FakeCli()]
+        opened = []
+
+        class AcpOverFakes(ClaudeRuntime):      # the kit's runtime for describe(); its sessions are ACP ones
+            async def open(self, spec, host, *, session_id):
+                cli = clis[len(opened)]
+                # the engine's comms server needs a real runtime's MCP setup: a fake CLI starts none
+                session = AcpSession(session_id, dataclasses.replace(spec, mcp_servers=()), host, self.check(spec), cli)
+                await session.start("1.0", {}, identity="login")
+                opened.append(cli)
+                return session
+
+        kit = self.kit
+        kit.scenario([])
+        engine = await kit.boot_with(AcpOverFakes(claude_home=kit.home / ".claude"))
+        sid = await kit.session()
+        await engine.deliver(sid, message(1, "do not lose me"))
+        crashed = await kit.recorder.seen("turn.finished", session_id=sid)
+        self.assertEqual((crashed.data["status"], crashed.data["error_class"]), ("failed", "process_died"))
+        await kit.until(lambda: kit.rows("SELECT redelivery FROM wakes")[0][0] == 1)
+        def tried_again():
+            kit.clock.advance(1)                     # the backoff's timer, set once the crash is recorded
+            return len(opened) == 2 and opened[1].prompt_id is not None
+        await kit.until(tried_again)
+        prompt = next(m for m in opened[1].sent if m.get("method") == "session/prompt")
+        self.assertIn("do not lose me", json.dumps(prompt["params"]["prompt"]))
+        opened[1].finish()
+        done = await kit.recorder.seen("turn.finished", count=2, session_id=sid)
+        self.assertEqual(done.data["status"], "finished")
+        await kit.until(lambda: kit.rows("SELECT state FROM wakes")[0][0] != "queued")
 
 
 if __name__ == "__main__":

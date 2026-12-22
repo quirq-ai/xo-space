@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import json
 import logging
 import os
 import time
@@ -12,7 +13,8 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import uuid4
 
-from services.cowork_agent.acp.session import CANCELLED, AcpSession
+from services.cowork_agent.acp.session import CANCELLED, AcpSession, ApiFailure
+from services.cowork_agent.acp.transport import AcpResponseError
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.opencode import history, local_models
 from services.cowork_agent.adapters.questions import native_answer, options as question_options
@@ -34,6 +36,8 @@ EXECUTION_ENDS = ("session.execution.succeeded", "session.execution.failed", "se
 TEXT_ENDS = ("session.text.ended", "session.reasoning.ended")
 EVENTS = ("experimental.job.updated", "permission.asked", "session.execution.started", *EXECUTION_ENDS, *TEXT_ENDS)
 CHUNKS = ("agent_message_chunk", "agent_thought_chunk")
+RETRY = "opencode/retry"     # session_info_update's _meta: a retry OpenCode scheduled (null once the next step starts)
+OVERLOADED_STATUS = 529
 INJECTED = [{"type": "text", "text": "injected"}]     # the prompt of a turn OpenCode started itself: never sent
 REVIEWED_RUN: contextvars.ContextVar[str | None] = contextvars.ContextVar("opencode_reviewed_run", default=None)
 logger = logging.getLogger(__name__)
@@ -93,6 +97,8 @@ class _Wire:
                 fix = await local_models.fix_for(self._session.spec.model) if method == "session/prompt" else None
                 if fix:
                     raise c.RuntimeFailure("protocol", fix, retryable=True) from error
+                if method == "session/prompt":
+                    api_failure(error)
                 raise
             return acp_usage(result) if method == "session/prompt" else result
         turn = self._session._injected
@@ -111,6 +117,27 @@ class _Wire:
         with contextlib.suppress(c.RuntimeFailure):
             usage = await asyncio.to_thread(history.spent, self._session.native_id, await turn.after)
         return {"stopReason": "cancelled" if outcome == "interrupted" else "end_turn", "usage": usage}
+
+
+def api_failure(error):
+    """Raise ``ApiFailure`` when OpenCode's failed prompt is the model API's overload or a 5xx (its error's
+    ``data.status``), as claude's are retried. A 429 is not: claude's is retried only because its usage
+    window's event closes the account's pool until the reset, and OpenCode reports no such window."""
+    status = error.data.get("status") if isinstance(error, AcpResponseError) else None
+    if not isinstance(status, int):
+        return
+    overloaded = status == OVERLOADED_STATUS or "overloaded" in str(error).lower()
+    if overloaded or 500 <= status < 600:
+        raise ApiFailure("overloaded" if overloaded else "api_error", f"API error {status}: {error}") from error
+
+
+def retry_notice(retry):
+    """A retry OpenCode scheduled, as the ``api_retry`` notice claude's retries give: attempt, error, status."""
+    failure = retry.get("error") if isinstance(retry.get("error"), dict) else {}
+    detail = {"attempt": retry.get("attempt"), "error": failure.get("message") or failure.get("type"),
+              "error_status": failure.get("status")}
+    detail = {k: v for k, v in detail.items() if v is not None}
+    return f"OpenCode: api_retry {json.dumps(detail)[:300]}"
 
 
 def acp_usage(result):
@@ -279,6 +306,10 @@ class OpencodeSession(AcpSession):
         text = data.get("content", {}).get("text") if isinstance(data.get("content"), dict) else None
         if data.get("sessionUpdate") in CHUNKS and isinstance(text, str) and self._injected is not None:
             self._injected.stream(text)
+        elif data.get("sessionUpdate") == "session_info_update" and self._turn:
+            retry = data.get("_meta", {}).get(RETRY) if isinstance(data.get("_meta"), dict) else None
+            if isinstance(retry, dict):
+                self._emit(c.Notice, code="api_retry", message=retry_notice(retry))
         elif data.get("sessionUpdate") == "tool_call_update" and data.get("status") in ("completed", "failed"):
             self._call_ended(data.get("toolCallId"))
 

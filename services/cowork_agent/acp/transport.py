@@ -12,6 +12,8 @@ from services.cowork_agent.adapters.contract import ProcessHandle, RuntimeFailur
 class AcpResponseError(RuntimeFailure):
     def __init__(self, error: Mapping[str, Any]):
         self.rpc_code = error.get("code")
+        #: The error's ``data``: what the CLI adds about the failure (an HTTP status, for one).
+        self.data = error.get("data") if isinstance(error.get("data"), Mapping) else {}
         super().__init__("protocol", str(error.get("message") or "ACP request failed"))
 
 
@@ -28,6 +30,8 @@ class AcpConnection:
         self._write_lock = asyncio.Lock()
         self._failure: RuntimeFailure | None = None
         self._closed = False
+        #: The CLI closed its output (it exited, or is exiting) while XO was still reading it.
+        self.cli_ended = False
         self._reader = asyncio.create_task(self._read())
         self._stderr = asyncio.create_task(self._drain_stderr())
 
@@ -99,6 +103,7 @@ class AcpConnection:
                         pending.set_result(msg["result"])
                     else:
                         pending.set_exception(RuntimeFailure("protocol", "Malformed ACP response"))
+            self.cli_ended = not self._closed
         except Exception:
             self._failure = RuntimeFailure("protocol", "ACP stream failed")
         finally:

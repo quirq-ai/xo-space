@@ -30,6 +30,19 @@ TITLES = {"command": "Run `{}`", "read": "Read `{}`", "edit_file": "Edit `{}`", 
 TITLE_TARGET_MAX = 120
 #: What an open request is answered when the turn is stopped: ACP's "cancelled".
 CANCELLED = {"outcome": {"outcome": "cancelled"}}
+#: ACP stop reasons that end a turn failed, as a stream-json CLI's max-turns result does; any other ends it
+#: completed ("cancelled": interrupted), as a refusal or an output limit in a successful result does there.
+FAILED_STOPS = frozenset({"max_turn_requests"})
+
+
+class ApiFailure(c.RuntimeFailure):
+    """A prompt that failed on the model's API (an overload, a 5xx), as a CLI's runtime marks it: the turn
+    ends with one retryable ``Error`` (``code``: ``overloaded`` or ``api_error``) before it fails, so the
+    engine queues the message again with backoff, as for any runtime's API failure."""
+
+    def __init__(self, error_code, message):
+        super().__init__("protocol", message, retryable=True)
+        self.error_code = error_code
 
 
 class _Plain:
@@ -430,9 +443,20 @@ class AcpSession:
             counted = usage_of(result.get("usage") or (result.get("_meta") or {}).get("usage"))
             if counted is not None:
                 self._emit(c.Usage, usage=counted)
-            self._emit(c.TurnFinished, status="interrupted" if reason == "cancelled" else "completed",
-                       text=text, usage=counted)
+            status, error = "completed", None
+            if reason == "cancelled":
+                status = "interrupted"
+            elif reason in FAILED_STOPS:
+                status, error = "failed", f"The CLI stopped the turn: {reason}"
+            self._emit(c.TurnFinished, status=status, text=text, usage=counted, error=error)
         except Exception as exc:
+            if isinstance(exc, ApiFailure):
+                self._emit(c.Error, code=exc.error_code, message=str(exc), retryable=True, fatal=False)
+            elif self._rpc.cli_ended and self.state not in ("closing", "closed"):
+                # The CLI died mid-turn (not a close XO asked for): said as a crash, first, so the engine
+                # gives the turn's message back to try again rather than counting it handled.
+                self._emit(c.Error, code="process_died", message="The CLI exited during the turn",
+                           fatal=True, retryable=True)
             self._emit(c.TurnFinished, status="failed", error=str(exc))
         finally:
             for task in self._reviews:

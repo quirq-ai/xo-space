@@ -361,7 +361,8 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         cli, _host, session = await self.make("ask")
         await cli.terminate(0)
         await session.tool_hook({"op": "gate_lost"})
-        self.assertEqual([e for e in await self.closed_events(session) if isinstance(e, c.Error)], [])
+        # its turn's exit is a crash, never the plugin unloaded
+        self.assertEqual([e.code for e in await self.closed_events(session) if isinstance(e, c.Error)], ["process_died"])
 
     async def test_an_exit_just_after_the_socket_closed_is_reported_as_that_exit(self):
         cli, _host, session = await self.make("ask")
@@ -369,7 +370,7 @@ class OpencodeSessionTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.6)
         await cli.terminate(0)
         events = await self.closed_events(session)
-        self.assertEqual([e for e in events if isinstance(e, c.Error)], [])
+        self.assertEqual([e.code for e in events if isinstance(e, c.Error)], ["process_died"])
         self.assertEqual([e.reason for e in events if isinstance(e, c.SessionClosed)], ["ACP process exited"])
 
     async def test_a_call_without_an_id_is_never_remembered_as_allowed(self):
@@ -821,6 +822,36 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(e.status, e.error) for e in finished], [("failed", session_module.UNLOADED)])
         self.assertNotIn("session/prompt", [m.get("method") for m in cli.sent])
         self.assertEqual(session.state, "idle")
+
+    async def test_a_scheduled_retry_is_an_api_retry_notice(self):
+        # recorded from OpenCode 2.6.3 against a local mock answering 429; null clears it once the next step starts
+        retry = {"attempt": 2, "nextRetryAt": "2026-12-18T13:29:56.182Z",
+                 "error": {"type": "provider.rate-limit", "status": 429, "message": "Daily token limit reached"}}
+        cli, _host, session = await self.make("auto", cli=OpencodeCli())
+        for meta in (retry, None):
+            cli.update({"sessionUpdate": "session_info_update", "_meta": {session_module.RETRY: meta}})
+        cli.update({"sessionUpdate": "session_info_update", "title": "a title"})
+        await self.settle()
+        notices = self.seen(session, c.Notice)
+        self.assertEqual([n.code for n in notices], ["api_retry"])
+        self.assertEqual(notices[0].message, 'OpenCode: api_retry {"attempt": 2, "error": "Daily token limit reached", '
+                                             '"error_status": 429}')
+
+    async def test_an_overload_or_5xx_ends_the_turn_retryable_and_a_429_does_not(self):
+        # OpenCode's failed prompt: JSON-RPC internal error, its data from OpenCode's ACPServiceFailureError
+        for status, code in ((529, "overloaded"), (503, "api_error"), (500, "api_error"), (429, None), (None, None)):
+            with self.subTest(status=status), mock.patch.object(session_module.local_models, "fix_for",
+                                                                mock.AsyncMock(return_value=None)):
+                cli, _host, session = await self.make("auto", cli=OpencodeCli())
+                data = {"service": "session", "errorName": "provider.error", **({"status": status} if status else {})}
+                cli.push({"id": cli.prompt_id, "error": {"code": -32603, "message": "Provider failed", "data": data}})
+                await self.turn_done(session)
+                seen = self.seen(session, c.Error, c.TurnFinished)
+                errors = [(e.code, e.retryable, e.fatal) for e in seen if isinstance(e, c.Error)]
+                self.assertEqual(errors, [(code, True, False)] if code else [])
+                self.assertIsInstance(seen[-1], c.TurnFinished)
+                self.assertEqual(seen[-1].status, "failed")
+                self.assertEqual(seen[-1].error, f"API error {status}: Provider failed" if code else "Provider failed")
 
     async def test_ephemeral_close_deletes_children_first_once(self):
         cli, _host, session = await self.idle_session(persist=False)
