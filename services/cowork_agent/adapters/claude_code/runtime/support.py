@@ -203,6 +203,7 @@ def features(cli_version: str | None) -> FeatureList:
         "isolation": f(values=("user", "isolated")),
         "resume": f(), "fork": f(), "fork_at": f(note="--resume-session-at"),
         "persist": f(note="--no-session-persistence"),
+        "replaced_when_full": f(note="compacts at 600k instead of 250k"),
         "output_schema": f(note="--json-schema"),
         "runs_detail": f(values=("lifecycle", "steps", "text")),
         "thinking": f(values=("off", "summary"), note="--thinking-display summarized"),

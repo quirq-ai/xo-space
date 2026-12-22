@@ -175,7 +175,7 @@ class ModelInfoTests(unittest.TestCase):
     def test_defaults(self):
         m = c.ModelInfo(id="x")
         self.assertEqual((m.efforts, m.effort_options, dict(m.aliases), m.cli_choice), ((), (), {}, False))
-        self.assertEqual(c.CONTRACT_VERSION, "1.4")
+        self.assertEqual(c.CONTRACT_VERSION, "1.5")
 
 
 class EventTests(unittest.TestCase):

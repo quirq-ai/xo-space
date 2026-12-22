@@ -65,6 +65,7 @@ def build(ctx: PresetContext, features: FeatureList) -> PresetResult:
         tools=ToolPolicy(preset="read_only", allow=(*READ_SET, f"mcp:{ctx.comms.name}/*"), deny=DENY),
         permissions=PermissionPolicy(mode="deny_unasked"),
         orchestration="coordinator",
+        replaced_when_full=True,
         mcp_servers=(ctx.comms,),
         **SHARED,
     )
@@ -81,6 +82,7 @@ def _workspace(ctx: PresetContext) -> PresetResult:
         tools=ToolPolicy(preset="standard"),
         permissions=PermissionPolicy(mode=thread_mode(ctx.permissions)),
         orchestration="none",
+        replaced_when_full=True,
         mcp_servers=(ctx.comms,),
         **SHARED,
     )

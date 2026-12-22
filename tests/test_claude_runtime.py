@@ -102,9 +102,10 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(switches, {"CLAUDE_CODE_COORDINATOR_MODE": "1", "CLAUDE_CODE_MCP_PREWAIT_SERVERS": "xo_comms",
                                     "CLAUDE_CODE_TERMINAL_MCP_TOOLS": "mcp__xo_comms__reply", "XO_COMMS_TOKEN": "t"})
         # the compaction point is in XO's settings file, which a person's own settings env can't override:
-        # a coordinator compacts at 600k, past where it is replaced (300k); anything else at 250k, claude
+        # a session XO replaces (at 300k) compacts at 600k, past that; anything else at 250k, claude
         # compacting 33k under its auto-compact window
-        self.assertEqual(command.settings(spec, ())["env"], {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "633000"})
+        replaced = c.SessionSpec(cwd="/w", replaced_when_full=True)
+        self.assertEqual(command.settings(replaced, ())["env"], {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "633000"})
         thread = c.SessionSpec(cwd="/w")
         self.assertEqual(command.settings(thread, ())["env"], {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "283000"})
         self.assertNotIn("CLAUDE_CODE_AUTO_COMPACT_WINDOW", command.session_switches(thread))

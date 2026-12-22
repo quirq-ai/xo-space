@@ -105,7 +105,7 @@ class GrokRuntime(AcpRuntime):
         return None
 
     def session_env(self, spec):
-        return {COMPACT_ENV: str(COORDINATOR_COMPACT_AT)} if spec.orchestration == "coordinator" else {}
+        return {COMPACT_ENV: str(COORDINATOR_COMPACT_AT)} if spec.replaced_when_full else {}
 
     @staticmethod
     async def steer(session, text):

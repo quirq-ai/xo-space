@@ -173,6 +173,7 @@ class AcpRuntime:
         features["effort"] = c.FeatureSupport(support="native" if self.takes_effort else "unsupported",
                                                note="each model lists its own efforts (the catalog)")
         if self.replace_at:
+            features["replaced_when_full"] = c.FeatureSupport(support="native")
             features["context.replace_at"] = c.FeatureSupport(support="native", values=tuple(self.replace_at),
                                                               note="below where the CLI compacts on its own")
         features["project_config_paths"] = c.FeatureSupport(values=self.config_globs)

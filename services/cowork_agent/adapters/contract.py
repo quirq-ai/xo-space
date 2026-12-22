@@ -27,7 +27,8 @@ Rules for this module (ch 01 §2):
   source of a ``UsageSnapshot``, a turn's own cost beside the session's
   running total (``TokenUsage``), ``UsageReader``, and a ``UsageWindow``
   status of None where the vendor didn't say. 1.2 added the feature list's
-  ``context.replace_at`` (``FeatureSupport``).
+  ``context.replace_at`` (``FeatureSupport``). 1.5 added
+  ``SessionSpec.replaced_when_full``.
 * Unknown CLI data is reported, never dropped: an unknown tool is
   ``ToolKind`` ``other``, an unknown sub-agent kind is ``RunKind`` ``other``,
   unexpected wire data is a ``Notice``.
@@ -42,7 +43,7 @@ from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Any, AsyncIterator, ClassVar, Iterable, Literal, Mapping, Protocol, Sequence
 
-CONTRACT_VERSION = "1.4"
+CONTRACT_VERSION = "1.5"
 
 #: An effort is the CLI's own id for it (``EffortOption.id``); only the catalog says which a model takes.
 Effort = str
@@ -194,6 +195,7 @@ class SessionSpec:
     fork: bool = False
     fork_at: str | None = None            # native message or turn id
     persist: bool = True                  # False = ephemeral (no transcript)
+    replaced_when_full: bool = False      # core replaces it at context.replace_at: the CLI compacts well past that
     # output and detail
     output_schema: Mapping[str, Any] | None = None
     runs_detail: Literal["lifecycle", "steps", "text"] = "steps"

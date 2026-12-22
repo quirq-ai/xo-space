@@ -192,6 +192,7 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...]) -> FeatureLi
         "resume": f(note="thread/resume"), "fork": f(note="thread/fork"),
         "fork_at": f(unsupported, "codex forks a thread whole"),
         "persist": f(note="thread/start.ephemeral; an ephemeral thread can't spawn sub-agents"),
+        "replaced_when_full": f(note="keeps codex's own compaction point instead of 250k"),
         "output_schema": f(note="turn/start.outputSchema"),
         "runs_detail": f(values=("lifecycle", "steps", "text")),
         "thinking": f(values=("off", "summary"), note="reasoning summaries (model_reasoning_summary)"),

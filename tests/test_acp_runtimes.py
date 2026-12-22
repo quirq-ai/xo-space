@@ -27,7 +27,7 @@ class PermissionModeTests(unittest.TestCase):
 
     def test_grok_compacts_a_coordinator_at_80_percent_and_replaces_it_at_40(self):
         runtime = storm.load_runtime("grok_build")
-        coordinator = c.SessionSpec(cwd="/work", orchestration="coordinator")
+        coordinator = c.SessionSpec(cwd="/work", replaced_when_full=True)
         self.assertEqual(runtime.session_env(coordinator), {"GROK_AUTO_COMPACT_THRESHOLD_PERCENT": "80"})
         self.assertEqual(runtime.session_env(c.SessionSpec(cwd="/work")), {})    # a thread: grok's own point
         entry = runtime.features().features["context.replace_at"]

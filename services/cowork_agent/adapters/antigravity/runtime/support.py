@@ -193,6 +193,7 @@ def features(cli_version: str | None, *, auth_env: tuple[str, ...], transport: s
         "fork": f(unsupported, "agy can't fork from its command line"),
         "fork_at": f(unsupported, "agy can't fork from its command line"),
         "persist": f(unsupported, "agy keeps every conversation"),
+        "replaced_when_full": f(note="compacts at 80% of its window"),
         "output_schema": f(note="--json-schema"),
         "runs_detail": f(emulated, "a sub-agent's steps come from its own transcript", values=("lifecycle", "steps")),
         "thinking": f(emulated, "per step, from the conversation's transcript", values=("off", "summary")),

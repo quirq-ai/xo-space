@@ -119,7 +119,7 @@ def settings(spec: SessionSpec, credential_rules: tuple[str, ...]) -> dict[str, 
     hooks. The point is in this file's ``env``, not the process's: an ``env``
     in the person's own or the project's settings overrides a process
     variable, but not this file, in either isolation (live, CLI 2.1.337)."""
-    point = COORDINATOR_COMPACT_AT if spec.orchestration == "coordinator" else COMPACT_AT
+    point = COORDINATOR_COMPACT_AT if spec.replaced_when_full else COMPACT_AT
     return {"permissions": {"ask": [*credential_rules, *tool_rules(spec.tools.ask)]},
             "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(point + COMPACT_BUFFER)}}
 

@@ -166,6 +166,11 @@ class PresetSpecTests(unittest.TestCase):
                                 raw={"command": "git status"}), PolicyContext(places=places, now="2026-10-19T00:00:00Z"))
         self.assertEqual(verdict.effect, "allow")
 
+    def test_both_coordinators_compact_past_their_replace_point_and_a_thread_does_not(self) -> None:
+        self.assertEqual({role: build(role).spec.replaced_when_full for role in (
+            "workspace_coordinator", "project_coordinator", "thread")},
+            {"workspace_coordinator": True, "project_coordinator": True, "thread": False})
+
     def test_workspace_and_project_coordinators_have_their_own_prompts(self) -> None:
         workspace, project = build("workspace_coordinator").spec, build("project_coordinator").spec
         self.assertIn("propose_project", workspace.system_prompt.text)
