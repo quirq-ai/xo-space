@@ -110,6 +110,12 @@ class ServerRegistersTasksTests(unittest.TestCase):
                 self.assertRegex(source, rf'background\.register\(\s*"{re.escape(name)}",\s*{handle}\b')
         self.assertRegex(source, r'background\.register\(\s*"gateway reconcile",\s*_mcp_gateway_task,\s*finishes_by_design=True')
 
+    def test_the_server_shortens_the_thread_switch_time(self) -> None:
+        """At Python's 5 ms a few busy threads make every chat fall behind its agent."""
+        source = (ROOT / "server.py").read_text(encoding="utf-8")
+        self.assertRegex(source, r"async def lifespan\(.*\n.*\n    sys\.setswitchinterval\(THREAD_SWITCH_S\)\n")
+        self.assertRegex(source, r"\nTHREAD_SWITCH_S = 0\.0005\n")
+
 
 if __name__ == "__main__":
     unittest.main()
