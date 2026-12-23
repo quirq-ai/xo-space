@@ -4,7 +4,7 @@
 # services/coworker/updates (Settings > Updates) in its own session, so it
 # outlives the backend it restarts; it can also be run by hand:
 #
-#   runner.sh <run-dir> <space-branch> <coworker-branch>
+#   runner.sh <run-dir> <space-branch> <coworker-branch> [reinstall]
 #
 # Runs are one at a time: the lock is <run-dir>/../lock. A second runner exits
 # 3 at once and leaves no run folder behind.
@@ -18,8 +18,9 @@
 # its files differ from the branch head's, and checked against them after the
 # copy (files the branch doesn't track, like venv/ or dist/, don't count). The
 # frontend is also updated when its published or served build isn't the head's.
+# With "reinstall" both are installed again even where nothing differs.
 set -uo pipefail
-RUN=$1 SPACE_BRANCH=$2 COWORK_BRANCH=$3
+RUN=$1 SPACE_BRANCH=$2 COWORK_BRANCH=$3 REINSTALL=${4:-}
 SPACE=${XO_UPDATE_SPACE_DIR:-/opt/xo-space}
 COWORK=${XO_UPDATE_COWORK_DIR:-/opt/xo-cowork/frontend}
 SPACE_PORT=${XO_UPDATE_SPACE_PORT:-5002} COWORK_PORT=${XO_UPDATE_COWORK_PORT:-3000}
@@ -90,6 +91,7 @@ state prepare "Building the frontend"
 NEW_BUILD=$(head -1 "$STAGE/cowork/dist/current")
 { differs "$STAGE/cowork" "$COWORK" || [ "$(head -1 "$COWORK/dist/current" 2>/dev/null)" != "$NEW_BUILD" ] ||
   [ "$(serving)" != "$NEW_BUILD" ]; } && DO_COWORK=1
+[ "$REINSTALL" = reinstall ] && DO_SPACE=1 DO_COWORK=1
 [ $DO_SPACE$DO_COWORK = 00 ] && finish ok "Already up to date" 0
 
 # The install's dist/ must take the new build: it may be missing (the frontend
@@ -124,6 +126,13 @@ if [ $DO_COWORK = 1 ]; then
     state frontend "Updating the frontend to ${COWORK_COMMIT:0:8}"
     rsync -a --delete --exclude=/.git --exclude=/dist --exclude=/node_modules \
           --filter='-p __pycache__/' "$STAGE/cowork/" "$COWORK/" || after "copying the frontend failed"
+    # publish.py keeps a build that is already there, so a reinstall refreshes it first.
+    # A build is named by its contents' hash: each file is replaced in one step by the
+    # same build's, so stopping part way leaves a whole build, never a missing one.
+    if [ "$REINSTALL" = reinstall ] && [ -e "$COWORK/dist/$NEW_BUILD" ]; then
+        rsync -a --checksum --delete-after "$STAGE/cowork/dist/$NEW_BUILD/" "$COWORK/dist/$NEW_BUILD/" ||
+            after "replacing the frontend build failed"
+    fi
     out=$({ cp -a "$STAGE/cowork/dist/$NEW_BUILD" "$COWORK/dist/.new-$NEW_BUILD" &&
             python3 -I "$COWORK/tools/build/publish.py" "$COWORK/dist/.new-$NEW_BUILD" "$NEW_BUILD"; } 2>&1) ||
         { echo "$out"; rm -rf "$COWORK/dist/.new-$NEW_BUILD"; after "publishing the new frontend build failed: $(tail -1 <<<"$out")"; }

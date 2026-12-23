@@ -22,6 +22,7 @@ _Branch = Field(default="main", min_length=1, max_length=200)
 class ApplyBody(ForbidExtra):
     space_branch: str = _Branch
     coworker_branch: str = _Branch
+    reinstall: bool = False
 
 
 @router.get("/api/coworker/updates/status")
@@ -40,14 +41,15 @@ async def update_status(space_branch: str = Query("main", min_length=1, max_leng
 @router.post("/api/coworker/updates/apply", status_code=202)
 async def update_apply(body: ApplyBody, request: Request) -> dict:
     """Start updating both to these branches (``main`` by default): 202
-    ``{run_id}``. 403 ``not_local``; 409 ``update_running``; 422
+    ``{run_id}``. ``reinstall`` installs both again even where nothing
+    differs. 403 ``not_local``; 409 ``update_running``; 422
     ``unknown_branch``; 502 ``github_unreachable``; 500
     ``update_not_started``."""
     if not is_local_mutation(request):
         raise HTTPException(status_code=403, detail={
             "code": "not_local", "message": "Updates can only be started from this machine's own Space or coworker."})
     try:
-        return {"run_id": await updates.apply(body.space_branch, body.coworker_branch)}
+        return {"run_id": await updates.apply(body.space_branch, body.coworker_branch, body.reinstall)}
     except ServiceError as exc:
         raise http_error(exc) from exc
 

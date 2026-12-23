@@ -105,8 +105,9 @@ async def status(space_branch: str = "main", coworker_branch: str = "main") -> d
     return answer
 
 
-async def apply(space_branch: str = "main", coworker_branch: str = "main") -> str:
+async def apply(space_branch: str = "main", coworker_branch: str = "main", reinstall: bool = False) -> str:
     """Start an update of both repositories to these branches; the run's id.
+    ``reinstall`` installs both even where nothing differs.
     ``update_running`` (409) while one runs, ``unknown_branch`` (422) for a
     branch its repository doesn't have, ``github_unreachable`` (502)."""
     if running():
@@ -121,8 +122,8 @@ async def apply(space_branch: str = "main", coworker_branch: str = "main") -> st
     run_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{secrets.token_hex(3)}"
     env = {**os.environ, "XO_UPDATE_SPACE_REPO": SPACE_REPO, "XO_UPDATE_COWORK_REPO": COWORKER_REPO,
            "XO_UPDATE_SPACE_DIR": str(SPACE_DIR), "XO_UPDATE_COWORK_DIR": str(COWORKER_DIR)}
-    started = spawn_detached(["bash", str(RUNNER), str(runs / run_id), space_branch, coworker_branch],
-                             cwd=runs, env=env)
+    argv = ["bash", str(RUNNER), str(runs / run_id), space_branch, coworker_branch]
+    started = spawn_detached(argv + ["reinstall"] if reinstall else argv, cwd=runs, env=env)
     if not started.ok:
         raise ServiceError("update_not_started", f"The update couldn't start: {started.output}", status=500)
     return run_id
