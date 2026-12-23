@@ -1,8 +1,8 @@
 """Settings > Updates (``services/coworker/updates``): checking the installed
 xo-space and xo-coworker against a branch, starting the runner, and reading
 its progress. GitHub and the spawn are faked in the route tests; the file
-comparison runs for real against a local repository; the runner itself is
-proven end to end by hand (it restarts the live servers)."""
+comparison runs for real against a local repository; the runner runs on
+throwaway installs and ports, never the live ones."""
 
 from __future__ import annotations
 
@@ -10,7 +10,10 @@ import asyncio
 import fcntl
 import json
 import os
+import secrets
 import shutil
+import signal
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -164,6 +167,20 @@ class UpdateRouteTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/coworker/updates/apply", json={}).status_code, 202)
         self.assertEqual(self.spawned[0][0][-2:], ["main", "main"])
 
+    def test_apply_passes_reinstall_to_the_runner_only_when_asked(self) -> None:
+        for sent, tail in (({"reinstall": True}, ["main", "main", "reinstall"]),
+                           ({"reinstall": False}, ["main", "main"])):
+            with self.subTest(sent=sent):
+                self.spawned.clear()
+                r = self.client.post("/api/coworker/updates/apply", json=sent)
+                self.assertEqual((r.status_code, list(r.json())), (202, ["run_id"]))
+                self.assertEqual(self.spawned[0][0][3:], tail)
+
+    def test_apply_refuses_a_reinstall_that_is_not_a_boolean(self) -> None:
+        r = self.client.post("/api/coworker/updates/apply", json={"reinstall": "again"})
+        self.assertEqual(r.status_code, 422)
+        self.assertEqual(self.spawned, [])
+
     def test_apply_refuses_a_branch_the_repo_does_not_have(self) -> None:
         r = self.client.post("/api/coworker/updates/apply", json={"coworker_branch": "--upload-pack=x"})
         self.assertEqual(r.status_code, 422)
@@ -283,6 +300,132 @@ class RunnerScriptTests(unittest.TestCase):
             self.assertEqual(done.returncode, 3)
             self.assertIn("already running", done.stderr)
             self.assertFalse((runs / "r2").exists())
+
+
+#: Serves the published build named in dist/current, as xo-coworker's serve.py does.
+_SERVER = """import http.server, os, pathlib
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        here = pathlib.Path(__file__).parent
+        if (here / "dist").is_dir():
+            self.send_header("x-xo-ui-version", (here / "dist/current").read_text().split()[0])
+        self.end_headers()
+    do_HEAD = do_GET
+    def log_message(self, *args): pass
+http.server.HTTPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve_forever()
+"""
+#: xo-coworker's tools/build/publish.py, reduced to what the runner relies on: a build already there is kept.
+_PUBLISH = """import pathlib, sys
+stage, version = pathlib.Path(sys.argv[1]), sys.argv[2]
+if not (stage.parent / version).exists():
+    stage.rename(stage.parent / version)
+(stage.parent / "current").write_text(version + "\\n")
+"""
+_BUILD = "0123456789ab"
+
+
+@unittest.skipUnless(all(map(shutil.which, ("git", "rsync", "ss", "jq", "flock", "curl", "pgrep"))),
+                     "a tool the runner uses is not installed")
+class ReinstallTests(unittest.TestCase):
+    """The real runner on throwaway installs that already hold the branch, with
+    their own ports; only the download, npm and pip are stand-ins."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.space, self.cowork = self.base / "space", self.base / "cowork"
+        self.build = self.cowork / "dist" / _BUILD
+        self.addCleanup(self.stop_servers)
+        self.origin("space", {"server.py": _SERVER, "requirements.txt": ""})
+        self.origin("cowork", {"serve.py": _SERVER, "tools/build/publish.py": _PUBLISH, ".gitignore": "dist/\n"})
+        self.tool("git", f'for a; do case $a in https://*) set -- "${{@/#https:\\/\\/test/{self.base}/origin}}";; esac; done\n'
+                         f'GIT_ALLOW_PROTOCOL=file exec {shutil.which("git")} "$@"')
+        self.tool("npm", f'[ "$1" = run ] || exit 0\n[ ! -e {self.base}/build-fails ] || exit 1\n'
+                         f'mkdir -p dist/{_BUILD}/js && echo good > dist/{_BUILD}/js/app.js && '
+                         f'echo page > dist/{_BUILD}/index.html && echo {{}} > dist/{_BUILD}/.build.json && '
+                         f'echo {_BUILD} > dist/current')
+        python = self.space / "venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text('#!/bin/bash\n[ "$1" = -m ] || exec /usr/bin/env python3 "$@"\n')
+        python.chmod(0o755)
+        with socket.socket() as a, socket.socket() as b:
+            a.bind(("127.0.0.1", 0))
+            b.bind(("127.0.0.1", 0))
+            self.ports = [a.getsockname()[1], b.getsockname()[1]]
+        self.assertEqual(self.run_update()["message"], "Updated")
+        self.pids = self.serving_pids()
+
+    def origin(self, name: str, files: dict[str, str]) -> None:
+        folder = self.base / "origin" / name
+        for path, text in files.items():
+            (folder / path).parent.mkdir(parents=True, exist_ok=True)
+            (folder / path).write_text(text)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(folder)]
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "one"]):
+            subprocess.run(git + args, check=True, capture_output=True)
+
+    def tool(self, name: str, body: str) -> None:
+        path = self.base / "bin" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"#!/bin/bash\n{body}\n")
+        path.chmod(0o755)
+
+    def run_update(self, *extra: str) -> dict:
+        run = self.base / "runs" / secrets.token_hex(4)
+        env = {**os.environ, "HOME": str(self.base), "PATH": f"{self.base}/bin:{os.environ['PATH']}",
+               "XO_UPDATE_SPACE_REPO": "https://test/space", "XO_UPDATE_COWORK_REPO": "https://test/cowork",
+               "XO_UPDATE_SPACE_DIR": str(self.space), "XO_UPDATE_COWORK_DIR": str(self.cowork),
+               "XO_UPDATE_SPACE_PORT": str(self.ports[0]), "XO_UPDATE_COWORK_PORT": str(self.ports[1]),
+               "XO_UPDATE_LOG_DIR": str(self.base)}
+        from services.coworker.updates import RUNNER
+
+        subprocess.run(["bash", str(RUNNER), str(run), "main", "main", *extra], env=env, timeout=90)
+        self.log = (run / "log").read_text()
+        return json.loads((run / "state.json").read_text())
+
+    def serving_pids(self) -> list[str]:
+        return [(self.base / name).read_text().strip() for name in ("xo-space.pid", "xo-cowork-frontend.pid")]
+
+    def stop_servers(self) -> None:
+        for name in ("xo-space.pid", "xo-cowork-frontend.pid"):
+            path = self.base / name
+            if path.exists() and path.read_text().strip():
+                os.kill(int(path.read_text()), signal.SIGKILL)
+
+    def test_without_the_flag_nothing_is_installed_again(self) -> None:
+        self.assertEqual(self.run_update()["message"], "Already up to date")
+        self.assertEqual(self.serving_pids(), self.pids)
+
+    def test_reinstall_restarts_both_and_refreshes_the_build(self) -> None:
+        (self.build / "js" / "app.js").write_text("damaged")
+        (self.build / "index.html").unlink()
+        (self.build / "js" / "stray.js").write_text("left over")
+        state = self.run_update("reinstall")
+        self.assertEqual((state["phase"], state["message"]), ("ok", "Updated"), self.log)
+        self.assertEqual((self.build / "js" / "app.js").read_text(), "good\n")
+        self.assertTrue((self.build / "index.html").is_file())
+        self.assertFalse((self.build / "js" / "stray.js").exists())
+        self.assertEqual(sorted(p.name for p in (self.cowork / "dist").iterdir()), [_BUILD, "current"])
+        for old, new in zip(self.pids, self.serving_pids()):
+            self.assertNotEqual(old, new)
+
+    def test_a_reinstall_that_cannot_build_changes_nothing(self) -> None:
+        (self.base / "build-fails").touch()
+        state = self.run_update("reinstall")
+        self.assertEqual(state["phase"], "failed")
+        self.assertIn("nothing was changed", state["message"])
+        self.assertEqual(self.serving_pids(), self.pids)
+
+    def test_a_reinstall_that_cannot_replace_the_build_leaves_it_whole(self) -> None:
+        before = {p: p.read_bytes() for p in (self.cowork / "dist").rglob("*") if p.is_file()}
+        self.tool("rsync", f'case "$*" in *--delete-after*) exit 20;; esac\nexec {shutil.which("rsync")} "$@"')
+        state = self.run_update("reinstall")
+        self.assertEqual(state["phase"], "failed")
+        self.assertIn("replacing the frontend build failed", state["message"])
+        self.assertEqual({p: p.read_bytes() for p in (self.cowork / "dist").rglob("*") if p.is_file()}, before)
+        self.assertEqual(self.serving_pids()[1], self.pids[1])
 
 
 class LsRemoteHeadsTests(unittest.TestCase):
