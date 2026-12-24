@@ -108,8 +108,9 @@ call (no module may freeze them at import; `tests/test_agent_seams.py` checks):
 
 - `default_runtime()`: what a thread runs on when nobody chose. The first
   runtime among the Space setting (the runtime policy's `default`), `AGENT_NAME`
-  and `DEFAULT_AGENT`; else the first installed runtime by `boot_rank`; else
-  **`claude_code`** (the deliberate safe-boot default).
+  and `DEFAULT_AGENT`; else **`opencode`** (the deliberate safe-boot default),
+  whatever else is signed in. Boot then installs it when it is missing, unless
+  `QUIRQ_SKIP_BOOT_INSTALL` is set.
 - `space_agent()`: the agent that owns the Space's chat, default capabilities
   and own routes: the exception `AGENT_NAME` names (or `DEFAULT_AGENT`, when
   `AGENT_NAME` is unset), else `default_runtime()`. A name matching no manifest
@@ -343,7 +344,7 @@ The rule is checked by `tests/test_modularity.py`, run before every commit
 (§5). A small documented allowlist covers two frozen exceptions, the guard's
 `ALLOWED`, kept identical to this list:
 
-- the `claude_code` safe-boot default in `agent_registry.py`,
+- the `opencode` safe-boot default in `agent_registry.py`,
 - the `/providers/status` OAuth keys (`claude_code`/`codex`) in `providers_status_lib.py`.
 
 The guard reads every core Python file's syntax tree, so docstrings and
@@ -645,7 +646,7 @@ The gates (authoritative values live in `install.sh` for local and the coder
 
 | Variable | Controls | Cloud (default) | Local (native) | Read at |
 | --- | --- | --- | --- | --- |
-| `AGENT_NAME` | active backend adapter, **orthogonal** to packaging | set per template (e.g. `codex`) | set by install (default `claude_code`) | `registry/` |
+| `AGENT_NAME` | active backend adapter, **orthogonal** to packaging | set per template (e.g. `codex`); unset → `opencode` | set by install (default `claude_code`) | `registry/` |
 | `AGENT_NAMES` | a JSON list of runtimes that boot installs and sets up besides `AGENT_NAME`'s; never decides which agent answers | set by the XO Cowork template (e.g. `["codex","claude_code"]`); unset elsewhere | unset | `registry/` (`listed_agents`) |
 | `STAGE` | marks a local run; drives the port fallback | unset / non-local → pass-through | `local` | `utils/local_port.py` |
 | `QUIRQ_STATE_ROOT` | persistent local-install state dir | unset → `~/.quirq` | `<launch-dir>/.quirq` | `services/storage/paths.py` |

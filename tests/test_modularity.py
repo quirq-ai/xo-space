@@ -46,7 +46,7 @@ CONFIGS = "config/agents"
 #: DEVELOPING.md §6's frozen exceptions, as (file, word, why); the
 #: OAuth keys are one exception naming two agents.
 ALLOWED = (
-    ("services/cowork_agent/registry/agent_registry.py", "claude_code",
+    ("services/cowork_agent/registry/agent_registry.py", "opencode",
      "the safe-boot default: the server starts with no agent configured"),
     ("services/cowork_agent/providers_status_lib.py", "claude_code", "the /providers/status OAuth keys"),
     ("services/cowork_agent/providers_status_lib.py", "codex", "the /providers/status OAuth keys"),

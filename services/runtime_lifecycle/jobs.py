@@ -189,6 +189,8 @@ async def _run(rt: registry.Runtime, job: Job, argv: list[str], before: str | No
         code = await _stream(job, argv, label)
         if code != 0:
             raise LifecycleError("failed", f"{label} failed (exit code {code})", 502)
+        if job.action == "install" and not installed(rt.spec.binary()):     # `curl | bash` exits 0 when curl fails
+            raise LifecycleError("failed", f"{label} failed: {rt.spec.binary()} isn't there", 502)
         done: dict = {"type": "done", "returncode": 0}
         if job.action in ("install", "update"):
             after = await registry.version_of(rt.spec.binary())
