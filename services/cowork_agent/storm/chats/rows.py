@@ -294,11 +294,16 @@ def thread_view(conn, row: Sequence[Any]) -> dict[str, Any]:
 
 def run_of(conn, ts: str) -> dict[str, Any]:
     """What started the thread, from its root message's ``extra``: the
-    ``job`` whose run it is, whether it is a ``try``, and the ``persona`` it
-    runs as (each None when not)."""
-    row = conn.execute("SELECT extra FROM messages WHERE id = ?", (ts,)).fetchone()
-    extra = json.loads(row[0]) if row else {}
-    return {"job": extra.get("job"), "try": bool(extra.get("try")), "persona": extra.get("persona")}
+    ``job`` whose run it is, whether it is a ``try``, the ``persona`` it runs
+    as, and the workspace chat it was ``started_by`` (each None when not).
+    A thread from before ``started_by`` was kept has it from the owner's
+    request its brief opened."""
+    row = conn.execute("SELECT extra, (SELECT r.workspace_chat FROM hops h JOIN workspace_requests r ON r.id = h.id "
+                       "WHERE h.chat_id = m.chat_id AND h.thread_ts = m.id AND h.kind = 'brief') "
+                       "FROM messages m WHERE id = ?", (ts,)).fetchone()
+    extra, asked_in = (json.loads(row[0]), row[1]) if row else ({}, None)
+    return {"job": extra.get("job"), "try": bool(extra.get("try")), "persona": extra.get("persona"),
+            "started_by": extra.get("started_by") or ({"chat_id": asked_in} if asked_in else None)}
 
 
 def latest_result(conn, chat_id: str, ts: str, *, with_found: bool = True) -> dict[str, Any] | None:

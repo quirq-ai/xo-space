@@ -573,9 +573,14 @@ async def create_task(t: ToolCall) -> dict[str, Any]:
             requests.link(w, request["id"], chat["id"], anchor_id)
         return t.record(w, {"task_id": task.id, "thread_id": anchor_id, "session_id": thread_session,
                             "hop_id": hop_id, **({"note": note} if note else {})}, task_id=task.id)
+
+    def started_by(w: Writes) -> None:      # on the root before the thread's row, so its first event has it too
+        w.execute("UPDATE messages SET extra = json_set(extra, '$.started_by', json_object('chat_id', "
+                  "(SELECT chat_id FROM sessions WHERE id = ?))) WHERE id = ?", (caller.acting_for, anchor_id))
     # An agent's wrong choice is refused with the choices; a decision model's falls back (D12).
     return await chats.start_thread(chat, anchor_id, title, chosen, also, refuse_wrong=caller.decision is None,
-                                    unchosen=caller.unchosen, agent=agent, persona=persona)
+                                    unchosen=caller.unchosen, agent=agent, persona=persona,
+                                    root=started_by if caller.acting_for else None)
 
 
 def _repeated(w: Writes, task: tasks.Task) -> dict[str, Any]:

@@ -1395,6 +1395,29 @@ class WorkspaceInProjectTests(CommsTestCase):
                                           "The workspace coordinator started a thread here: “Tidy the README”."))
         self.assertEqual(self.rows("SELECT count(*) FROM workspace_requests"), [(0,)])
 
+    async def test_a_thread_says_which_workspace_chat_started_it(self) -> None:
+        by_workspace = {"chat_id": self.workspace["id"]}
+        said, cited = await self._start()
+        uncited = await self.call(self.ws_token, "create_task", project="demo", title="Tidy the README",
+                                  instructions="Fix the broken links.", **CHOICE)
+        asked = await self.owner_message(self.chat, "Fix the login page")
+        own = await self.call(await self.token(self.pc), "create_task", message_id=asked["id"], title="Fix login",
+                              instructions="The form posts to the wrong URL.", **CHOICE)
+        expected = {cited["thread_id"]: by_workspace, uncited["thread_id"]: by_workspace, own["thread_id"]: None}
+        # Live: the event that announces each thread has it.
+        announced = [json.loads(d) for (d,) in self.rows(
+            "SELECT data FROM events WHERE type = 'thread' AND json_extract(data, '$.title') IS NOT NULL")]
+        self.assertEqual({t["ts"]: t["started_by"] for t in announced}, expected)
+        # A thread from before it was kept on the root has it from its request; one moved elsewhere keeps it.
+        await self.kit.engine.write(lambda w: w.execute(
+            "UPDATE messages SET extra = json_remove(extra, '$.started_by') WHERE id = ?", (cited["thread_id"],)))
+        for thread_id in (cited["thread_id"], uncited["thread_id"]):
+            moved = await self.call(self.ws_token, "continue_thread", project="demo", thread_id=thread_id,
+                                    agent=AGENT, reason="the owner asked", context_message_ids=[said["id"]])
+            expected[moved["thread_id"]] = by_workspace
+        listed = await views.list_threads(self.chats, self.chat["id"])
+        self.assertEqual({t["ts"]: t["started_by"] for t in listed}, expected)
+
     async def test_it_steers_and_lists_a_projects_threads(self) -> None:
         said, started = await self._start()
         listed = await self.call(self.ws_token, "list_thread_sessions", project="demo")

@@ -144,7 +144,8 @@ async def _continue(chats: Any, chat: Mapping[str, Any], old: Mapping[str, Any],
 
     def root(w: Writes) -> None:
         rows.add_message(w, chat_id=chat["id"], author_kind="system", author_id="xo", message_id=new_ts, text=said,
-                         extra={"continued_from": old["ts"]})
+                         extra={"continued_from": old["ts"],
+                                **({"started_by": old["started_by"]} if old["started_by"] else {})})
 
     def also(w: Writes, session_id: str, note: str | None) -> dict[str, Any]:
         if wip is not None:
