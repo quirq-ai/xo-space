@@ -20,10 +20,8 @@ which agent answers, on every call:
   `DEFAULT_AGENT`, when `AGENT_NAME` is unset), else `default_runtime()`.
 * `default_runtime()`: what a thread runs on when nobody chose. The first
   runtime among the Space setting (the runtime policy's `default`, mirrored
-  here by storm), `AGENT_NAME` and `DEFAULT_AGENT`; else the first runtime by
-  `boot_rank` that is signed in (as the space advisory knows it; one it has
-  not read yet counts when installed); else the `claude_code` safe-boot
-  default.
+  here by storm), `AGENT_NAME` and `DEFAULT_AGENT`; else `opencode`, whatever
+  else is signed in: it works without an account, and boot installs it.
 
 A name in either variable that matches no manifest raises, so a typo stops the
 boot instead of turning the Space into another agent's.
@@ -86,7 +84,7 @@ class AgentManifest:
     #: protects them whichever agent runs, one with no runtime included
     #: (storm ch 16 §2.1).
     project_config_paths: tuple[str, ...] = ()
-    #: Where this runtime comes in the first-boot order; None for an exception.
+    #: Where this runtime comes in the runtimes' order; None for an exception.
     boot_rank: int | None = None
     #: The CLI's own folders, for a CLI that keeps them beside the person's (XDG); empty means home_dir's top folder.
     own_dirs: tuple[Path, ...] = ()
@@ -206,7 +204,7 @@ def _discover_manifests() -> dict[str, AgentManifest]:
 
 
 _MANIFESTS: dict[str, AgentManifest] | None = None
-_SAFE_BOOT = "claude_code"
+_SAFE_BOOT = "opencode"
 _preferred: str | None = None
 
 
@@ -299,16 +297,8 @@ def installed_runtimes() -> list[AgentManifest]:
 
 def default_runtime() -> str:
     """The runtime a thread runs on when nobody chose (see the module docstring)."""
-    ranked = runtimes()
-    names = {m.name for m in ranked}
-    chosen = next((n for n in (_preferred, *_env_agents()) if n in names), None)
-    if chosen:
-        return chosen
-    from services import advisory     # imported here: the advisory loads adapters, whose loader imports this module
-
-    facts = advisory.current().snapshot().runtimes
-    return next((m.name for m in ranked
-                 if (facts[m.name].signed_in if m.name in facts else installed(m.binary))), _SAFE_BOOT)
+    names = {m.name for m in runtimes()}
+    return next((n for n in (_preferred, *_env_agents()) if n in names), _SAFE_BOOT)
 
 
 def resolve_runtime(name: str) -> str:

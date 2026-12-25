@@ -175,21 +175,15 @@ class AliasAndDefaultTests(unittest.TestCase):
                                          ["antigravity", "codex"])
         self.assertEqual(stored, {"allowed": ["antigravity", "codex"], "default": "antigravity"})
 
-    def test_the_first_runtime_by_rank_that_is_signed_in_or_not_read_yet_and_installed(self):
-        first, second, third = [m.name for m in reg.runtimes()][:3]
+    def test_opencode_is_the_default_whatever_is_signed_in(self):
         everything = [m.name for m in reg.runtimes()]
-        cases = (({first: True, third: True}, first),                     # two signed in: the rank decides
-                 ({third: True}, first),                                  # first not read yet, but installed
-                 ({first: False, third: True}, second),                   # second not read yet, but installed
-                 ({first: False, second: False, third: True}, third),
-                 ({name: False for name in everything}, reg._SAFE_BOOT))
-        for signed_in, expected in cases:
+        for signed_in in ({n: True for n in everything}, {n: n != "opencode" for n in everything},
+                          {n: False for n in everything}, {}):
             snapshot = Snapshot(1, "", runtimes=frozen({n: RuntimeFacts(n, True, s) for n, s in signed_in.items()}))
-            advisory = SimpleNamespace(snapshot=lambda snapshot=snapshot: snapshot)
             with self.subTest(signed_in=signed_in), \
-                    mock.patch.object(space_advisory, "current", return_value=advisory), \
+                    mock.patch.object(space_advisory, "current", return_value=mock.Mock(snapshot=lambda: snapshot)), \
                     mock.patch.object(reg.shutil, "which", return_value="/bin/x"):
-                self.assertEqual(reg.default_runtime(), expected)
+                self.assertEqual(reg.default_runtime(), "opencode")
 
 
 class RuntimeChangeTests(CommsTestCase):

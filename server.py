@@ -313,6 +313,23 @@ async def _install_template_runtime() -> None:
     task.add_done_callback(_required_installs.discard)
 
 
+async def _install_default_runtime() -> None:
+    """With no agent named and no Space default chosen, install the default runtime when missing; non-fatal."""
+    from services.cowork_agent.registry.agent_registry import default_runtime, named_agent, preferred_runtime
+    from services.cowork_agent.storm.records.ledger import XO
+    from services.runtime_lifecycle import jobs
+
+    if _boot_installs_disabled() or named_agent() or preferred_runtime():
+        return
+    try:
+        job = await jobs.boot_install(default_runtime(), by=XO)
+    except Exception as exc:  # noqa: BLE001 - a missing CLI degrades its runtime, never the boot
+        print(f"⚠️ installing the default runtime failed (non-fatal): {exc}")
+        return
+    if job is not None:
+        print(f"🔧 {job.runtime} (the default runtime) install: {job.status}")
+
+
 def _run_setup_script(agent: str, script: str, repo_root: str, *, owns_env: bool) -> None:
     """Run one agent's setup.sh, streaming its output to the server log; only the named agent's may write .env."""
     print(f"🔧 Running agent setup for {agent}...")
@@ -773,6 +790,7 @@ async def lifespan(app: FastAPI):
                                               notes=[Replacement(), PersonEdits(), SinceLastTurn()],
                                               conversation=Conversation())) is not None:
             await runtime_policy.load(engine)
+            await _install_default_runtime()        # once the Space default is known, before work can start
             chats = storm_chats.boot(engine, storm_review.current())
             storm_jobs.boot(chats)
             print("   Storm engine: running")

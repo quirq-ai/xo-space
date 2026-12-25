@@ -164,8 +164,9 @@ Pick the active agent with `AGENT_NAME` (or from the Setup tab). Agents that exp
 
 | Agent | `AGENT_NAME` | Chat | Sessions | Notes |
 |---|:---:|:---:|:---:|---|
-| **Claude Code** | `claude_code` | ✅ | ✅ | `claude` CLI subprocess; the default when nothing is configured |
+| **Claude Code** | `claude_code` | ✅ | ✅ | `claude` CLI subprocess; what `install.sh` sets |
 | **Codex** | `codex` | ✅ | ✅ | `codex exec` subprocess |
+| **OpenCode** | `opencode` | ✅ | ✅ | `opencode` CLI; the default when `AGENT_NAME` is unset. Works without signing in, on its free models |
 | **OpenClaw** | `openclaw` | ✅ | ✅ | HTTP gateway on `:18789` |
 | **Hermes** | `hermes` | ✅ | ✅ | HTTP gateway on `:8642`, one per profile |
 | **Antigravity** | `antigravity` | ✅ | ✅ | `agy` CLI subprocess + Google OAuth |

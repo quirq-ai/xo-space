@@ -398,6 +398,11 @@ class JobTest(Fake):
             self.assertIsNone(await jobs.boot_install("fake", by="xo"))        # installed now
         self.assertIsNone(await jobs.boot_install(None, by="xo"))
 
+    async def test_an_install_that_leaves_no_cli_fails(self) -> None:
+        rt = self.runtime({"install": {"command": ["sh", "-c", "exit 6 | sh"]}}, binary=str(self.dir / "absent"))
+        with mock.patch.object(jobs.registry, "get", return_value=rt):
+            self.assertEqual((await jobs.boot_install("fake", by="xo")).status, "failed")
+
     async def test_openclaw_and_hermes_spaces_install_codex_and_others_install_nothing(self) -> None:
         for agent, runtimes in (("openclaw", ["codex"]), ("hermes", ["codex"]), ("claude_code", []),
                                 ("codex", [])):
@@ -435,6 +440,27 @@ class JobTest(Fake):
                 await asyncio.gather(*server._required_installs)
                 self.assertEqual([c.args[0] for c in install.await_args_list], installs)
 
+    async def test_boot_installs_the_default_runtime_only_when_nothing_was_chosen(self) -> None:
+        import server  # noqa: PLC0415 - lazily: server's import runs its dotenv bootstrap
+        from services.cowork_agent.registry import agent_registry
+        self.addCleanup(agent_registry.set_preferred_runtime, None)
+        unset = {"QUIRQ_SKIP_BOOT_INSTALL": "0", "AGENT_NAME": "", "DEFAULT_AGENT": ""}
+        for change, preferred, installs in (({}, None, ["opencode"]), ({}, "codex", []),
+                                            ({"AGENT_NAME": "claude_code"}, None, []),
+                                            ({"DEFAULT_AGENT": "codex"}, None, []),
+                                            ({"QUIRQ_SKIP_BOOT_INSTALL": "1"}, None, [])):
+            agent_registry.set_preferred_runtime(preferred)
+            with self.subTest(change=change, preferred=preferred), mock.patch.dict(os.environ, {**unset, **change}), \
+                    mock.patch.object(jobs, "boot_install", mock.AsyncMock(return_value=None)) as install:
+                await server._install_default_runtime()
+                self.assertEqual([c.args[0] for c in install.await_args_list], installs)
+
+    async def test_a_default_runtime_that_cant_be_installed_never_stops_the_boot(self) -> None:
+        import server  # noqa: PLC0415 - lazily: server's import runs its dotenv bootstrap
+        unset = {"QUIRQ_SKIP_BOOT_INSTALL": "0", "AGENT_NAME": "", "DEFAULT_AGENT": ""}
+        with mock.patch.dict(os.environ, unset), \
+                mock.patch.object(jobs, "boot_install", mock.AsyncMock(side_effect=OSError("no network"))):
+            await server._install_default_runtime()
 
 
 class StateTest(Fake):
