@@ -863,11 +863,12 @@ class ReviewItemTests(ReviewTestCase):
         kit = self.kit
         token = TOKEN_CMD["command"].split("=")[1]
         kit.scenario(self.started(claude.tool_call(SID, "t1", "Bash", TOKEN_CMD),
-                                  claude.can_use_tool("p1", "Bash", TOKEN_CMD, tool_use_id="t1"), {"sleep": 0.3},
+                                  claude.can_use_tool("p1", "Bash", TOKEN_CMD, tool_use_id="t1"), kit.once_asked(),
                                   {"exit": 1}))
         engine = await self.boot()
         sid = await self.thread_session()
         await engine.deliver(sid, message(1, "deploy"))
+        await kit.asked(sid)
         await kit.recorder.seen("session", session_id=sid, status="parked")
         item = (await self.client.get("/api/chat/review", params={"session": sid})).json()["items"][0]
         # The thread's and the exact rules would keep the token: withheld. The

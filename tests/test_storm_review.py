@@ -175,12 +175,13 @@ class HeldCallTests(ReviewTestCase):
     async def test_a_call_the_cli_withdraws_cannot_be_decided(self) -> None:
         kit = self.kit
         kit.scenario(self.started(claude.tool_call(SID, "t1", "Bash", PUSH),
-                                  claude.can_use_tool("p1", "Bash", PUSH, tool_use_id="t1"), {"sleep": 0.3},
+                                  claude.can_use_tool("p1", "Bash", PUSH, tool_use_id="t1"), kit.once_asked(),
                                   {"emit": {"type": "control_cancel_request", "request_id": "p1"}},
                                   *claude.text_turn(SID, "never mind"), claude.idle(SID)))
         engine = await self.boot()
         sid = await kit.session()
         await engine.deliver(sid, message(1))
+        await kit.asked(sid)
         withdrawn = await kit.recorder.seen("review.withdrawn", session_id=sid)
         self.assertRefused(await self.decide(withdrawn.data["id"], decision="allow"), 409, "withdrawn")
 
@@ -189,11 +190,12 @@ class GoneCallTests(ReviewTestCase):
     async def test_a_dead_epochs_allow_is_a_grant_the_retry_spends_once(self) -> None:
         kit = self.kit
         kit.scenario(self.started(claude.tool_call(SID, "t1", "Bash", PUSH),
-                                  claude.can_use_tool("p1", "Bash", PUSH, tool_use_id="t1"), {"sleep": 0.3},
+                                  claude.can_use_tool("p1", "Bash", PUSH, tool_use_id="t1"), kit.once_asked(),
                                   {"exit": 1}))
         engine = await self.boot()
         sid = await kit.session()
         await engine.deliver(sid, message(1, "push it"))
+        await kit.asked(sid)
         await kit.recorder.seen("session", session_id=sid, status="parked")
         parked = (await self.client.get("/api/chat/review", params={"session": sid})).json()["items"][0]
         self.assertTrue(parked["parked"])

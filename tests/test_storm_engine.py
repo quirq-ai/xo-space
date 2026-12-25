@@ -413,12 +413,13 @@ class HoldParkTests(EngineTestCase):
     async def test_a_call_the_cli_withdraws_withdraws_its_item(self) -> None:
         kit = self.kit
         kit.scenario(self.started(claude.tool_call(SID, "t1", "Bash", PUSH),
-                                  claude.can_use_tool("p1", "Bash", PUSH, tool_use_id="t1"), {"sleep": 0.3},
+                                  claude.can_use_tool("p1", "Bash", PUSH, tool_use_id="t1"), kit.once_asked(),
                                   {"emit": {"type": "control_cancel_request", "request_id": "p1"}},
                                   *claude.text_turn(SID, "never mind"), claude.idle(SID)))
         engine = await kit.boot(desk=self.desk)
         sid = await kit.session()
         await engine.deliver(sid, message(1))
+        await kit.asked(sid)
         await kit.recorder.seen("turn.finished", session_id=sid)
         await kit.until(lambda: self.desk.withdrawn)
         self.assertEqual(self.desk.withdrawn, [(self.desk.opened[0][0], "withdrawn")])
@@ -427,11 +428,12 @@ class HoldParkTests(EngineTestCase):
     async def test_a_call_held_when_its_process_dies_is_parked_and_decided_as_a_grant(self) -> None:
         kit = self.kit
         kit.scenario(self.started(claude.tool_call(SID, "t1", "Bash", PUSH),
-                                  claude.can_use_tool("p1", "Bash", PUSH, tool_use_id="t1"), {"sleep": 0.3},
+                                  claude.can_use_tool("p1", "Bash", PUSH, tool_use_id="t1"), kit.once_asked(),
                                   {"exit": 1}))
         engine = await kit.boot(desk=self.desk)
         sid = await kit.session()
         await engine.deliver(sid, message(1))
+        await kit.asked(sid)
         parked = await kit.recorder.seen("session", session_id=sid, status="parked")
         (item, ask), = self.desk.opened
         self.assertEqual(self.desk.parked, [(item, "process_ended")])
