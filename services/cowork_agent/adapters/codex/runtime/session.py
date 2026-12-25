@@ -55,7 +55,6 @@ from services.cowork_agent.adapters.codex.runtime.tools import (
     describe_change,
     file_call_id,
     describe_command,
-    one_line,
     own_edit,
     skill_read,
 )
@@ -85,6 +84,7 @@ from services.cowork_agent.adapters.contract import (
     UserInput,
 )
 from services.cowork_agent.adapters.questions import native_answer, options as question_options
+from services.cowork_agent.adapters.wording import one_line
 from utils.commands import LineTooLong
 
 log = logging.getLogger(__name__)

@@ -76,7 +76,6 @@ from services.cowork_agent.adapters.antigravity.runtime.tools import (
     artifact_write,
     describe,
     inside,
-    one_line,
     own_edit,
     protected_any,
 )
@@ -115,6 +114,7 @@ from services.cowork_agent.adapters.contract import (
     Usage,
     UserInput,
 )
+from services.cowork_agent.adapters.wording import one_line
 from utils.commands import LineTooLong
 
 log = logging.getLogger(__name__)

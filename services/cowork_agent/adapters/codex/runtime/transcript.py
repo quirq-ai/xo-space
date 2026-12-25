@@ -32,7 +32,6 @@ from services.cowork_agent.adapters.codex.runtime.tools import (
     describe_item,
     file_call_id,
     file_changes,
-    one_line,
 )
 from services.cowork_agent.adapters.contract import (
     RunInfo,
@@ -41,6 +40,7 @@ from services.cowork_agent.adapters.contract import (
     TranscriptItem,
     TranscriptPage,
 )
+from services.cowork_agent.adapters.wording import one_line
 
 TITLE_MAX = 80
 #: A tool result's text is cut to this many characters here (core cuts again

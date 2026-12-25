@@ -44,7 +44,6 @@ from typing import Any
 from services.cowork_agent.adapters.claude_code.runtime.tools import (
     CONTENT_KEYS,
     describe_call,
-    one_line,
 )
 from services.cowork_agent.adapters.contract import (
     Error,
@@ -74,7 +73,7 @@ from services.cowork_agent.adapters.contract import (
     TurnStarted,
     Usage,
 )
-from services.cowork_agent.adapters.wording import retry_notice
+from services.cowork_agent.adapters.wording import one_line, retry_notice, step_title, thinking_steps
 
 #: A run's title is one line of at most this many characters (contract RunInfo).
 RUN_TITLE_MAX = 80
@@ -496,7 +495,7 @@ class Wire:
                 state.text += delta["thinking"]
                 if self._shown(run, "text"):
                     outs.append(Out(ThinkingDelta, {"block_id": state.block_id, "delta": delta["thinking"],
-                                                    "step_title": _step_title(state.text),
+                                                    "step_title": step_title(state.text),
                                                     "turn_id": turn, "run": run}))
             elif dtype == "input_json_delta" and isinstance(delta.get("partial_json"), str):
                 if state.counter is not None and state.call_id and self._shown(run, "tool"):
@@ -857,24 +856,6 @@ def _result_summary(content: object) -> str | None:
     if isinstance(content, list):
         content = "\n".join(str(c.get("text") or "") for c in content if isinstance(c, dict))
     return one_line(content) if isinstance(content, str) and content.strip() else None
-
-
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s")
-
-
-def _first_sentence(paragraph: str) -> str:
-    return one_line(_SENTENCE_END.split(paragraph.strip(), 1)[0], RUN_TITLE_MAX)
-
-
-def _step_title(text: str) -> str | None:
-    """The live header: the first sentence of the latest paragraph (VS1)."""
-    latest = text[text.rfind("\n\n") + 2:] if "\n\n" in text else text
-    return _first_sentence(latest) if latest.strip() else None
-
-
-def thinking_steps(text: str) -> tuple[str, ...]:
-    """One line per paragraph of the thinking summary."""
-    return tuple(_first_sentence(p) for p in text.split("\n\n") if p.strip())
 
 
 def plan_items(tool: str, args: dict[str, Any]) -> tuple[PlanItem, ...] | None:

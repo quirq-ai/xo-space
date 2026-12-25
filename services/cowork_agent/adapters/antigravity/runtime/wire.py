@@ -45,7 +45,7 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping
 
-from services.cowork_agent.adapters.antigravity.runtime.tools import describe, one_line
+from services.cowork_agent.adapters.antigravity.runtime.tools import describe
 from services.cowork_agent.adapters.contract import (
     Event,
     Notice,
@@ -62,6 +62,7 @@ from services.cowork_agent.adapters.contract import (
     TurnStarted,
     Usage,
 )
+from services.cowork_agent.adapters.wording import one_line
 
 #: agy's own refusals, as a tool's error message: XO's hook, or agy's
 #: default policy in headless mode.

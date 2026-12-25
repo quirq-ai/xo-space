@@ -31,9 +31,9 @@ from typing import Any, Iterable, Mapping
 
 from services.cowork_agent.adapters.antigravity.runtime.install import AGY_PREFIX
 from services.cowork_agent.adapters.contract import ToolKind
+from services.cowork_agent.adapters.wording import one_line
 from services.cowork_agent.registry.agent_registry import all_agents
 
-SUMMARY_MAX = 200
 #: The files in a checkout that make agy run code on its own: its workspace
 #: hooks, plugins, rules, agents and MCP servers. The integrity check watches
 #: them (storm ch 16 §2.1) and no edit of them is accepted unasked.
@@ -77,11 +77,6 @@ class Call:
     mcp: tuple[str, str] | None = None
     content_sha256: str | None = None
     description: str | None = None        # the agent's own words for what it does (a command's toolSummary)
-
-
-def one_line(text: str, limit: int = SUMMARY_MAX) -> str:
-    first = " ".join(str(text).split("\n", 1)[0].split())
-    return first if len(first) <= limit else first[: limit - 1] + "…"
 
 
 def _first(args: Mapping[str, Any], keys: Iterable[str]) -> str | None:
@@ -194,7 +189,7 @@ def describe(tool: str, args: Mapping[str, Any] | None, cwd: str, *, exists=os.p
     if tool in QUESTIONS:
         asked = args.get("questions") or [None]
         first = asked[0].get("question") if isinstance(asked, list) and isinstance(asked[0], Mapping) else None
-        return Call("ask", tool, one_line(first or "A question"), None, "ask the person a question")
+        return Call("ask", tool, one_line(str(first or "A question")), None, "ask the person a question")
     if tool == "update_steps":
         return Call("plan", tool, "Update the plan", None, "update the plan")
     return Call("other", tool, one_line(tool.replace("_", " ").capitalize()), None, one_line(f"use agy's {tool}"),

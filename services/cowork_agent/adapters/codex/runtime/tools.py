@@ -27,9 +27,9 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from services.cowork_agent.adapters.contract import ToolKind
+from services.cowork_agent.adapters.wording import one_line
 from services.cowork_agent.registry.agent_registry import all_agents
 
-SUMMARY_MAX = 200
 #: The files in a checkout that make codex run code on its own (its project
 #: config: settings, hooks, exec policies); the integrity check watches them
 #: (storm ch 16 §2.1) and the runtime never accepts an edit to them itself.
@@ -57,12 +57,6 @@ class Call:
     url: str | None = None
     mcp: tuple[str, str] | None = None
     content_sha256: str | None = None
-
-
-def one_line(text: str, limit: int = SUMMARY_MAX) -> str:
-    """One display line: the first line, cut to ``limit`` characters."""
-    first = " ".join(text.split("\n", 1)[0].split())
-    return first if len(first) <= limit else first[: limit - 1] + "…"
 
 
 def unwrap(command: object) -> str:

@@ -30,8 +30,8 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from services.cowork_agent.adapters.claude_code._project_encoding import encode_path
-from services.cowork_agent.adapters.claude_code.runtime.tools import describe_call, one_line
-from services.cowork_agent.adapters.claude_code.runtime.wire import plan_items, thinking_steps
+from services.cowork_agent.adapters.claude_code.runtime.tools import describe_call
+from services.cowork_agent.adapters.claude_code.runtime.wire import plan_items
 from services.cowork_agent.adapters.contract import (
     RunInfo,
     RuntimeFailure,
@@ -39,6 +39,7 @@ from services.cowork_agent.adapters.contract import (
     TranscriptItem,
     TranscriptPage,
 )
+from services.cowork_agent.adapters.wording import one_line, thinking_steps
 from services.timestamps import iso, parse_ts
 
 CONVERSATION = frozenset({"user", "assistant"})

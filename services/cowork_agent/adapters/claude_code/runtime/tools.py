@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from services.cowork_agent.adapters.contract import ToolKind
+from services.cowork_agent.adapters.wording import one_line
 
 #: Neutral tool names and the claude tools they stand for.
 REF_TOOLS: dict[str, tuple[str, ...]] = {
@@ -38,7 +39,6 @@ REF_TOOLS: dict[str, tuple[str, ...]] = {
 #: written (``ToolInputDelta``), and the input key that holds it.
 CONTENT_KEYS: dict[str, str] = {"Write": "content", "Edit": "new_string", "NotebookEdit": "new_source"}
 
-SUMMARY_MAX = 200
 #: Input fields that only describe a call for a person, never change what it
 #: does: claude rewrites a command's ``description`` on every retry.
 DISPLAY_ONLY: dict[str, frozenset[str]] = {"Bash": frozenset({"description"}),
@@ -190,9 +190,3 @@ def _name(path: str) -> str:
 
 def _some(path: str) -> tuple[str, ...]:
     return (path,) if path else ()
-
-
-def one_line(text: str, limit: int = SUMMARY_MAX) -> str:
-    """One display line: the first line, cut to ``limit`` characters."""
-    first = " ".join(text.split("\n", 1)[0].split())
-    return first if len(first) <= limit else first[: limit - 1] + "…"

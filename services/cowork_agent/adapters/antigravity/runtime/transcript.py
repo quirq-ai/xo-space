@@ -24,10 +24,11 @@ from typing import Any, Iterable, Mapping
 from urllib.parse import unquote, urlparse
 
 from services.cowork_agent.adapters.antigravity.runtime.env import agy_home, brain_dir
-from services.cowork_agent.adapters.antigravity.runtime.tools import describe, one_line
+from services.cowork_agent.adapters.antigravity.runtime.tools import describe
 from services.cowork_agent.adapters.antigravity.runtime.wire import DENIED
 from services.cowork_agent.adapters.contract import RunInfo, RuntimeFailure, SessionInfo, TranscriptItem, \
     TranscriptPage
+from services.cowork_agent.adapters.wording import one_line
 
 _ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _USER_REQUEST = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)

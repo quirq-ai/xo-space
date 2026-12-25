@@ -43,7 +43,6 @@ from services.cowork_agent.adapters.codex.runtime.tools import (
     diff_stat,
     file_call_id,
     file_changes,
-    one_line,
 )
 from services.cowork_agent.adapters.contract import (
     Error,
@@ -70,7 +69,7 @@ from services.cowork_agent.adapters.contract import (
     TurnStarted,
     Usage,
 )
-from services.cowork_agent.adapters.wording import api_message, retry_notice, step_title, thinking_steps
+from services.cowork_agent.adapters.wording import api_message, one_line, retry_notice, step_title, thinking_steps
 
 log = logging.getLogger(__name__)
 

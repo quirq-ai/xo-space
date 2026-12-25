@@ -32,7 +32,6 @@ import time
 from collections import deque
 from typing import Any, Mapping
 
-from services.cowork_agent.adapters.antigravity.runtime.tools import one_line
 from services.cowork_agent.adapters.antigravity.runtime.transcript import strip_header
 from services.cowork_agent.adapters.antigravity.runtime.wire import DENIED, Out, Wire
 from services.cowork_agent.adapters.contract import (
@@ -47,7 +46,7 @@ from services.cowork_agent.adapters.contract import (
     ToolFinished,
     Usage,
 )
-from services.cowork_agent.adapters.wording import api_message, step_title, thinking_steps
+from services.cowork_agent.adapters.wording import api_message, one_line, step_title, thinking_steps
 
 #: Updates that carry nothing to show.
 QUIET_UPDATES = frozenset({"available_commands_update", "current_mode_update", "config_option_update",

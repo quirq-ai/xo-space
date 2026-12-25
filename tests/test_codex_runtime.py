@@ -40,7 +40,8 @@ from services.cowork_agent.adapters.codex.runtime.tools import (
     unwrap,
 )
 from services.cowork_agent.adapters.codex.runtime import transcript
-from services.cowork_agent.adapters.codex.runtime.wire import Wire, thinking_steps
+from services.cowork_agent.adapters.codex.runtime.wire import Wire
+from services.cowork_agent.adapters.wording import thinking_steps
 from tests.fakes import codex as cx
 from tests.fakes import expect, install, scenario
 from tests.fakes.host import ScriptedHost
