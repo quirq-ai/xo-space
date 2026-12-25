@@ -125,13 +125,14 @@ class CoalescingTests(BusCase):
         client = self.reader()
         await self.turn()
         self.feed.live(c.TextDelta, block_id="b1", delta="All done")
-        self.feed.stored("step.text", {"block_id": "b1", "text": "All done"})
+        self.feed.stored("step.text", {"block_id": "b1", "text": "All done", "began_seq": 1})
         self.feed.stored("turn.finished", {"status": "finished"})
         await asyncio.sleep(0)
         self.assertEqual([t for t in client.types if t.startswith(("block", "turn"))],
                          ["turn.started", "block.started", "block.updated", "block.started", "block.finished",
                           "turn.finished"])
-        self.assertEqual(client.finished(TURN), [{"id": "b1", "type": "answer", "index": 0, "text": "All done"}])
+        self.assertEqual(client.finished(TURN), [{"id": "b1", "type": "answer", "index": 0, "began_seq": 1,
+                                                  "text": "All done"}])
         self.assertEqual(self.bus.turns.running, {})    # the snapshot is dropped with the turn
 
 

@@ -230,7 +230,7 @@ class Bus:
         if running.epoch is not None and epoch < running.epoch:
             return                          # from a stale process the engine hasn't caught yet
         try:
-            self._publish(running.frames(running.presenter.ephemeral(event)))
+            self._publish(running.frames(running.presenter.ephemeral(event, self.processed)))
         except Exception:  # noqa: BLE001 - a live update it can't present is skipped, never fatal
             log.exception("storm stream: presenting %s for turn %s failed", type(event).__name__, event.turn_id)
         if running.presenter.dirty:

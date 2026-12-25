@@ -665,6 +665,13 @@ class ToolOutputDelta(Event):
     delta: str
 
 
+def streamed_id(event: Event) -> str | None:
+    """The block or call an event is of, for the kinds that can stream before they are recorded."""
+    if isinstance(event, (TextDelta, TextDone, ThinkingDelta, ThinkingDone)):
+        return event.block_id
+    return event.call_id if isinstance(event, (ToolInputDelta, ToolStarted)) else None
+
+
 @dataclass(frozen=True, kw_only=True)
 class ToolFinished(Event):
     call_id: str

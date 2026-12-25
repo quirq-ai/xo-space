@@ -214,8 +214,10 @@ def finish_turn(w: Writes, ids: Ids, end: TurnEnd, epoch: int) -> list[str]:
     return dropped
 
 
-def step(w: Writes, ids: Ids, event: c.Event, epoch: int) -> None:
-    w.append(STEP_TYPES[type(event)], event_data(event), **ids.columns(turn_id=event.turn_id, epoch=epoch))
+def step(w: Writes, ids: Ids, event: c.Event, epoch: int, *, began_seq: int | None = None) -> None:
+    """``began_seq``: the latest stored event when it began to stream: its place among the thread's messages."""
+    began = {} if began_seq is None else {"began_seq": began_seq}
+    w.append(STEP_TYPES[type(event)], {**event_data(event), **began}, **ids.columns(turn_id=event.turn_id, epoch=epoch))
 
 
 def event_data(event: c.Event) -> dict[str, Any]:

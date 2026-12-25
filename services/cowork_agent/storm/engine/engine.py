@@ -312,6 +312,7 @@ class Engine:
         self._wake_to_start: deque[float] = deque(maxlen=LATENCY_SAMPLES)
         self._first_token: deque[float] = deque(maxlen=LATENCY_SAMPLES)
         self._closing = False
+        self.stored_seq = 0                                  # the latest stored event's
 
     # ── life ─────────────────────────────────────────────────────────────
 
@@ -2178,6 +2179,7 @@ class Engine:
     # ── plumbing ─────────────────────────────────────────────────────────
 
     def _committed(self, events: list[StoredEvent]) -> None:
+        self.stored_seq = events[-1].seq
         for event in events:
             if event.type == "intent":
                 self._mirror(event.data)

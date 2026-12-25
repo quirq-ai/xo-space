@@ -358,6 +358,19 @@ def test_opencode_running_after_open_is_the_picked_model(monkeypatch, home):
     assert session.running() == (session.spec.model, session.spec.effort) == ("fake/m2", "high")
 
 
+def test_a_start_waits_for_the_person_s_own_models_to_load(monkeypatch, home):
+    monkeypatch.setattr(runtime_module, "LOAD_WAIT_S", 2)
+    early = cases.handshake(configured=cases.options(models=(("opencode/free", "Free"),), current="opencode/free"))
+    own = cases.options(efforts=("high", "low"))
+    late = [*early, {"sleep": 0.3}, base.update("config_option_update", configOptions=own)]
+    for asked in ({"model": "fake/m1"}, {"effort": "high"}):
+        installed(monkeypatch, home, [*late, *base.call("session/set_config_option", {"configOptions": own})])
+        assert opened(home, **asked)[1].running() == ("fake/m1", "high"), asked
+    failure = refused(monkeypatch, home, [*late, *DELETED], model="fake/gone")
+    assert (failure.retryable, failure.message) == (True, "OpenCode still doesn't offer fake/gone after 2 s")
+    assert refused(monkeypatch, home, [*early, {"exit": 1}], model="fake/m1").code == "process_died"
+
+
 def test_open_refuses_unlisted_effort(monkeypatch, home):
     chosen = cases.options(current="fake/m2", efforts=("low", "high"))
     installed(monkeypatch, home, [

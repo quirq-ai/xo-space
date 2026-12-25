@@ -299,6 +299,16 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance([e for e in seen if isinstance(e, c.ThinkingDone)][0].duration_ms, int)
         self.assertNotIn(turn, [e.block_id for e in seen if isinstance(e, (c.TextDelta, c.TextDone))])
 
+    async def test_the_words_before_a_file_are_done_once_the_model_starts_writing_it(self):
+        cli, session = await self.open()
+        await session.send(c.UserInput(text="go"))
+        await self.settle()
+        self.chunk(cli, "Writing it.")
+        cli.update({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "write", "name": "write", "status": "pending"})
+        seen = await self.events(session, c.ToolInputDelta)
+        self.assertEqual([type(e) for e in seen[-3:]], [c.TextDelta, c.TextDone, c.ToolInputDelta])
+        await session.close()
+
     async def test_grok_s_messages_are_told_apart_by_its_own_notification(self):
         cli, session = await self.open("grok_build")
 

@@ -163,6 +163,7 @@ class Turn:
     forged: bool = False                 # its output opened one of XO's own message tags (``storm/authority``)
     output_block: str | None = None      # the text block being scanned for one
     output_scan: EnvelopeScanner = field(default_factory=EnvelopeScanner)
+    began: dict[str, int] = field(default_factory=dict)     # block or call → the latest stored event as it began
 
 
 @dataclass
@@ -829,6 +830,9 @@ class LiveSession:
                 ev, (c.TextDelta, c.ThinkingDelta, c.ToolStarted, c.ToolInputDelta)):
             turn.first_token = self.engine.clock.monotonic()
             self.engine.first_token(turn)
+        streamed = c.streamed_id(ev) if turn is not None and ev.turn_id == turn.id and ev.run is None else None
+        if streamed is not None:
+            turn.began.setdefault(streamed, self.engine.stored_seq)
         if turn is not None and turn.ended is not None and ev.turn_id == turn.id and ev.run is None:
             self._after_end(turn, ev)
         if turn is not None and not turn.forged and ev.turn_id == turn.id and ev.run is None and isinstance(
@@ -906,7 +910,8 @@ class LiveSession:
                         turn.retryable = ev
                     elif ev.code == "process_died":
                         turn.crashed = True
-            await self.write(lambda w: records.step(w, self.meta.ids, ev, self.epoch))
+            began = turn.began.pop(streamed) if streamed is not None else None
+            await self.write(lambda w: records.step(w, self.meta.ids, ev, self.epoch, began_seq=began))
             if isinstance(ev, c.Notice) and ev.code == "credentials_changed":
                 await self.engine.credentials_changed(self)
         else:

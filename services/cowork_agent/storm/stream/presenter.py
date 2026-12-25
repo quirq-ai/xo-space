@@ -182,6 +182,7 @@ class TurnPresenter:
         self._output: dict[str, _Appended] = {}
         self._progress: dict[str, dict[str, Any]] = {}
         self._waiting: set[str] = set()
+        self._began: dict[str, int] = {}                # block or call -> the latest stored event as it began
         self._dirty: dict[str, None] = {}               # block ids with changes to send
         self._dirty_rows: dict[str, None] = {}
         self._dirty_bytes: dict[str, None] = {}
@@ -195,6 +196,8 @@ class TurnPresenter:
             return []
         self.last_seq = max(self.last_seq, event.seq)
         d, kind = event.data, event.type
+        if "began_seq" in d:
+            self._began[d.get("block_id") or d["call_id"]] = d["began_seq"]
         if kind == "step.text":
             return self._text_done(d)
         if kind == "step.thinking":
@@ -227,7 +230,8 @@ class TurnPresenter:
             if spawn and event.run_id:
                 self._run_calls[event.run_id] = spawn
         elif kind == "step.message":        # the owner wrote: the turn's next steps go below it
-            return self._close_groups()
+            outs = self._close_groups()
+            return outs + self._provisional_start(self._pending_home(), "activity") if self._pending else outs
         elif kind == "share":
             return self._shared(d)
         elif kind == "turn.finished":
@@ -406,10 +410,11 @@ class TurnPresenter:
 
     # ── the live overlay: ephemeral events ───────────────────────────────
 
-    def ephemeral(self, event: c.Event) -> list[Out]:
-        """Apply a live-only event (deltas, bytes, output, progress). Returns
-        the ``block.started`` of a block that starts streaming before the
-        record has it; everything else is sent by ``flush``."""
+    def ephemeral(self, event: c.Event, stored_seq: int = 0) -> list[Out]:
+        """Apply a live-only event (deltas, bytes, output, progress) that came
+        after the stored event ``stored_seq``. Returns the ``block.started``
+        of a block that starts streaming before the record has it; everything
+        else is sent by ``flush``."""
         if self.ended or event.turn_id != self.turn_id:
             return []
         if isinstance(event, c.RunProgress):
@@ -422,6 +427,8 @@ class TurnPresenter:
         if event.run is not None:               # a sub-agent's own steps belong to its run (ch 14)
             self._sub_agent_ask(event)
             return []
+        if (streamed := c.streamed_id(event)) is not None:
+            self._began.setdefault(streamed, stored_seq)
         if isinstance(event, c.TextDelta):
             return self._text_delta(event)
         if isinstance(event, c.ThinkingDelta):
@@ -566,8 +573,12 @@ class TurnPresenter:
 
     # ── views ────────────────────────────────────────────────────────────
 
+    def _place_of(self, id_: str) -> dict[str, int]:
+        """The latest stored event when this block or call began, where that is known: its place among the messages."""
+        return {"began_seq": self._began[id_]} if id_ in self._began else {}
+
     def _view(self, block: _Block, *, live: bool = False) -> dict[str, Any]:
-        view: dict[str, Any] = {"id": block.id, "type": block.type, "index": block.index}
+        view: dict[str, Any] = {"id": block.id, "type": block.type, "index": block.index, **self._place_of(block.id)}
         if block.type == "thinking":
             view.update(header=wording.thinking_header(step_title=None, duration_ms=block.duration_ms, done=True),
                         steps=list(block.steps), duration_ms=block.duration_ms)
@@ -590,7 +601,7 @@ class TurnPresenter:
     def _live_view(self, block_id: str) -> dict[str, Any]:
         """A block that so far only streams."""
         type_ = self._provisional[block_id]
-        view: dict[str, Any] = {"id": block_id, "type": type_, "index": None}
+        view: dict[str, Any] = {"id": block_id, "type": type_, "index": None, **self._place_of(block_id)}
         if type_ == "text":
             view["text"] = self._text[block_id].sent if block_id in self._text else ""
         elif type_ == "thinking":
@@ -621,7 +632,7 @@ class TurnPresenter:
     def _row_view(self, row: _Row, *, live: bool) -> dict[str, Any]:
         view: dict[str, Any] = {"call_id": row.call_id, "kind": row.kind, "tool": row.tool,
                                 "line": self._row_line(row, live=live), "status": row.status, "target": row.target,
-                                "summary": row.summary, "bytes": row.size}
+                                "summary": row.summary, "bytes": row.size, **self._place_of(row.call_id)}
         if live and row.status == "running":
             view.update(self._row_live(row))
         if live and row.call_id in self._output:
@@ -655,7 +666,7 @@ class TurnPresenter:
     def _pending_view(self, call: str) -> dict[str, Any]:
         size = self._bytes.get(call, 0)
         return {"call_id": call, "kind": None, "tool": None, "line": wording.pending_line(size), "status": "running",
-                "target": None, "summary": None, "bytes": size, "pending": True}
+                "target": None, "summary": None, "bytes": size, "pending": True, **self._place_of(call)}
 
 
 def present(events: Iterable[StoredEvent]) -> list[dict[str, Any]]:

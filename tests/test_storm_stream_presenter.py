@@ -176,6 +176,16 @@ class FoldTests(unittest.TestCase):
                           ("b1", "answer", [])])
         self.assertEqual(blocks, fold(t.events))
 
+    def test_a_file_being_written_as_the_owner_writes_stays_in_sight(self) -> None:
+        t = Turn()
+        live = TurnPresenter(TURN)
+        fold([t.stored("turn.started", origin="person"), t.tool("a", "command", "Build", "make"), t.done("a")], live)
+        live.ephemeral(Turn.live(c.ToolInputDelta, call_id="w", bytes_so_far=0), 3)
+        outs = live.durable(t.stored("step.message", message_id="cmsg_1"))
+        self.assertEqual([(o.type, o.data["block"]["id"], [(r["call_id"], r.get("began_seq"))
+                                                           for r in o.data["block"]["rows"]]) for o in outs],
+                         [("block.finished", "turn_1:g0", [("a", None)]), ("block.started", "turn_1:g1", [("w", 3)])])
+
     def test_a_group_waits_for_its_last_row_and_a_row_that_never_ended_is_cancelled(self) -> None:
         t = Turn()
         t.stored("turn.started", origin="person")
@@ -222,7 +232,8 @@ class FoldTests(unittest.TestCase):
         apply(t.events[0])
         for piece in ("I'm reading. ", "\n\nThen fixing."):
             live.ephemeral(Turn.live(c.ThinkingDelta, block_id="th", delta=piece, step_title=piece.strip()))
-        apply(t.stored("step.thinking", block_id="th", steps=["I'm reading.", "Then fixing."], duration_ms=900))
+        apply(t.stored("step.thinking", block_id="th", steps=["I'm reading.", "Then fixing."], duration_ms=900,
+                       began_seq=0))
         apply(t.tool("x", "command", "Run it", "./run"))
         live.ephemeral(Turn.live(c.ToolOutputDelta, call_id="x", delta="line 1\n"))
         live.ephemeral(Turn.live(c.TextDelta, block_id="gone", delta="half"))

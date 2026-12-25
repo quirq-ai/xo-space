@@ -45,7 +45,7 @@ CANCELLED = {"outcome": {"outcome": "cancelled"}}
 #: completed ("cancelled": interrupted), as a refusal or an output limit in a successful result does there.
 FAILED_STOPS = frozenset({"max_turn_requests"})
 #: A turn's next step: the text or thinking before it is done.
-NEXT_STEPS = (c.ToolStarted, c.QuestionAsked, c.Notice, c.Error, c.TurnFinished)
+NEXT_STEPS = (c.ToolInputDelta, c.ToolStarted, c.QuestionAsked, c.Notice, c.Error, c.TurnFinished)
 
 
 class ApiFailure(c.RuntimeFailure):
@@ -207,6 +207,7 @@ class AcpSession:
         self._native_prompt = False
         self._context = None                # the turn's last usage_update: (used, size)
         self._options = []                  # the CLI's latest configOptions
+        self._options_changed = asyncio.Event()     # also set when the CLI exits
         self._current_model = None
         #: The models ``session/new`` (or ``session/load``) offered: ACP's ``currentModelId`` and
         #: ``availableModels``, each as the CLI lists it (``AcpRuntime.context`` reads its window there).
@@ -223,6 +224,7 @@ class AcpSession:
                 await asyncio.gather(self._task, return_exceptions=True)
             if self.state not in ("closing", "closed"):
                 self.state = "failed"
+                self._options_changed.set()
                 if self._guard:
                     await self._guard.close()
                 self._emit(c.SessionClosed, reason="ACP process exited", exit_code=code)
@@ -266,8 +268,8 @@ class AcpSession:
         self.models = models if isinstance(models, dict) else {}
         current = self.models.get("currentModelId")
         self._current_model = current if isinstance(current, str) else None
-        if isinstance(result, dict) and isinstance(result.get("configOptions"), list):
-            self._options = result["configOptions"]
+        if not self._options:               # else the CLI has sent newer ones since it answered
+            self._read_options(result)
         self._emit(c.SessionStarted, model=self.spec.model or (current if isinstance(current, str) else None),
                    cwd=self.spec.cwd, cli_version=version)
 
@@ -438,10 +440,26 @@ class AcpSession:
             self._emit(c.ThinkingDone, block_id=block.id, steps=thinking_steps(block.text),
                        duration_ms=int((time.monotonic() - block.started) * 1000))
 
+    def _read_options(self, data):
+        if isinstance(data.get("configOptions"), list):
+            self._options = data["configOptions"]
+            self._options_changed.set()
+
+    async def options_until(self, settled):
+        """Waits until ``settled(options)``, or until the CLI exits."""
+        while self.state != "failed" and not settled(self._options):
+            self._options_changed.clear()
+            await self._options_changed.wait()
+
     def _update(self, method, params):
-        if not self._turn or params.get("sessionId") != self.native_id:
+        if self.native_id and params.get("sessionId") != self.native_id:
             return
         data = params.get("update", {})
+        if method == "session/update" and data.get("sessionUpdate") == "config_option_update":
+            self._read_options(data)
+            return
+        if not self._turn:
+            return
         if method != "session/update":
             self._dialect.notified(self, method, data)
             return
@@ -495,8 +513,8 @@ class AcpSession:
             self._emit(c.Notice, code="compaction_failed",
                        message=str(data.get("error") or "The CLI couldn't compact the conversation's context"))
         elif kind not in ("plan",               # its own to-do list: XO's checklist is the one shown
-                          "available_commands_update", "config_option_update", "current_mode_update",
-                          "session_info_update", "user_message_chunk", "compaction_update", "compaction_summary_chunk"):
+                          "available_commands_update", "current_mode_update", "session_info_update",
+                          "user_message_chunk", "compaction_update", "compaction_summary_chunk"):
             self._emit(c.Notice, code="unknown_wire", message=f"Unrecognized ACP update: {kind}")
 
     def _started(self, key, call):

@@ -22,7 +22,7 @@ from services.cowork_agent.adapters.opencode.lifecycle.logins import active_logi
 from services.cowork_agent.adapters.opencode.runtime import limits, probe, support, tools
 from services.cowork_agent.adapters.opencode.runtime.config import global_files, role_text, session_config, write_config
 from services.cowork_agent.adapters.opencode.runtime.env import known_env, session_env
-from services.cowork_agent.adapters.opencode.runtime.gate import OpencodeGate
+from services.cowork_agent.adapters.opencode.runtime.gate import LOAD_WAIT_S, OpencodeGate
 from services.cowork_agent.adapters.opencode.runtime.session import UNLOADED, OpencodeSession, elicit, steer
 from services.storage.atomic_write import write_text_durable
 from services.storage.layout import run_dir
@@ -194,6 +194,7 @@ class OpencodeRuntime(AcpRuntime):
                 raise c.RuntimeFailure("spec_refused", UNLOADED)
             await self._require_comms(gate)
             if spec.model or spec.effort:
+                await self._until_loaded(session, spec)
                 report = await session.update(model=spec.model, effort=spec.effort)
                 refused = next((i for i in report.items if i.support == "refused"), None)
                 if refused:
@@ -223,6 +224,19 @@ class OpencodeRuntime(AcpRuntime):
             if (found := status(gate.mcp, name)) != "connected":
                 raise c.RuntimeFailure("protocol", f"OpenCode can't use the conversation tools on {name} "
                                        f"({found}); XO will retry with backoff", retryable=True)
+
+    @staticmethod
+    async def _until_loaded(session, spec):
+        """OpenCode opens a session before every provider has loaded: the chosen model isn't listed yet, and its
+        stand-in for the person's default model has no efforts (XO asks none of a default that takes none)."""
+        def loaded(options):
+            return spec.model in probe.choices(options, "model") if spec.model else probe.effort_options(options)
+        try:
+            async with asyncio.timeout(LOAD_WAIT_S):
+                await session.options_until(loaded)
+        except TimeoutError:
+            raise c.RuntimeFailure("protocol", f"OpenCode still doesn't offer {spec.model or f'{spec.effort} effort'} "
+                                   f"after {LOAD_WAIT_S} s", retryable=True) from None
 
     async def list_sessions(self, *, cwd=None, limit=50):
         return await asyncio.to_thread(history.sessions, cwd=cwd, limit=limit)

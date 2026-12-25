@@ -423,9 +423,7 @@ class Wire:
             return self._run_turn_ended(run, status, error)
         if turn_id != self.current_turn or self.current_turn is None:
             return []                       # a turn this session already closed
-        outs = self._cancel_open_tools(turn_id)
-        if status == "interrupted":
-            outs += self._cut_off_blocks(turn_id)
+        outs = [*self._cancel_open_tools(turn_id), *self._cut_off_blocks(turn_id)]
         message = None
         if status == "failed":
             message = api_message((error or {}).get("message") or "the turn failed")
@@ -436,7 +434,6 @@ class Wire:
         outs.append(Out(TurnFinished, {"turn_id": turn_id, "status": status, "text": text,
                                        "structured": _structured(text), "error": message, "usage": self._usage}))
         self.current_turn = None
-        self._blocks = {k: v for k, v in self._blocks.items() if v.run is not None}
         outs += self._to_background()
         self._awaiting_idle = True
         plan = self._plans.pop(turn_id, None)
@@ -494,6 +491,8 @@ class Wire:
             return self._activity(item, parent=run)
         if not isinstance(item_id, str):
             return self.unknown(f"item/started {kind} without an id")
+        if kind == "userMessage" and run is None:
+            return self._cut_off_blocks(self.current_turn)      # codex drops what it was writing, and starts again
         if kind in IGNORED_ITEMS:
             return []
         if kind in WORDS:
@@ -761,8 +760,10 @@ class Wire:
     def _error(self, params: dict[str, Any]) -> list[Out]:
         error = params.get("error") if isinstance(params.get("error"), dict) else {}
         if params.get("willRetry"):
-            return [Out(Notice, {"code": "api_retry", "message": retry_notice(_failed_request(error)[1]),
-                                 "turn_id": self.current_turn, "run": self.run_of(params.get("threadId"))})]
+            run = self.run_of(params.get("threadId"))
+            return [*(self._cut_off_blocks(self.current_turn) if run is None else ()),
+                    Out(Notice, {"code": "api_retry", "message": retry_notice(_failed_request(error)[1]),
+                                 "turn_id": self.current_turn, "run": run})]
         return []                           # the turn's end reports it (``turn/completed``, failed)
 
     def _warning(self, method: str, params: dict[str, Any]) -> list[Out]:

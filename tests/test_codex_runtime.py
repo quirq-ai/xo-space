@@ -414,6 +414,21 @@ class WireTests(unittest.TestCase):
         self.assertEqual(outs[1].fields["text"], "Half a")
         self.assertEqual(outs[2].fields["status"], "interrupted")
 
+    def test_the_words_codex_stops_writing_are_kept(self) -> None:
+        for name, cut in {
+            "the person wrote": cx.item("item/started", T, "tu", {"type": "userMessage", "id": "u", "content": []}),
+            "it asks again": cx.notify("error", {"threadId": T, "turnId": "tu", "willRetry": True, "error": {}}),
+            "the turn failed": cx.turn_completed(T, "tu", status="failed"),
+        }.items():
+            with self.subTest(name):
+                wire = self.wire()
+                wire.expect_turn("person")
+                wire.start_turn("tu")
+                self.feed(wire, cx.notify("item/agentMessage/delta", {"threadId": T, "turnId": "tu", "itemId": "m",
+                                                                      "delta": "Half a"}))
+                kept = self.feed(wire, cut)[0]
+                self.assertEqual((kept.cls, kept.fields["block_id"], kept.fields["text"]), (c.TextDone, "m", "Half a"))
+
     def test_thinking_steps_take_codexs_bold_titles(self) -> None:
         wire = self.wire()
         wire.expect_turn("person")

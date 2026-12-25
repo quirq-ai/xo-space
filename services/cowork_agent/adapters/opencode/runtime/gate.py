@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 LINE_LIMIT = 64 * 1024 * 1024
 SOCKET_PATH_LIMIT = 104
+LOAD_WAIT_S = 15        # OpenCode opens a session before all its plugins, and the models they bring, have loaded
 DENIED = {"effect": "deny", "message": "XO couldn't review this call"}
 
 EFFECTS = ("allow", "deny", "ask")
@@ -72,7 +73,7 @@ class OpencodeGate:
         self._handler = handler
         self._server = await asyncio.start_unix_server(self._serve, path=str(self.socket), limit=LINE_LIMIT)
 
-    async def activated(self, timeout: float = 5.0) -> bool:
+    async def activated(self, timeout: float = LOAD_WAIT_S) -> bool:
         try:
             await asyncio.wait_for(self._greeted.wait(), timeout)
         except TimeoutError:

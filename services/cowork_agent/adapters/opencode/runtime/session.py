@@ -19,7 +19,7 @@ from services.cowork_agent.adapters.opencode import history, local_models
 from services.cowork_agent.adapters.questions import native_answer, options as question_options
 
 from . import tools
-from .probe import DELETE_TIMEOUT_S, EFFORT_OPTION, effort_options, option
+from .probe import DELETE_TIMEOUT_S, EFFORT_OPTION, choices, effort_options, option
 
 STOPPED = "The turn was stopped"
 UNLOADED = "OpenCode unloaded XO's plugin, so XO can no longer follow or answer its calls. Start a new session."
@@ -584,14 +584,12 @@ class OpencodeSession(AcpSession):
                 return self._refusal(name, f"{model} offers {', '.join(listed) or 'no effort'}")
         result = await self.call("session/set_config_option",
                                  {"sessionId": self.native_id, "configId": name, "value": value})
-        options = result.get("configOptions") if isinstance(result, dict) else None
-        if isinstance(options, list):
-            self._options = options
-        selected = option(options, name) or {}
-        got = selected.get("currentValue")
+        self._read_options(result)
+        options = result.get("configOptions")
+        got = (option(options, name) or {}).get("currentValue")
         if got != value:
-            choices = [o["value"] for o in selected.get("options") or () if isinstance(o, dict) and isinstance(o.get("value"), str)]
-            return self._refusal(name, f"OpenCode returned {got} for {name} {value}. Choices: {', '.join(choices) or 'none'}")
+            return self._refusal(name, f"OpenCode returned {got} for {name} {value}. "
+                                       f"Choices: {', '.join(choices(options, name)) or 'none'}")
         return c.SupportItem(feature=f"update.{name}", support="native", mechanism=f"session/set_config_option {name}",
                              enforced_by="cli")
 

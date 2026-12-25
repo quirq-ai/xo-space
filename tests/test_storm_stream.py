@@ -203,7 +203,8 @@ class LiveHistoryReconnectTests(StreamCase):
         """Stopped while a file's content and a sentence still stream: the
         half sentence the person watched is kept (the runtime records it as
         it stood) and is the turn's answer, live, in history and after a
-        reconnect alike; the write never started, so its row goes."""
+        reconnect alike, above what the owner wrote meanwhile; the write
+        never started, so its row goes."""
         kit = self.kit
 
         def ev(event: dict) -> dict:
@@ -243,12 +244,15 @@ class LiveHistoryReconnectTests(StreamCase):
         await later.wait(lambda: later.snapshots)
         self.assertEqual(later.open(turn), live.open(turn))
 
+        await kit.engine.write(lambda w: w.append("step.message", {}, session_id=sid, turn_id=turn))
+        written = await kit.recorder.seen("step.message", session_id=sid)
         await kit.engine.stop(sid, by="person")
         await live.wait(lambda: turn in live.ended)
         await later.wait(lambda: turn in later.ended)
         history = self.history(turn)
         self.assertEqual([(b["type"], b.get("text") or b["header"]) for b in history], [
             ("narration", "I'll write the file."), ("answer", "Half a sen")])     # turn.stopped says it stopped
+        self.assertLess(history[1]["began_seq"], written.seq)
         self.assertEqual(live.finished(turn), history)
         self.assertEqual(later.finished(turn), history)
 

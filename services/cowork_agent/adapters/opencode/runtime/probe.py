@@ -31,6 +31,11 @@ def option(options, option_id):
     return next((o for o in options or () if isinstance(o, dict) and o.get("id") == option_id), None)
 
 
+def choices(options, option_id) -> list[str]:
+    listed = (option(options, option_id) or {}).get("options") or ()
+    return [o["value"] for o in listed if isinstance(o, dict) and isinstance(o.get("value"), str)]
+
+
 def effort_options(options) -> tuple[c.EffortOption, ...] | None:
     chosen = option(options, EFFORT_OPTION)
     listed = [o for o in (chosen or {}).get("options") or () if isinstance(o, dict) and isinstance(o.get("value"), str)
