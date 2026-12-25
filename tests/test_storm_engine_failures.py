@@ -1096,10 +1096,11 @@ class ReReviewTests(Case):
         desk = Desk(loop=asyncio.get_running_loop())
         push = {"command": "git push origin main", "description": "Push the branch"}
         kit.scenario(started(claude.tool_call(SID, "t1", "Bash", push),
-                             claude.can_use_tool("p1", "Bash", push, tool_use_id="t1"), {"sleep": 0.3}, {"exit": 1}))
+                             claude.can_use_tool("p1", "Bash", push, tool_use_id="t1"), kit.once_asked(), {"exit": 1}))
         engine = await kit.boot(desk=desk)
         sid = await kit.session()
         await engine.deliver(sid, message(1))
+        await kit.asked(sid)
         await kit.recorder.seen("session", session_id=sid, status="parked")    # the call died with its process
         (item, ask), = desk.opened
         # claude's retry: a new description, and the command's spacing changed.
