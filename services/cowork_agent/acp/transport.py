@@ -3,10 +3,14 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from services.cowork_agent.adapters.contract import ProcessHandle, RuntimeFailure
+
+#: How long the rest of an ended CLI's output is waited for.
+LAST_WORDS_S = 1
 
 
 class AcpResponseError(RuntimeFailure):
@@ -14,7 +18,8 @@ class AcpResponseError(RuntimeFailure):
         self.rpc_code = error.get("code")
         #: The error's ``data``: what the CLI adds about the failure (an HTTP status, for one).
         self.data = error.get("data") if isinstance(error.get("data"), Mapping) else {}
-        super().__init__("protocol", str(error.get("message") or "ACP request failed"))
+        # JSON-RPC's name for code -32603 says nothing beside the CLI's own message
+        super().__init__("protocol", str(error.get("message") or "ACP request failed").removeprefix("Internal error: "))
 
 
 class AcpConnection:
@@ -32,19 +37,24 @@ class AcpConnection:
         self._closed = False
         #: The CLI closed its output (it exited, or is exiting) while XO was still reading it.
         self.cli_ended = False
+        self._last_words: deque[str] = deque(maxlen=5)      # its last lines on stderr
         self._reader = asyncio.create_task(self._read())
         self._stderr = asyncio.create_task(self._drain_stderr())
 
     async def _drain_stderr(self):
-        async for _ in self.process.stderr():
-            pass
+        async for line in self.process.stderr():
+            self._last_words.append(line.decode(errors="replace").strip())
 
     async def _write(self, message: dict):
         data = json.dumps({"jsonrpc": "2.0", **message}, allow_nan=False).encode() + b"\n"
         async with self._write_lock:
             if self._failure:
                 raise self._failure
-            await self.process.write(data)
+            try:
+                await self.process.write(data)
+            except OSError:                     # it has exited: the reader says how
+                await asyncio.wait({self._reader}, timeout=2 * LAST_WORDS_S)
+                raise self._failure or RuntimeFailure("process_died", "The CLI exited") from None
 
     async def notify(self, method: str, params: dict):
         await self._write({"method": method, "params": params})
@@ -104,10 +114,14 @@ class AcpConnection:
                     else:
                         pending.set_exception(RuntimeFailure("protocol", "Malformed ACP response"))
             self.cli_ended = not self._closed
+            if self.cli_ended:
+                await asyncio.wait({self._stderr}, timeout=LAST_WORDS_S)
         except Exception:
             self._failure = RuntimeFailure("protocol", "ACP stream failed")
         finally:
-            self._failure = self._failure or RuntimeFailure("protocol", "ACP stream closed")
+            said = " | ".join(filter(None, self._last_words))[:500]
+            self._failure = self._failure or RuntimeFailure(
+                "process_died", "The CLI exited before answering" + (f": {said}" if said else ""))
             for pending in self._pending.values():
                 if not pending.done():
                     pending.set_exception(self._failure)

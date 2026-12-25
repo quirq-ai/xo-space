@@ -305,14 +305,15 @@ class StoredStepsTests(unittest.TestCase):
         t = Turn()
         t.stored("turn.started", origin="person")
         t.stored("step.text", block_id="b1", text="Done.")
-        t.stored("step.notice", code="api_retry", message="claude: api_retry {\"attempt\": 1}")
+        t.stored("step.notice", code="api_retry", message="The model's service had an error, trying again")
+        t.stored("step.notice", code="api_retry", message="The model's service had an error, trying again")
         t.stored("step.error", code="overloaded", message="The API is overloaded\nretrying", retryable=True,
                  fatal=False)
         t.stored("turn.finished", status="finished")
         answer, group = present(t.events)
         self.assertEqual((answer["type"], answer["text"]), ("answer", "Done."))
         self.assertEqual([(r["kind"], r["line"], r["status"]) for r in group["rows"]], [
-            ("notice", 'claude: api_retry {"attempt": 1}', "ok"), ("error", "The API is overloaded", "error")])
+            ("notice", "The model's service had an error, trying again", "ok"), ("error", "The API is overloaded", "error")])
         self.assertEqual(group["header"], "The API is overloaded")
 
     def test_a_question_marks_its_ask_row_waiting_until_it_is_answered(self) -> None:

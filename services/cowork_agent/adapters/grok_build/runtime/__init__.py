@@ -6,6 +6,7 @@ here yet"), so XO has its per-turn token counts and no plan windows: a
 known vendor limit (docs/known-issues.md, local)."""
 
 import asyncio
+import re
 import tempfile
 
 from services.cowork_agent.acp.runtime import AcpRuntime
@@ -26,6 +27,7 @@ KEEP_WAITING_S = 5
 #: at 60% under 50 and not at 90% under 95). Its replace point is half of it.
 COMPACT_ENV, COORDINATOR_COMPACT_AT = "GROK_AUTO_COMPACT_THRESHOLD_PERCENT", 80
 REPLACE_AT = "*:40%:inferred"
+_STATUS = re.compile(r"\(status (\d{3})")
 
 
 class GrokRuntime(AcpRuntime):
@@ -106,8 +108,14 @@ class GrokRuntime(AcpRuntime):
 
     def notified(self, session, method, update):
         """grok's chunks carry no message id: it says here that a response ended, or is asked for again."""
-        if method == "_x.ai/session_notification" and update.get("sessionUpdate") in ("response_completed", "retry_state"):
+        kind = update.get("sessionUpdate") if method == "_x.ai/session_notification" else None
+        if kind == "response_completed":
             session.end_block()
+        elif kind == "retry_state" and update.get("error_type") == "empty_response":
+            session.finish()                # it would ask 15 times, for minutes
+        elif kind == "retry_state" and update.get("type") == "retrying":
+            status = _STATUS.search(str(update.get("reason")))
+            session.retrying(int(status[1]) if status else None)
 
     def session_env(self, spec):
         return {COMPACT_ENV: str(COORDINATOR_COMPACT_AT)} if spec.replaced_when_full else {}

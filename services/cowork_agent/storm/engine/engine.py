@@ -1828,14 +1828,13 @@ class Engine:
         if count < MAX_FAILED_STARTS:
             self._retry_later(session_id, why, failed_starts=count)
             return
-        message = (f"Couldn't start this session's CLI {count} times in a row ({why}). Fix that, then send a "
-                   "message to try again.")
+        message = f"its CLI failed {count} times in a row ({why}). Fix that, then send a message to try again."
         self._hold_for_person(session_id, message, failed_starts=count)
         meta = await self.meta(session_id)
 
         def say(w: Writes) -> None:
             status, epoch = w.execute("SELECT status, epoch FROM sessions WHERE id = ?", (session_id,)).fetchone()
-            w.append("session", {"status": status, "reason": "start_failed", "error": message},
+            w.append("session", {"status": status, "reason": "start_failed", "error": message, "retryable": False},
                      **meta.ids.columns(epoch=epoch))
         await self.write(say)
 

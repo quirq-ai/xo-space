@@ -154,7 +154,7 @@ def _open_failed(conn: sqlite3.Connection | Writes, sid: str) -> tuple[str, bool
     row = conn.execute("SELECT data FROM events WHERE session_id = ? AND type = 'session' ORDER BY seq DESC LIMIT 1",
                        (sid,)).fetchone()
     data = json.loads(row[0]) if row else {}
-    if data.get("reason") != "open_failed":
+    if data.get("reason") not in ("open_failed", "start_failed"):
         return None
     return str(data.get("error") or "unknown error"), bool(data.get("retryable", True))
 

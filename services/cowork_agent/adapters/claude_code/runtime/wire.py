@@ -74,6 +74,7 @@ from services.cowork_agent.adapters.contract import (
     TurnStarted,
     Usage,
 )
+from services.cowork_agent.adapters.wording import retry_notice
 
 #: A run's title is one line of at most this many characters (contract RunInfo).
 RUN_TITLE_MAX = 80
@@ -109,7 +110,7 @@ ABORTED = frozenset({"aborted_tools", "aborted_streaming"})
 #: waits for it instead of looping.
 RETRYABLE_STATUS = frozenset({429, 529}) | frozenset(range(500, 600))
 OVERLOADED_STATUS = 529
-SYSTEM_NOTICES = {"api_retry": "api_retry", "compact_boundary": "compacted", "model_fallback": "model_fallback",
+SYSTEM_NOTICES = {"compact_boundary": "compacted", "model_fallback": "model_fallback",
                   "permission_denied": "permission_denied"}
 #: ``system`` lines that carry nothing the contract needs (seen live: on 2.1.301
 #: a request-status ping and a running count of thinking tokens; on 2.1.303 and
@@ -434,13 +435,17 @@ class Wire:
             return self._task(sub, msg)
         if sub in SYSTEM_IGNORED:
             return []
-        if sub == "api_retry" and isinstance(msg.get("error_status"), int):
-            self._retry_status = msg["error_status"]
+        if sub == "api_retry":
+            status = msg.get("error_status") if isinstance(msg.get("error_status"), int) else None
+            self._retry_status = status or self._retry_status
+            return [Out(Notice, {"code": sub, "turn_id": self.current_turn, "run": self._run_of(msg),
+                                 "message": retry_notice(status)})]
         if sub in SYSTEM_NOTICES:
-            detail = {k: msg[k] for k in ("attempt", "error", "error_status", "tool_name", "reason", "trigger")
-                      if k in msg}
+            detail = {k: msg[k] for k in ("tool_name", "reason") if k in msg}
+            said = ("claude compacted the conversation's context" if sub == "compact_boundary"
+                    else f"claude: {sub} {json.dumps(detail)[:300]}")
             return [Out(Notice, {"code": SYSTEM_NOTICES[sub], "turn_id": self.current_turn,
-                                 "run": self._run_of(msg), "message": f"claude: {sub} {json.dumps(detail)[:300]}"})]
+                                 "run": self._run_of(msg), "message": said})]
         return self.unknown(f"system/{sub}")
 
     # ── streaming ────────────────────────────────────────────────────────

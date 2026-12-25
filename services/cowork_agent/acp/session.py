@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from .transport import AcpConnection
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters.wording import thinking_steps
+from services.cowork_agent.adapters.wording import retry_notice, thinking_steps
 
 #: What XO's client takes beyond ACP's base: its ID-addressed compaction updates (``compaction_update``,
 #: still marked unstable in ACP). A CLI that doesn't know the capability ignores it.
@@ -162,6 +162,7 @@ class AcpSession:
         self._block = None                  # ``_Block``
         self._blocks = 0                    # how many the turn has had
         self._last_text = ""                # the turn's last text that is done
+        self._finishing = None              # ``finish``'s interrupt
         self._denied = set()
         self._open_tools = set()
         self._reviews = set()
@@ -519,6 +520,7 @@ class AcpSession:
         self.state = "running"
         self._turn = str(uuid4())
         self._blocks, self._last_text = 0, ""
+        self._finishing = None
         self._context = None
         self._denied.clear()
         self._calls.clear()
@@ -543,7 +545,7 @@ class AcpSession:
             if counted is not None:
                 self._emit(c.Usage, usage=counted)
             status, error = "completed", None
-            if reason == "cancelled":
+            if reason == "cancelled" and self._finishing is None:
                 status = "interrupted"
             elif reason in FAILED_STOPS:
                 status, error = "failed", f"The CLI stopped the turn: {reason}"
@@ -574,6 +576,14 @@ class AcpSession:
             self._ending = False
             if self.state in ("running", "waiting_host"):
                 self.state = "idle"
+
+    def retrying(self, status):
+        self._emit(c.Notice, code="api_retry", message=retry_notice(status))
+
+    def finish(self):
+        """The model said all it will, but the CLI would ask it again: the turn ends here, completed."""
+        if self._finishing is None:
+            self._finishing = asyncio.create_task(self.interrupt())
 
     async def interrupt(self, grace_s=10):
         if self.state in ("running", "waiting_host"):

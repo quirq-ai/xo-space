@@ -11,6 +11,7 @@ import json
 import unittest
 
 from services.cowork_agent.acp.session import AcpSession, usage_of
+from services.cowork_agent.acp.transport import AcpConnection
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.storm.engine import load_runtime
 
@@ -315,6 +316,30 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.blocks(seen), [("text", "1", "Half a sen"), ("text", "2", "The whole sentence."),
                                              ("text", "3", "Your message, answered."), "TurnFinished"])
 
+    async def test_grok_s_retries_are_said_in_words_and_an_empty_ending_ends_the_turn(self):
+        for stopped, status in ((False, "completed"), (True, "interrupted")):
+            with self.subTest(stopped=stopped):
+                cli, session = await self.open("grok_build")
+
+                def retries(**update):
+                    cli.push({"method": "_x.ai/session_notification", "params": {
+                        "sessionId": SID, "update": {"sessionUpdate": "retry_state", "type": "retrying", **update}}})
+                await session.send(c.UserInput(text="go"))
+                await self.settle()
+                retries(error_type="api", reason="API error (status 500 Internal Server Error): api_error: down")
+                self.chunk(cli, "All done.")
+                stop = asyncio.create_task(session.interrupt()) if stopped else retries(
+                    error_type="empty_response", reason="empty response from model (no_visible_content)")
+                await self.settle()
+                cli.finish({"stopReason": "cancelled"})
+                seen = await self.events(session, c.TurnFinished)
+                if stop:
+                    await stop
+                self.assertEqual([e.message for e in seen if isinstance(e, c.Notice)],
+                                 ["The model's service had an error, trying again"])
+                self.assertEqual((seen[-1].status, seen[-1].text), (status, "All done."))
+                self.assertEqual([m.get("method") for m in cli.sent].count("session/cancel"), 1)
+
     async def test_words_streamed_before_a_turn_was_cut_are_kept(self):
         async def dies(cli, session):
             await cli.terminate(0)
@@ -590,6 +615,36 @@ class GrokMcpToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(grok.invoked("read_file", {"tool_name": "a__b"}), ("read_file", {"tool_name": "a__b"}))
         self.assertEqual(grok.invoked("use_tool", {"tool_name": ""}), ("use_tool", {"tool_name": ""}))
 
+
+
+class BrokenCli(FakeCli):
+    """A CLI that can't run: it says why on stderr and exits."""
+
+    def __init__(self, *, seen_first):
+        super().__init__()
+        self.seen_first = seen_first
+        if seen_first == "output":
+            self.inbox.put_nowait(None)
+
+    async def stderr(self):
+        yield b"error: node not found\n"
+
+    async def write(self, data):
+        if self.seen_first == "input":
+            self.inbox.put_nowait(None)
+            raise BrokenPipeError("opencode: stdin is closed")
+
+
+class BrokenCliTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_cli_that_cannot_start_says_why_whichever_pipe_shows_it_first(self):
+        for seen_first in ("input", "output"):
+            with self.subTest(seen_first):
+                rpc = AcpConnection(BrokenCli(seen_first=seen_first), on_update=None, on_request=None)
+                self.addAsyncCleanup(rpc.close, 1)
+                with self.assertRaises(c.RuntimeFailure) as failed:
+                    await rpc.call("initialize", {})
+                self.assertEqual(failed.exception.message, "The CLI exited before answering: error: node not found")
+                self.assertFalse(failed.exception.retryable)
 
 
 class CrashingCli(FakeCli):

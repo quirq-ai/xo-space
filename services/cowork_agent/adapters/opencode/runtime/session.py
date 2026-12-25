@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-import json
 import logging
 import os
 import time
@@ -38,6 +37,7 @@ EVENTS = ("experimental.job.updated", "permission.asked", "session.execution.sta
 CHUNKS = ("agent_message_chunk", "agent_thought_chunk")
 RETRY = "opencode/retry"     # session_info_update's _meta: a retry OpenCode scheduled (null once the next step starts)
 OVERLOADED_STATUS = 529
+EMPTY = "empty-response"     # the model ended without a closing word, which OpenCode calls an error
 INJECTED = [{"type": "text", "text": "injected"}]     # the prompt of a turn OpenCode started itself: never sent
 REVIEWED_RUN: contextvars.ContextVar[str | None] = contextvars.ContextVar("opencode_reviewed_run", default=None)
 logger = logging.getLogger(__name__)
@@ -94,11 +94,15 @@ class _Wire:
             try:
                 result = await self._inner.call(method, self._with_opencode_params(method, params), timeout=timeout)
             except c.RuntimeFailure as error:
-                fix = await local_models.fix_for(self._session.spec.model) if method == "session/prompt" else None
+                if method != "session/prompt":
+                    raise
+                if isinstance(error, AcpResponseError) and error.data.get("errorName") == EMPTY:
+                    usage = await asyncio.to_thread(turn_usage, self._session.native_id)
+                    return {"stopReason": "end_turn", "usage": usage}
+                fix = await local_models.fix_for(self._session.spec.model)
                 if fix:
                     raise c.RuntimeFailure("protocol", fix, retryable=True) from error
-                if method == "session/prompt":
-                    api_failure(error)
+                api_failure(error)
                 raise
             return acp_usage(result) if method == "session/prompt" else result
         turn = self._session._injected
@@ -131,13 +135,11 @@ def api_failure(error):
         raise ApiFailure("overloaded" if overloaded else "api_error", f"API error {status}: {error}") from error
 
 
-def retry_notice(retry):
-    """A retry OpenCode scheduled, as the ``api_retry`` notice claude's retries give: attempt, error, status."""
-    failure = retry.get("error") if isinstance(retry.get("error"), dict) else {}
-    detail = {"attempt": retry.get("attempt"), "error": failure.get("message") or failure.get("type"),
-              "error_status": failure.get("status")}
-    detail = {k: v for k, v in detail.items() if v is not None}
-    return f"OpenCode: api_retry {json.dumps(detail)[:300]}"
+def turn_usage(native_id):
+    """What the last turn spent, for a prompt that ended without saying it."""
+    with contextlib.suppress(c.RuntimeFailure):
+        prompted = history.last_seq(native_id, ("user",))
+        return history.spent(native_id, history.last_seq(native_id, ("idle",), before=prompted))
 
 
 def acp_usage(result):
@@ -271,6 +273,8 @@ class OpencodeSession(AcpSession):
             return
         error = properties.get("error")
         message = error.get("message") if isinstance(error, dict) else error
+        if isinstance(error, dict) and error.get("type") == EMPTY:
+            outcome = "succeeded"
         self._injected.ended.set_result((outcome, message if isinstance(message, str) else "OpenCode's turn failed"))
 
     def _shell_job(self, info):
@@ -309,7 +313,8 @@ class OpencodeSession(AcpSession):
         elif data.get("sessionUpdate") == "session_info_update" and self._turn:
             retry = data.get("_meta", {}).get(RETRY) if isinstance(data.get("_meta"), dict) else None
             if isinstance(retry, dict):
-                self._emit(c.Notice, code="api_retry", message=retry_notice(retry))
+                failure = retry.get("error") if isinstance(retry.get("error"), dict) else {}
+                self.retrying(failure.get("status") if isinstance(failure.get("status"), int) else None)
         elif data.get("sessionUpdate") == "tool_call_update" and data.get("status") in ("completed", "failed"):
             self._call_ended(data.get("toolCallId"))
 

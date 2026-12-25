@@ -36,6 +36,7 @@ from services.cowork_agent.adapters.antigravity.runtime.tools import one_line
 from services.cowork_agent.adapters.antigravity.runtime.transcript import strip_header
 from services.cowork_agent.adapters.antigravity.runtime.wire import DENIED, Out, Wire
 from services.cowork_agent.adapters.contract import (
+    Error,
     PlanItem,
     PlanUpdated,
     TextDelta,
@@ -46,12 +47,16 @@ from services.cowork_agent.adapters.contract import (
     ToolFinished,
     Usage,
 )
+from services.cowork_agent.adapters.wording import api_message
 
 #: Updates that carry nothing to show.
 QUIET_UPDATES = frozenset({"available_commands_update", "current_mode_update", "config_option_update",
                            "session_info_update", "user_message_chunk"})
 #: agy's terminal sandbox couldn't start for a command (its log: ``sbox: mount / private: permission denied``).
 _RAN = "Command failed to run:"
+#: The line agy ends a turn with (as text) when the model's service failed, and what its SDK puts in it.
+_FAILED = "⚠ agent executor error: "
+_API_ERROR = re.compile(r"Error (\d{3}), Message: (.*?), Status: ", re.S)
 _EXIT = re.compile(r"^Command exited with code (-?\d+)\.?", re.M)
 _COMMAND_OUTPUT = "Command output:"
 THINKING_LINES = 20
@@ -110,6 +115,7 @@ class AcpWire(Wire):
         self._parts: list[str] = []
         self._blocks = 0
         self._last_text: str | None = None
+        self._failure: str | None = None        # the turn's ``_FAILED`` line
         # invoke_subagent calls whose run hasn't shown up yet: (call id, role, type)
         self._spawns: deque[tuple[str, str | None, str | None]] = deque(maxlen=16)
 
@@ -118,7 +124,7 @@ class AcpWire(Wire):
     def begin_turn(self, origin: str | None = None) -> list[Out]:
         """The prompt for the oldest send goes out now (``origin``: a turn
         agy started on its own)."""
-        self._last_text = None
+        self._last_text = self._failure = None
         return self._start(origin)
 
     def prompt_done(self, result: Mapping[str, Any] | None, error: str | None) -> list[Out]:
@@ -128,6 +134,12 @@ class AcpWire(Wire):
             return outs
         result = result or {}
         stop = result.get("stopReason")
+        if error is None and self._failure is not None:
+            api = _API_ERROR.search(self._failure)
+            error = f"API error {api[1]}: {api_message(api[2])}" if api else self._failure
+            if api and (api[1] == "429" or api[1] >= "500"):
+                outs.append(Out(Error, {"code": "api_error", "message": error, "retryable": True, "fatal": False,
+                                        "turn_id": self.current.id}))
         if error is not None:
             status = "failed"
         elif stop == "cancelled":
@@ -146,10 +158,7 @@ class AcpWire(Wire):
     def end_injected(self) -> list[Out]:
         """A turn agy started on its own (work after a prompt's answer) ends
         when its loop stops."""
-        outs = self.close_block()
-        if self.current is None:
-            return outs
-        return outs + self._finish("completed", self._last_text, None, None, None)
+        return self.prompt_done(None, None)
 
     def close_turn(self, status: str, error: str | None) -> list[Out]:
         return self.close_block() + super().close_turn(status, error)
@@ -163,6 +172,9 @@ class AcpWire(Wire):
             if not text or (kind == "agent_thought_chunk" and not self.thinking):
                 return []
             outs = self.begin_turn("injected") if self.current is None else []
+            if text.lstrip().startswith(_FAILED):
+                self._failure = text.strip().removeprefix(_FAILED)
+                return outs
             return outs + self._chunk("text" if kind == "agent_message_chunk" else "thought", text)
         if kind in QUIET_UPDATES:
             return []

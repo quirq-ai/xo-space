@@ -870,8 +870,22 @@ class OpencodeRunTests(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         notices = self.seen(session, c.Notice)
         self.assertEqual([n.code for n in notices], ["api_retry"])
-        self.assertEqual(notices[0].message, 'OpenCode: api_retry {"attempt": 2, "error": "Daily token limit reached", '
-                                             '"error_status": 429}')
+        self.assertEqual(notices[0].message, "The model's rate limit was reached, trying again")
+
+    async def test_a_turn_without_a_closing_word_is_finished(self):
+        # recorded from OpenCode 2.6.7; its history has the turn's steps after the last turn's "idle"
+        spent = c.TokenUsage(input=3000, output=60)
+        cli, _host, session = await self.make("auto", cli=OpencodeCli())
+        with mock.patch.object(session_module.history, "last_seq", side_effect=[29, 27]) as last, \
+                mock.patch.object(session_module.history, "spent", return_value=spent) as counted:
+            cli.push({"id": cli.prompt_id, "error": {
+                "code": -32603, "message": "Internal error: Response remained empty after two continuations",
+                "data": {"service": "session", "errorName": "empty-response"}}})
+            await self.turn_done(session)
+        self.assertEqual(last.call_args.kwargs, {"before": 29})
+        self.assertEqual(counted.call_args.args[1], 27)
+        (end,) = self.seen(session, c.Error, c.TurnFinished)
+        self.assertEqual((end.status, end.error, end.usage), ("completed", None, spent))
 
     async def test_an_overload_or_5xx_ends_the_turn_retryable_and_a_429_does_not(self):
         # OpenCode's failed prompt: JSON-RPC internal error, its data from OpenCode's ACPServiceFailureError

@@ -245,13 +245,14 @@ class ThreadWaitTests(CommsTestCase):
                          ("waiting", "queued input", None))
 
     async def test_a_session_that_couldnt_open_says_why_not_queued_input(self) -> None:
-        async def failed(retryable: bool) -> dict:
+        async def failed(retryable: bool, reason: str = "open_failed") -> dict:
             await self.engine.write(lambda w: records.set_status(w, records.Ids(self.sid), "cold", 0, {
-                "reason": "open_failed", "error": "the CLI ran no guard", "retryable": retryable}))
+                "reason": reason, "error": "the CLI ran no guard", "retryable": retryable}))
             return await self.status()
-        found = await failed(False)
-        self.assertEqual((found["activity"], found["state"], found["wait_reason"]),
-                         ("failed", "failed", "couldn't start: the CLI ran no guard"))
+        for reason in ("open_failed", "start_failed"):      # refused, or given up after several tries
+            found = await failed(False, reason)
+            self.assertEqual((found["activity"], found["state"], found["wait_reason"]),
+                             ("failed", "failed", "couldn't start: the CLI ran no guard"))
         found = await failed(True)
         self.assertEqual((found["activity"], found["state"], found["wait_reason"]),
                          ("waiting", "working", "starting again after: the CLI ran no guard"))

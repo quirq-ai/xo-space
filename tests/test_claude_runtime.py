@@ -1254,6 +1254,10 @@ class ApiFailureTests(unittest.TestCase):
         retry = {"type": "system", "subtype": "api_retry", "session_id": SID, "attempt": 10, "error_status": 500}
         self.assertEqual(self.failure(self.outs(retry, self.result())),
                          (["Error", "TurnFinished"], [("api_error", True, False)]))
+        for status, why in ((500, "The model's service had an error"), (429, "The model's rate limit was reached"),
+                            (401, "The model's service refused the sign-in"), (None, "The connection to the model broke")):
+            (notice,) = [o.fields for o in self.outs({**retry, "error_status": status}) if o.cls is c.Notice]
+            self.assertEqual(notice["message"], f"{why}, trying again")
 
     def test_a_retry_that_recovered_never_taints_a_later_failure(self) -> None:
         """The API answered after the api_retry (a message started): a later
@@ -1804,7 +1808,7 @@ class ImportBoundaryTests(unittest.TestCase):
             "import sys\n"
             "import services.cowork_agent.adapters.claude_code.runtime\n"
             "import services.cowork_agent.adapters.claude_code.oneshot_prompt\n"
-            "ours = ('claude_code', 'contract', 'loader', 'env_whitelist', 'cli_status', 'base', 'questions', 'describe_once', 'kept_check')\n"
+            "ours = ('claude_code', 'contract', 'loader', 'env_whitelist', 'cli_status', 'base', 'questions', 'describe_once', 'kept_check', 'wording')\n"
             "bad = [m for m in sys.modules if m.split('.')[0] in ('fastapi', 'starlette')\n"
             "       or m.startswith('services.cowork_agent.storm')\n"
             "       or (m.startswith('services.cowork_agent.adapters.') and m.split('.')[3] not in ours)]\n"

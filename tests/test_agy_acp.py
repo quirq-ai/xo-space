@@ -111,6 +111,21 @@ class WireTests(unittest.TestCase):
         self.assertEqual((text.cls, text.fields["text"]), (c.TextDone, "Half a sentence"))
         self.assertEqual((end.cls, end.fields["status"]), (c.TurnFinished, "failed"))
 
+    def test_the_line_of_a_failed_model_call_fails_the_turn(self) -> None:
+        # recorded from agy 1.6.4 against a local mock: its text, then end_turn
+        body = '{"type": "error", "error": {"type": "x", "message": "Mock trouble"}}'
+        line = "\n⚠ agent executor error: generating and executing: Error %d, Message: %s, Status: %d X, Details: []\n"
+        for status, retried in ((500, True), (429, True), (400, False)):
+            with self.subTest(status):
+                wire = AcpWire(cwd="/w")
+                wire.begin_turn()
+                self.assertEqual(wire.update({"sessionUpdate": "agent_message_chunk", "content": {
+                    "type": "text", "text": line % (status, body, status)}}), [])
+                outs = wire.prompt_done({"stopReason": "end_turn"}, None)
+                self.assertEqual([o.fields["retryable"] for o in outs if o.cls is c.Error], [True] * retried)
+                self.assertEqual((outs[-1].fields["status"], outs[-1].fields["error"]),
+                                 ("failed", f"API error {status}: Mock trouble"))
+
     def test_an_unknown_update_is_said_once(self) -> None:
         wire = AcpWire(cwd="/w")
         self.assertEqual(len(wire.update({"sessionUpdate": "hologram"})), 1)

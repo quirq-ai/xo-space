@@ -1031,6 +1031,7 @@ class ReReviewTests(Case):
         self.assertIsNotNone(held)
         self.assertEqual(len(kit.runs()), MAX_FAILED_STARTS)
         self.assertIn(f"{MAX_FAILED_STARTS} times in a row", held.data["error"])
+        self.assertIs(held.data["retryable"], False)
         for _ in range(60):
             kit.clock.advance(60)
             await asyncio.sleep(0.005)

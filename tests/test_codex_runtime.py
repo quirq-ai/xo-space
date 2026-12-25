@@ -605,7 +605,18 @@ class WireTests(unittest.TestCase):
         wire.start_turn("tu")
         self.feed(wire, cx.turn_completed(T, "tu", status="failed"))
         outs = self.feed(wire, cx.notify("thread/status/changed", {"threadId": T, "status": {"type": "systemError"}}))
-        self.assertEqual([o.cls.__name__ for o in outs], ["Error", "SessionIdle"])
+        self.assertEqual([o.cls.__name__ for o in outs], ["SessionIdle"])    # the turn's end said what went wrong
+
+    def test_a_retry_and_a_refused_request_are_said_in_words(self) -> None:
+        wire = self.wire()
+        wire.expect_turn("person")
+        wire.start_turn("tu")
+        cut = {"message": "Reconnecting... 1/4", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}}}
+        (retry,) = self.feed(wire, cx.notify("error", {"threadId": T, "turnId": "tu", "error": cut, "willRetry": True}))
+        self.assertEqual(retry.fields["message"], "The connection to the model broke, trying again")
+        refused = {"message": '{"type": "error", "error": {"type": "invalid_request_error", "message": "No such tool"}}'}
+        (end,) = self.feed(wire, cx.turn_completed(T, "tu", status="failed", error=refused))
+        self.assertEqual(end.fields["error"], "No such tool")
 
     def test_rate_limits(self) -> None:
         wire = self.wire()

@@ -1,7 +1,8 @@
-"""A model's thinking as the thread shows it: a title while it streams, one line per step when it is done."""
+"""What a thread shows of a model's work, in the same words on every runtime."""
 
 from __future__ import annotations
 
+import json
 import re
 
 #: The longest title or step.
@@ -29,3 +30,24 @@ def step_title(text: str) -> str | None:
 def thinking_steps(text: str) -> tuple[str, ...]:
     """One line per paragraph."""
     return tuple(_title(p) for p in text.split("\n\n") if p.strip())
+
+
+def retry_notice(status: int | None) -> str:
+    """Why the CLI asks the model again, from the HTTP status of the request that failed."""
+    if status == 429:
+        why = "The model's rate limit was reached"
+    elif status in (401, 403):
+        why = "The model's service refused the sign-in"
+    elif status is not None and status >= 500:
+        why = "The model's service had an error"
+    else:
+        why = "The connection to the model broke"
+    return f"{why}, trying again"
+
+
+def api_message(text: str) -> str:
+    """The message in an API's JSON error; any other text as it is."""
+    try:
+        return str(json.loads(text)["error"]["message"])
+    except (ValueError, KeyError, TypeError):
+        return text

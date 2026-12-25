@@ -70,7 +70,7 @@ from services.cowork_agent.adapters.contract import (
     TurnStarted,
     Usage,
 )
-from services.cowork_agent.adapters.wording import step_title, thinking_steps
+from services.cowork_agent.adapters.wording import api_message, retry_notice, step_title, thinking_steps
 
 log = logging.getLogger(__name__)
 
@@ -428,7 +428,7 @@ class Wire:
             outs += self._cut_off_blocks(turn_id)
         message = None
         if status == "failed":
-            message = (error or {}).get("message") or "the turn failed"
+            message = api_message((error or {}).get("message") or "the turn failed")
             outs += _api_failure(error, message, turn_id)
         if self._usage is not None:
             outs.append(Out(Usage, {"usage": self._usage, "turn_id": turn_id}))
@@ -474,16 +474,12 @@ class Wire:
         kind = status.get("type")
         if self.run_of(params.get("threadId")) is not None:
             return []
-        if kind == "idle":
+        if kind in ("idle", "systemError"):     # after an error the turn's own end says what went wrong
             self.root_idle = True
             return self._idle()
         if kind == "active":
             self.root_idle = False
             return []
-        if kind == "systemError":
-            self.root_idle = True       # the thread does nothing more for this input
-            return [Out(Error, {"code": "cli_error", "message": "codex reported a system error on this thread",
-                                "retryable": False, "fatal": False, "turn_id": self.current_turn}), *self._idle()]
         return []
 
     # items
@@ -764,10 +760,9 @@ class Wire:
 
     def _error(self, params: dict[str, Any]) -> list[Out]:
         error = params.get("error") if isinstance(params.get("error"), dict) else {}
-        message = str(error.get("message") or "codex reported an error")
         if params.get("willRetry"):
-            return [Out(Notice, {"code": "api_retry", "message": one_line(message), "turn_id": self.current_turn,
-                                 "run": self.run_of(params.get("threadId"))})]
+            return [Out(Notice, {"code": "api_retry", "message": retry_notice(_failed_request(error)[1]),
+                                 "turn_id": self.current_turn, "run": self.run_of(params.get("threadId"))})]
         return []                           # the turn's end reports it (``turn/completed``, failed)
 
     def _warning(self, method: str, params: dict[str, Any]) -> list[Out]:
@@ -933,18 +928,24 @@ def _structured(text: str | None) -> Any:
         return None
 
 
+def _failed_request(error: dict | None) -> tuple[str | None, int | None]:
+    """codex's name for a failed request and its HTTP status, where it gives them."""
+    info = (error or {}).get("codexErrorInfo")
+    name = info if isinstance(info, str) else next(iter(info), None) if isinstance(info, dict) else None
+    detail = info.get(name) if isinstance(info, dict) and isinstance(info.get(name), dict) else {}
+    status = detail.get("httpStatusCode")
+    return name, status if isinstance(status, int) else None
+
+
 def _api_failure(error: dict | None, message: str, turn: str | None) -> list[Out]:
     """A turn that failed on the API's side (overloaded, a 5xx, a dropped
     stream): one retryable ``Error`` before the ``TurnFinished``, so the
     engine re-queues the input with backoff (ch 07 §5.1)."""
-    info = (error or {}).get("codexErrorInfo")
-    name = info if isinstance(info, str) else next(iter(info), None) if isinstance(info, dict) else None
+    name, status = _failed_request(error)
     code = RETRYABLE_ERRORS.get(name or "")
     if code is None:
         return []
-    detail = info.get(name) if isinstance(info, dict) and isinstance(info.get(name), dict) else {}
-    status = detail.get("httpStatusCode")
-    if isinstance(status, int) and 400 <= status < 500 and status not in (408, 429):
+    if status is not None and 400 <= status < 500 and status not in (408, 429):
         return []                       # the request itself was refused: trying again won't help
     return [Out(Error, {"code": code, "message": message, "retryable": True, "fatal": False, "turn_id": turn})]
 

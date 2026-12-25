@@ -319,6 +319,9 @@ class TurnPresenter:
     def _note(self, event: StoredEvent, kind: str) -> list[Out]:
         d = event.data
         message = str(d.get("message") or d.get("code") or kind).split("\n", 1)[0]
+        last = next((r for g in self._open("activity") if g.joinable for r in reversed(g.rows.values())), None)
+        if last is not None and (last.kind, last.title) == (kind, message):
+            return []                       # one retry after another reads as one
         return self._place(_Row(f"{kind}:{event.seq}", kind, "", message, None,
                                 status="error" if kind == "error" else "ok", summary=d.get("code")))
 
