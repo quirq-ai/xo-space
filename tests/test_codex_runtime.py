@@ -41,7 +41,7 @@ from services.cowork_agent.adapters.codex.runtime.tools import (
 )
 from services.cowork_agent.adapters.codex.runtime import transcript
 from services.cowork_agent.adapters.codex.runtime.wire import Wire
-from services.cowork_agent.adapters.wording import thinking_steps
+from services.cowork_agent.adapters.wording import run_line, step_title, thinking_steps
 from tests.fakes import codex as cx
 from tests.fakes import expect, install, scenario
 from tests.fakes.host import ScriptedHost
@@ -430,6 +430,10 @@ class WireTests(unittest.TestCase):
                 kept = self.feed(wire, cut)[0]
                 self.assertEqual((kept.cls, kept.fields["block_id"], kept.fields["text"]), (c.TextDone, "m", "Half a"))
 
+    def test_an_approval_marks_the_lines_its_title_leaves_out(self) -> None:
+        self.assertEqual([run_line(command) for command in ("ls\n", "ls\nrm -rf src", "x" * 300)],
+                         ["run `ls`", "run `ls …`", f"run `{'x' * 199}…`"])
+
     def test_thinking_steps_take_codexs_bold_titles(self) -> None:
         wire = self.wire()
         wire.expect_turn("person")
@@ -441,6 +445,8 @@ class WireTests(unittest.TestCase):
         done = [o for o in outs if o.cls.__name__ == "ThinkingDone"][0]
         self.assertEqual(done.fields["steps"], ("Reading the config", "Deciding"))
         self.assertEqual(thinking_steps("Plain words. More."), ("Plain words.",))
+        self.assertEqual([step_title("Seen.\n\n" + half) for half in ("*", "**", "**Dec", "**Deciding*")],
+                         [None, None, "Dec", "Deciding"])
         off = self.wire(thinking=False)
         off.expect_turn("person")
         off.start_turn("tu")

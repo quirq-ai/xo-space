@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from .transport import AcpConnection
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters.wording import one_line, retry_notice, step_title, thinking_steps
+from services.cowork_agent.adapters.wording import one_line, retry_notice, run_line, step_title, thinking_steps, unread
 
 #: What XO's client takes beyond ACP's base: its ID-addressed compaction updates (``compaction_update``,
 #: still marked unstable in ACP). A CLI that doesn't know the capability ignores it.
@@ -132,8 +132,9 @@ def wants(tool, kind, args, target, mcp):
         return f"start a sub-agent: {title}"
     if not target or kind not in TITLES:
         return f"use {tool}"
-    line = "run `{}`" if kind == "command" else TITLES[kind]
-    return one_line(line[0].lower() + line[1:].format(target))
+    if kind == "command":
+        return run_line(target)
+    return one_line(TITLES[kind][0].lower() + TITLES[kind][1:].format(target))
 
 
 def _printed(update):
@@ -195,8 +196,11 @@ class AcpSession:
         self._block = None                  # ``_Block``
         self._blocks = 0                    # how many the turn has had
         self._last_text = ""                # the turn's last text that is done
-        self._finishing = None              # ``finish``'s interrupt
-        self.unread: list[str] = []         # messages that joined the turn, until its model has read them
+        self._finishing = None              # ``finish``'s cancel
+        self._stopped = False               # ``interrupt`` was called for the turn
+        #: Messages that joined the turn, where the CLI says enough to know what its model has read: each
+        #: with how many more responses end before it surely has.
+        self._unread: list[tuple[str, int]] = []
         self._denied = set()
         self._open_tools = set()
         self._reviews = set()
@@ -565,7 +569,6 @@ class AcpSession:
             text = "\n\n".join(part for part in (msg.context, msg.text) if part)
             # A turn it has ended takes nothing more: nothing would read the message.
             if not self._ending and not self._finishing and await self._dialect.steer(self, text):
-                self.unread.append(text)
                 return self._turn
             # Not taken: the message waits for this turn's end (the engine admits it then), never lost.
             raise c.RuntimeFailure("protocol", "The CLI didn't take the message mid-turn; it waits for the turn's end",
@@ -575,6 +578,7 @@ class AcpSession:
         prompt = []
         if self.spec.system_prompt and not self._native_prompt:
             prompt.append(dict(type="text", text=self.spec.system_prompt.text))
+        prompt += [dict(type="text", text=unread(text)) for text, _ in self._unread]
         if msg.context:
             prompt.append(dict(type="text", text=msg.context))
         prompt.append(dict(type="text", text=msg.text))
@@ -585,8 +589,8 @@ class AcpSession:
         self.state = "running"
         self._turn = str(uuid4())
         self._blocks, self._last_text = 0, ""
-        self._finishing = None
-        self.unread.clear()
+        self._finishing, self._stopped = None, False
+        self._unread.clear()
         self._context = None
         self._denied.clear()
         self._calls.clear()
@@ -599,12 +603,13 @@ class AcpSession:
             while True:
                 result = await self._rpc.call("session/prompt", dict(sessionId=self.native_id, prompt=prompt),
                                               timeout=None)
-                if not (self._finishing and self.unread):
+                finished = self._finishing is not None and not self._stopped
+                if not (finished and self._unread):
                     break
                 self._finishing.cancel()
                 self._finishing = None
-                prompt = [dict(type="text", text=text) for text in self.unread]    # the CLI dropped them
-                self.unread.clear()
+                prompt = [dict(type="text", text=text) for text, _ in self._unread]    # the CLI dropped them
+                self._unread.clear()
             reason = result.get("stopReason")
             if not reason:
                 raise c.RuntimeFailure("protocol", "Missing ACP stop reason")
@@ -619,10 +624,12 @@ class AcpSession:
             if counted is not None:
                 self._emit(c.Usage, usage=counted)
             status, error = "completed", None
-            if reason == "cancelled" and self._finishing is None:
+            if reason == "cancelled" and not finished:
                 status = "interrupted"
             elif reason in FAILED_STOPS:
                 status, error = "failed", f"The CLI stopped the turn: {reason}"
+            elif not self._stopped:
+                self._unread.clear()        # a turn the CLI ended itself: its model has read them
             self._emit(c.TurnFinished, status=status, text=self._last_text, usage=counted, error=error)
         except Exception as exc:
             status, error = "failed", self._closing_for or str(exc)
@@ -654,12 +661,26 @@ class AcpSession:
     def retrying(self, status):
         self._emit(c.Notice, code="api_retry", message=retry_notice(status))
 
+    def joined(self, text):
+        """The CLI took a message into the turn. Its next request holds it: after the step that runs now,
+        else after the response being written."""
+        self._unread.append((text, 1 if self._open_tools else 2))
+
+    def responded(self):
+        """One of the model's responses is complete."""
+        self.end_block()
+        self._unread = [(text, more - 1) for text, more in self._unread if more > 1]
+
     def finish(self):
         """The model said all it will, but the CLI would ask it again: the turn ends here, completed."""
         if self._finishing is None:
-            self._finishing = asyncio.create_task(self.interrupt())
+            self._finishing = asyncio.create_task(self._cancel())
 
     async def interrupt(self, grace_s=10):
+        self._stopped = True
+        await self._cancel(grace_s)
+
+    async def _cancel(self, grace_s=10):
         if self.state in ("running", "waiting_host"):
             await self._rpc.notify("session/cancel", {"sessionId": self.native_id})
             # ACP: after session/cancel the client answers every open request "cancelled"; a CLI that

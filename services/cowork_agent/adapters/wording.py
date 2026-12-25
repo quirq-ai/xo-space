@@ -1,4 +1,4 @@
-"""What a thread shows of a model's work, in the same words on every runtime."""
+"""XO's own words around a model's work, the same on every runtime."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import re
 #: The longest title or step.
 STEP_MAX = 80
 
-_BOLD = re.compile(r"\*\*(.+?)\*\*")
+_BOLD = re.compile(r"\*\*(.+?)(?:\*\*|\*?$)|\*{1,2}$")      # also one still being written
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s")
 
 
@@ -22,18 +22,29 @@ def _title(paragraph: str) -> str:
     """The paragraph's bold title (``**Reading the config**``), else its first sentence, on one line."""
     paragraph = paragraph.strip()
     bold = _BOLD.match(paragraph)
-    return one_line(bold.group(1) if bold else _SENTENCE_END.split(paragraph, maxsplit=1)[0], STEP_MAX)
+    return one_line(bold.group(1) or "" if bold else _SENTENCE_END.split(paragraph, maxsplit=1)[0], STEP_MAX)
 
 
 def step_title(text: str) -> str | None:
     """The live header: the title of the latest paragraph so far."""
     latest = text[text.rfind("\n\n") + 2:] if "\n\n" in text else text
-    return _title(latest) if latest.strip() else None
+    return _title(latest) or None
 
 
 def thinking_steps(text: str) -> tuple[str, ...]:
     """One line per paragraph."""
-    return tuple(_title(p) for p in text.split("\n\n") if p.strip())
+    return tuple(title for p in text.split("\n\n") if (title := _title(p)))
+
+
+def run_line(command: str) -> str:
+    """What an approval asks for a command: its first line, marked where more lines follow."""
+    first, _, more = command.strip().partition("\n")
+    return f"run `{one_line(f'{first} …' if more.strip() else first)}`"
+
+
+def unread(text: str) -> str:
+    """A message that joined a turn which ended before its model read it, as it goes with the next one."""
+    return f"[Sent to you during your last turn, which ended before you could read it:]\n\n{text}"
 
 
 def retry_notice(status: int | None) -> str:

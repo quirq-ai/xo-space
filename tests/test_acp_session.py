@@ -17,6 +17,7 @@ from pathlib import Path
 from services.cowork_agent.acp.session import AcpSession, usage_of
 from services.cowork_agent.acp.transport import AcpConnection
 from services.cowork_agent.adapters import contract as c
+from services.cowork_agent.adapters.wording import unread
 from services.cowork_agent.storm.engine import load_runtime
 
 SID = "native-1"
@@ -381,6 +382,47 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
         self.chunk(cli, "It is Friday.")
         cli.finish()
         self.assertEqual((await self.events(session, c.TurnFinished))[-1].text, "It is Friday.")
+
+    async def test_a_stop_while_the_silent_turn_ends_stops_it_and_keeps_the_unread_message(self):
+        cli, session = await self.open("grok_build")
+        await session.send(c.UserInput(text="go"))
+        await self.settle()
+        await session.send(c.UserInput(text="And the date?"))
+        cli.push({"method": "_x.ai/session_notification", "params": {"sessionId": SID, "update": {
+            "sessionUpdate": "retry_state", "type": "retrying", "error_type": "empty_response"}}})
+        await self.settle()
+        stop = asyncio.create_task(session.interrupt())
+        await self.settle()
+        cli.finish({"stopReason": "cancelled"})
+        await stop
+        self.assertEqual((await self.events(session, c.TurnFinished))[-1].status, "interrupted")
+        await session.send(c.UserInput(text="next"))
+        await self.settle()
+        prompts = [[b["text"] for b in m["params"]["prompt"]] for m in cli.sent if m.get("method") == "session/prompt"]
+        self.assertEqual([p[-2:] for p in prompts[1:]], [[unread("And the date?"), "next"]])
+
+    async def test_a_message_counts_as_read_once_a_response_to_it_is_complete(self):
+        for responses, kept in ((1, True), (2, False)):
+            with self.subTest(responses=responses):
+                cli, session = await self.open("grok_build")
+                await session.send(c.UserInput(text="go"))
+                await self.settle()
+                self.chunk(cli, "First I look.")
+                await self.settle()
+                await session.send(c.UserInput(text="And the date?"))
+                for _ in range(responses):
+                    cli.push({"method": "_x.ai/session_notification", "params": {
+                        "sessionId": SID, "update": {"sessionUpdate": "response_completed"}}})
+                await self.settle()
+                stop = asyncio.create_task(session.interrupt())
+                await self.settle()
+                cli.finish({"stopReason": "cancelled"})
+                await stop
+                await self.events(session, c.TurnFinished)
+                await session.send(c.UserInput(text="next"))
+                await self.settle()
+                last = [m["params"]["prompt"] for m in cli.sent if m.get("method") == "session/prompt"][-1]
+                self.assertEqual(unread("And the date?") in [b["text"] for b in last], kept)
 
     async def test_words_streamed_before_a_turn_was_cut_are_kept(self):
         async def dies(cli, session):

@@ -308,6 +308,22 @@ class StopTests(EngineTestCase):
         self.assertIn("stopping", [e.data["status"] for e in kit.recorder.of("session", sid)])
         self.assertEqual((await engine.stop(sid, by="person")).stopped, False)    # nothing runs now
 
+    async def test_a_stopped_turn_that_ends_in_a_passing_error_isnt_run_again(self) -> None:
+        kit = self.kit
+        kit.scenario(self.started(claude.tool_call(SID, "t1", "Bash", {"command": "make test"}),
+                                  *claude.host_control("interrupt"),
+                                  {"emit": {"type": "result", "subtype": "error_during_execution", "is_error": True,
+                                            "result": "", "api_error_status": 529, "session_id": SID}},
+                                  claude.idle(SID)))
+        engine = await kit.boot()
+        sid = await kit.session()
+        await engine.deliver(sid, message(1))
+        await kit.recorder.seen("step.tool", session_id=sid)
+        await engine.stop(sid, by="person")
+        await kit.recorder.seen("turn.stopped", session_id=sid)
+        self.assertEqual(kit.rows("SELECT status FROM turns"), [("stopped",)])
+        self.assertEqual(kit.rows("SELECT state FROM wakes"), [("consumed",)])
+
     async def test_a_turn_that_ignores_the_interrupt_loses_its_process_group(self) -> None:
         kit = self.kit
         kit.scenario(self.started(claude.tool_call(SID, "t1", "Bash", {"command": "sleep 100"}),

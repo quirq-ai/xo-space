@@ -18,6 +18,7 @@ from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.adapters.antigravity.runtime import acp_session, config, core, support
 from services.cowork_agent.adapters.antigravity.runtime.acp_wire import AcpWire, acp_usage, command_result, diff_stat
 from services.cowork_agent.adapters.antigravity.runtime.core import AgyRuntime
+from services.cowork_agent.adapters.wording import unread
 from tests.fakes import agy, expect, install as install_fake, scenario
 from tests.fakes.agy import acp
 from tests.fakes.host import ScriptedHost
@@ -125,6 +126,17 @@ class WireTests(unittest.TestCase):
                 self.assertEqual([o.fields["retryable"] for o in outs if o.cls is c.Error], [True] * retried)
                 self.assertEqual((outs[-1].fields["status"], outs[-1].fields["error"]),
                                  ("failed", f"API error {status}: Mock trouble"))
+
+    def test_a_used_up_quota_said_in_words_closes_the_account(self) -> None:
+        for said, limited in (("You exceeded your current quota", ["limited"]), ("Too many requests", [])):
+            with self.subTest(said):
+                wire = AcpWire(cwd="/w")
+                wire.begin_turn()
+                wire.update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text":
+                             f"⚠ agent executor error: Error 429, Message: {said}, Status: 429 X, Details: []\n"}})
+                outs = wire.prompt_done({"stopReason": "end_turn"}, None)
+                self.assertEqual([o.fields["status"] for o in outs if o.cls is c.RateLimit], limited)
+                self.assertEqual([o.fields["retryable"] for o in outs if o.cls is c.Error], [True])
 
     def test_an_unknown_update_is_said_once(self) -> None:
         wire = AcpWire(cwd="/w")
@@ -395,7 +407,7 @@ class ControlTests(AcpCase):
             *acp.started(), acp.prompt("one"), *acp.say("first "),
             expect({"method": "session/cancel", "params": {"sessionId": SID}}),
             acp.done("cancelled")], drive=drive)
-        self.assertEqual(kept, [f"{acp_session.UNREAD}\n\n[wake]\n\ntwo"])
+        self.assertEqual(kept, [unread("[wake]\n\ntwo")])
 
     async def test_the_thought_levels_agy_lists_set_the_runtimes_effort_order(self) -> None:
         with mock.patch.object(AgyRuntime, "_learn_order", autospec=True) as learn:

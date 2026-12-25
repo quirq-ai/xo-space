@@ -117,8 +117,7 @@ class GrokRuntime(AcpRuntime):
         """grok's chunks carry no message id: it says here that a response ended, or is asked for again."""
         kind = update.get("sessionUpdate") if method == "_x.ai/session_notification" else None
         if kind == "response_completed":
-            session.end_block()
-            session.unread.clear()          # its next request holds them
+            session.responded()
         elif kind == "retry_state" and update.get("error_type") == "empty_response":
             session.finish()                # it would ask 15 times, for minutes
         elif kind == "retry_state" and update.get("type") == "retrying":
@@ -130,14 +129,17 @@ class GrokRuntime(AcpRuntime):
 
     @staticmethod
     async def steer(session, text):
-        """``_x.ai/interject``: grok reads the message at its next step of the running turn. It answers
-        ``{"result": {"status": "queued"}}`` (1.0.116)."""
+        """``_x.ai/interject``: grok reads the message at its next step of the running turn, and drops it
+        when the turn is cancelled first. It answers ``{"result": {"status": "queued"}}`` (1.0.116)."""
         try:
             result = await session.call("_x.ai/interject", {"sessionId": session.native_id, "text": text})
         except (RuntimeFailure, TimeoutError):
             return False
         answer = result.get("result") if isinstance(result, dict) else None
-        return isinstance(answer, dict) and answer.get("status") == "queued"
+        if not isinstance(answer, dict) or answer.get("status") != "queued":
+            return False
+        session.joined(text)
+        return True
 
     @staticmethod
     def plugin(ready, review):

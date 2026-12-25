@@ -32,12 +32,14 @@ import time
 from collections import deque
 from typing import Any, Mapping
 
+from services.cowork_agent.adapters.antigravity.runtime.account import is_quota
 from services.cowork_agent.adapters.antigravity.runtime.transcript import strip_header
 from services.cowork_agent.adapters.antigravity.runtime.wire import DENIED, Out, Wire
 from services.cowork_agent.adapters.contract import (
     Error,
     PlanItem,
     PlanUpdated,
+    RateLimit,
     TextDelta,
     TextDone,
     ThinkingDelta,
@@ -135,6 +137,8 @@ class AcpWire(Wire):
         if error is None and self._failure is not None:
             api = _API_ERROR.search(self._failure)
             error = f"API error {api[1]}: {api_message(api[2])}" if api else self._failure
+            if is_quota({"message": error}):        # by its words: a bare 429 passes in seconds
+                outs.append(Out(RateLimit, {"status": "limited", "window": None}))
             if api and (api[1] == "429" or api[1] >= "500"):
                 outs.append(Out(Error, {"code": "api_error", "message": error, "retryable": True, "fatal": False,
                                         "turn_id": self.current.id}))

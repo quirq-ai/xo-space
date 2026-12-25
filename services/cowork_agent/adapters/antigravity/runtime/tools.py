@@ -31,7 +31,7 @@ from typing import Any, Iterable, Mapping
 
 from services.cowork_agent.adapters.antigravity.runtime.install import AGY_PREFIX
 from services.cowork_agent.adapters.contract import ToolKind
-from services.cowork_agent.adapters.wording import one_line
+from services.cowork_agent.adapters.wording import one_line, run_line
 from services.cowork_agent.registry.agent_registry import all_agents
 
 #: The files in a checkout that make agy run code on its own: its workspace
@@ -169,7 +169,7 @@ def describe(tool: str, args: Mapping[str, Any] | None, cwd: str, *, exists=os.p
             args.get("Input") if isinstance(args.get("Input"), str) else ""
         description = one_line(args["toolSummary"]) if isinstance(args.get("toolSummary"), str) else ""
         title = description or one_line(command) or "Run a command"
-        return Call("command", tool, title, command or None, one_line(f"run `{command}`") if command else "run a command",
+        return Call("command", tool, title, command or None, run_line(command) if command else "run a command",
                     command=command or None, description=description or None)
     if tool == "read_url_content":
         url = _first(args, ("Url", "URL", "url")) or ""

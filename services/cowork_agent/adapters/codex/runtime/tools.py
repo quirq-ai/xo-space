@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from services.cowork_agent.adapters.contract import ToolKind
-from services.cowork_agent.adapters.wording import one_line
+from services.cowork_agent.adapters.wording import one_line, run_line
 from services.cowork_agent.registry.agent_registry import all_agents
 
 #: The files in a checkout that make codex run code on its own (its project
@@ -93,7 +93,7 @@ def describe_command(item: dict[str, Any]) -> Call:
     command = unwrap(item.get("command"))
     title = action_title(item.get("commandActions")) or command or "a command"
     return Call("command", "shell", one_line(title), command or None,
-                one_line(f"run `{command}`"), command=command or None)
+                run_line(command), command=command or None)
 
 
 #: ``CommandAction.type`` as the live wire spells it, and as a rollout does

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from services.cowork_agent.adapters.contract import ToolKind
-from services.cowork_agent.adapters.wording import one_line
+from services.cowork_agent.adapters.wording import one_line, run_line
 
 #: Neutral tool names and the claude tools they stand for.
 REF_TOOLS: dict[str, tuple[str, ...]] = {
@@ -152,7 +152,7 @@ def describe_call(tool: str, args: object, *, cwd: str | None, live: bool = True
     if tool == "Bash":
         command = text("command")
         description = one_line(text("description")) or None
-        return Call("command", description or one_line(command), command or None, one_line(f"run `{command}`"),
+        return Call("command", description or one_line(command), command or None, run_line(command),
                     command=command or None, description=description)
     if tool == "WebFetch":
         url = text("url")

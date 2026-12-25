@@ -1027,9 +1027,9 @@ class LiveSession:
         of events."""
         if ev.status == "completed":
             return "finished", "completed", None
+        if turn.stopped_by:                                         # however the runtime ended it
+            return "stopped", "consumed", None
         if ev.status == "interrupted":
-            if turn.stopped_by:
-                return "stopped", "consumed", None
             if self.close_reason not in (None, STOP_CLOSE):
                 return "interrupted", "handed_back", RESTARTED      # the engine closed it (the server stopping)
             return "interrupted", "consumed", None
@@ -1047,7 +1047,8 @@ class LiveSession:
         peak = await asyncio.to_thread(_peak_rss_bytes, self.pid) if self.pid else None
         end = TurnEnd(
             turn_id=ev.turn_id, status=status, stop_reason=ev.status,
-            error_class=turn.error_code or (ev.status if status == "failed" else None), error=ev.error,
+            error_class=turn.error_code or (ev.status if status == "failed" else None),
+            error=None if status == "stopped" else ev.error,
             usage=ev.usage or turn.usage, wall_ms=int((clock.monotonic() - turn.started) * 1000),
             wait_person_ms=turn.waiting_ms, steps=turn.steps, tool_calls=turn.tool_calls,
             peak_rss_kb=peak // 1024 if peak else None, rate_limit=turn.rate_limit,

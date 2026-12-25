@@ -48,8 +48,6 @@ from services.cowork_agent.adapters.antigravity.runtime.tools import describe
 
 #: Why a turn carries on past agy's stop: a message sent mid-turn came after its last model call.
 STEER_REASON = "A new message was sent to you while you worked; it follows. Read it and act on it."
-#: Heads a message sent mid-turn that agy's process ended before reading; it goes with the next one.
-UNREAD = "[Sent to you during your last turn, which ended before you could read it:]"
 from services.cowork_agent.adapters.antigravity.runtime.wire import Out
 from services.cowork_agent.adapters.contract import (
     Effort,
@@ -63,6 +61,7 @@ from services.cowork_agent.adapters.contract import (
     TurnFinished,
     UserInput,
 )
+from services.cowork_agent.adapters.wording import unread
 
 log = logging.getLogger(__name__)
 
@@ -505,7 +504,7 @@ class AcpSession(AgySession):
         self._prompts.clear()
         # Sent into the turn being stopped but not yet read: it reaches agy with the next message, as when
         # the process ends (``_process_ended``); the engine counts it as taken by this turn, so never dropped.
-        self._notes.extend(f"{UNREAD}\n\n{text}" for _, text in self._steers)
+        self._notes.extend(unread(text) for _, text in self._steers)
         self._steers.clear()
         await self._deliver(self._wire.never_started(NOT_STARTED))
         for task in list(self._requests):
@@ -550,7 +549,7 @@ class AcpSession(AgySession):
                 task.cancel()
             self._prompts.clear()
             # what was sent mid-turn reaches agy with the next message, never dropped with the process
-            self._notes.extend(f"{UNREAD}\n\n{text}" for _, text in self._steers)
+            self._notes.extend(unread(text) for _, text in self._steers)
             self._steers.clear()
             self._agy = {"mode": None, "model": None, "effort": None}
         await super()._process_ended(handle, code, failure)
