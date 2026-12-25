@@ -136,6 +136,7 @@ class Wire:
         self.conversation: str | None = None
         self.current: _Turn | None = None
         self.denied: set[str] = set()            # call ids XO's hook refused
+        self.answered: dict[str, str] = {}       # question calls the person answered, through a refusal
         self.baseline: TokenUsage | None = None  # the conversation's total at the last result seen
         self._expected: deque[tuple[str, str]] = deque()   # (turn id, origin) per send, in order
         self._tools: dict[str, _Tool] = {}
@@ -283,8 +284,8 @@ class Wire:
         self._tools[call_id] = _Tool(turn_id=turn_id, run=run, tool=tool)
         if run is not None and run in self._runs:
             self._runs[run].tool_calls += 1
-        return [Out(ToolStarted, {"call_id": call_id, "tool": tool, "kind": call.kind, "title": call.title,
-                                  "target": call.target, "turn_id": turn_id, "run": run})]
+        return [Out(ToolStarted, {"call_id": call_id, "tool": call.target if call.mcp else tool, "kind": call.kind,
+                                  "title": call.title, "target": call.target, "turn_id": turn_id, "run": run})]
 
     def tool_finished(self, call_id: str, status: str, summary: str | None) -> list[Out]:
         tool = self._tools.pop(call_id, None)
@@ -292,6 +293,8 @@ class Wire:
             return []
         self._finished.append(call_id)
         self.denied.discard(call_id)
+        if call_id in self.answered:
+            status, summary = "ok", self.answered.pop(call_id)
         return [Out(ToolFinished, {"call_id": call_id, "status": status, "summary": summary,
                                    "turn_id": tool.turn_id, "run": tool.run})]
 

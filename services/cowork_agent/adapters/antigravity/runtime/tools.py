@@ -29,6 +29,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
+from services.cowork_agent.adapters.antigravity.runtime.install import AGY_PREFIX
 from services.cowork_agent.adapters.contract import ToolKind
 from services.cowork_agent.registry.agent_registry import all_agents
 
@@ -52,7 +53,7 @@ QUESTIONS = frozenset({"ask_question"})
 PERMISSION_ASKS = frozenset({"ask_permission", "ask_custom_permission"})
 #: Bookkeeping between agy's own agents: approved by the runtime in every mode.
 INTERNAL = frozenset({"wait", "wait_5_seconds", "finish", "send_message", "manage_subagents", "command_status",
-                      "list_permissions", "list_resources", "list_plugin_accounts"})
+                      "list_permissions", "list_resources", "list_plugin_accounts", "update_steps"})
 
 _PATH_KEYS = ("Path", "TargetFile", "AbsolutePath", "File", "FilePath", "path", "file_path", "target_file")
 _DIR_KEYS = ("DirectoryPath", "SearchPath", "SearchDirectory", "Directory", "Path", "path")
@@ -127,6 +128,13 @@ def direct_mcp(tool: str, servers: Iterable[str]) -> tuple[str, str] | None:
     return None
 
 
+def _mcp(tool: str, server: str, name: str, given: object) -> Call:
+    shown = server.removeprefix(AGY_PREFIX)
+    return Call("mcp", tool, one_line(f"`{name}` on `{shown}`"), f"{shown}/{name}",
+                one_line(f"call `{name}` on `{shown}`"), mcp=(server, name),
+                content_sha256=hashlib.sha256(json.dumps(given, sort_keys=True, default=str).encode()).hexdigest())
+
+
 def describe(tool: str, args: Mapping[str, Any] | None, cwd: str, *, exists=os.path.exists,
              servers: Iterable[str] = ()) -> Call:
     """One call of agy's ``tool`` with ``args`` (whole, from the hook, or
@@ -136,11 +144,7 @@ def describe(tool: str, args: Mapping[str, Any] | None, cwd: str, *, exists=os.p
     args = args if isinstance(args, Mapping) else {}
     direct = direct_mcp(tool, servers)
     if direct is not None:
-        server, name = direct
-        return Call("mcp", tool, one_line(f"`{name}` on `{server}`"), f"{server}/{name}",
-                    one_line(f"call `{name}` on `{server}`"), mcp=(server, name),
-                    content_sha256=hashlib.sha256(json.dumps({k: v for k, v in args.items() if k != TOOL_SUMMARY},
-                                                             sort_keys=True, default=str).encode()).hexdigest())
+        return _mcp(tool, *direct, {k: v for k, v in args.items() if k != TOOL_SUMMARY})
     if tool in WRITES or tool in EDITS:
         path = _first(args, _PATH_KEYS)
         full = absolute(path, cwd) if path else None
@@ -169,7 +173,7 @@ def describe(tool: str, args: Mapping[str, Any] | None, cwd: str, *, exists=os.p
         command = args.get("CommandLine") if isinstance(args.get("CommandLine"), str) else \
             args.get("Input") if isinstance(args.get("Input"), str) else ""
         description = one_line(args["toolSummary"]) if isinstance(args.get("toolSummary"), str) else ""
-        title = description or (one_line(f"Run `{command}`") if command else "Run a command")
+        title = description or one_line(command) or "Run a command"
         return Call("command", tool, title, command or None, one_line(f"run `{command}`") if command else "run a command",
                     command=command or None, description=description or None)
     if tool == "read_url_content":
@@ -181,18 +185,18 @@ def describe(tool: str, args: Mapping[str, Any] | None, cwd: str, *, exists=os.p
         return Call("web_search", tool, one_line(f"Search the web for {query}"), query or None,
                     one_line(f"search the web for {query}"), url=query or None)
     if tool == "call_mcp_tool":
-        server = _first(args, ("ServerName", "server")) or ""
-        name = _first(args, ("ToolName", "tool")) or ""
-        return Call("mcp", tool, one_line(f"`{name}` on `{server}`"), f"{server}/{name}",
-                    one_line(f"call `{name}` on `{server}`"), mcp=(server, name),
-                    content_sha256=hashlib.sha256(json.dumps(args.get("Arguments"), sort_keys=True,
-                                                             default=str).encode()).hexdigest())
+        return _mcp(tool, _first(args, ("ServerName", "server")) or "", _first(args, ("ToolName", "tool")) or "",
+                    args.get("Arguments"))
     if tool in SUBAGENTS:
         role = _first(args, ("Role", "TypeName", "Task")) or "a sub-agent"
-        return Call("subagent", tool, one_line(f"Start {role}"), role, one_line(f"start sub-agent {role}"),
+        return Call("subagent", tool, one_line(role), role, one_line(f"start sub-agent {role}"),
                     content_sha256=_digest({"Content": args.get("Prompt") or args.get("definition")}))
     if tool in QUESTIONS:
-        return Call("ask", tool, "Ask a question", None, "ask the person a question")
+        asked = args.get("questions") or [None]
+        first = asked[0].get("question") if isinstance(asked, list) and isinstance(asked[0], Mapping) else None
+        return Call("ask", tool, one_line(first or "A question"), None, "ask the person a question")
+    if tool == "update_steps":
+        return Call("plan", tool, "Update the plan", None, "update the plan")
     return Call("other", tool, one_line(tool.replace("_", " ").capitalize()), None, one_line(f"use agy's {tool}"),
                 content_sha256=_digest({"Content": json.dumps(args, sort_keys=True, default=str)}))
 

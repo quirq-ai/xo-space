@@ -5,6 +5,7 @@ import base64
 import dataclasses
 import logging
 import mimetypes
+import os
 import time
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -13,7 +14,7 @@ from uuid import uuid4
 
 from .transport import AcpConnection
 from services.cowork_agent.adapters import contract as c
-from services.cowork_agent.adapters.wording import retry_notice, thinking_steps
+from services.cowork_agent.adapters.wording import one_line, retry_notice, step_title, thinking_steps
 
 #: What XO's client takes beyond ACP's base: its ID-addressed compaction updates (``compaction_update``,
 #: still marked unstable in ACP). A CLI that doesn't know the capability ignores it.
@@ -30,19 +31,21 @@ ACP_KINDS = {"execute": "command", "edit": "edit_file", "delete": "delete_file",
              "search": "search", "fetch": "web_fetch"}
 #: Where a tool's input names the file or folder it works on.
 PATH_KEYS = ("file_path", "path", "target_file", "target_directory")
-#: The plain-language line for a tool call whose CLI gave none, by kind; ``{}`` is its target.
-TITLES = {"command": "Run `{}`", "read": "Read `{}`", "edit_file": "Edit `{}`", "create_file": "Create `{}`",
-          "delete_file": "Delete `{}`", "list": "List `{}`", "search": "Search for `{}`", "web_fetch": "Fetch {}",
-          "web_search": "Search the web for `{}`"}
-#: The longest target a title shows.
-TITLE_TARGET_MAX = 120
+FILE_KINDS = ("create_file", "edit_file", "delete_file", "read")
+#: Where it names what else a kind works on.
+TARGET_KEYS = {"command": ("command",), "web_fetch": ("url",), "web_search": ("query",), "search": ("pattern", "query"),
+               "list": ("pattern", *PATH_KEYS), "subagent": ("subagent_type", "agent")}
+#: A step's title by kind; ``{}`` is its target.
+TITLES = {"command": "{}", "read": "Read `{}`", "edit_file": "Edit `{}`", "create_file": "Write `{}`",
+          "delete_file": "Delete `{}`", "list": "List `{}`", "search": "Search for `{}`", "web_fetch": "Read `{}`",
+          "web_search": "Search the web for {}"}
 #: What an open request is answered when the turn is stopped: ACP's "cancelled".
 CANCELLED = {"outcome": {"outcome": "cancelled"}}
 #: ACP stop reasons that end a turn failed, as a stream-json CLI's max-turns result does; any other ends it
 #: completed ("cancelled": interrupted), as a refusal or an output limit in a successful result does there.
 FAILED_STOPS = frozenset({"max_turn_requests"})
 #: A turn's next step: the text or thinking before it is done.
-NEXT_STEPS = (c.ToolStarted, c.PlanUpdated, c.QuestionAsked, c.Notice, c.Error, c.TurnFinished)
+NEXT_STEPS = (c.ToolStarted, c.QuestionAsked, c.Notice, c.Error, c.TurnFinished)
 
 
 class ApiFailure(c.RuntimeFailure):
@@ -87,26 +90,56 @@ class _Plain:
     def context(self, session, result):
         return None
 
+    def outcome(self, raw):
+        return None, None
+
     def notified(self, session, method, update):
         pass
 
 
-def _target(kind, args):
-    """What a tool call works on, as its card shows it: its command, path, URL or query."""
-    if not isinstance(args, dict):
-        return None
-    if kind == "command":
-        value = args.get("command")
-    elif kind in ("web_fetch", "web_search"):
-        value = args.get("url") or args.get("query")
-    elif kind == "search":
-        value = args.get("pattern") or args.get("query")
-    else:
-        value = next((args[key] for key in PATH_KEYS if isinstance(args.get(key), str)), None)
-    if not isinstance(value, str) or not value.strip():
-        return None
-    line = " ".join(value.split())
-    return line if len(line) <= TITLE_TARGET_MAX else line[:TITLE_TARGET_MAX - 1] + "…"
+def _target(kind, args, cwd):
+    """What a tool call works on, as its row shows it: its command, file, URL or query."""
+    value = next((args[key] for key in TARGET_KEYS.get(kind, PATH_KEYS)
+                  if isinstance(args.get(key), str) and args[key].strip()), None)
+    return os.path.normpath(os.path.join(cwd, value)) if value and kind in FILE_KINDS else value
+
+
+def _existed(path, at):
+    try:            # the step may have written it by now, and only a new file changes its folder's time
+        return min(os.path.getmtime(path), os.path.getmtime(os.path.dirname(path))) < at
+    except OSError:
+        return False
+
+
+def _title(kind, args, target):
+    """A step's title: the agent's own words for it, else what it works on."""
+    if kind in ("command", "subagent") and isinstance(args.get("description"), str) and args["description"].strip():
+        return one_line(args["description"])
+    if kind == "ask":
+        asked = args.get("questions")
+        first = asked[0].get("question") if isinstance(asked, list) and asked and isinstance(asked[0], dict) else None
+        return one_line(first if isinstance(first, str) and first else "A question")
+    if target and kind in TITLES:
+        return one_line(TITLES[kind].format(os.path.basename(target) if kind in FILE_KINDS else target))
+    return None
+
+
+def wants(tool, kind, args, target, mcp):
+    """What an approval card says the agent wants to do."""
+    if mcp:
+        return f"call `{mcp[1]}` on `{mcp[0]}`"
+    if kind == "subagent" and (title := _title(kind, args, target)):
+        return f"start a sub-agent: {title}"
+    if not target or kind not in TITLES:
+        return f"use {tool}"
+    line = "run `{}`" if kind == "command" else TITLES[kind]
+    return one_line(line[0].lower() + line[1:].format(target))
+
+
+def _printed(update):
+    """A tool update's text."""
+    contents = [b.get("content") for b in update.get("content") or () if isinstance(b, dict)]
+    return "\n".join(x["text"] for x in contents if isinstance(x, dict) and isinstance(x.get("text"), str))
 
 
 def usage_of(usage):
@@ -163,6 +196,7 @@ class AcpSession:
         self._blocks = 0                    # how many the turn has had
         self._last_text = ""                # the turn's last text that is done
         self._finishing = None              # ``finish``'s interrupt
+        self.unread: list[str] = []         # messages that joined the turn, until its model has read them
         self._denied = set()
         self._open_tools = set()
         self._reviews = set()
@@ -305,7 +339,9 @@ class AcpSession:
             kind = "other"
         return c.PermissionRequest(request_id=str(uuid4()), run=None, call_id=key, tool=tool, kind=kind,
                                    cwd=args.get("cwd") or args.get("working_directory") or self.spec.cwd,
-                                   summary=tool, input=args, paths=(path,) if isinstance(path, str) else (),
+                                   summary=wants(tool, kind, args, _target(kind, args, self.spec.cwd), mcp),
+                                   description=args.get("description") if kind == "command" else None,
+                                   input=args, paths=(path,) if isinstance(path, str) else (),
                                    command=args.get("command") if kind == "command" else None,
                                    url=args.get("url") if kind == "web_fetch" else None, mcp=mcp)
 
@@ -387,7 +423,8 @@ class AcpSession:
             key = f"{self._turn}:{self._blocks}" + ("" if cls is c.TextDelta else ":t")
             block = self._block = _Block(cls, key, message, time.monotonic())
         block.text += delta
-        self._emit(cls, block_id=block.id, delta=delta)
+        titled = {"step_title": step_title(block.text)} if cls is c.ThinkingDelta else {}
+        self._emit(cls, block_id=block.id, delta=delta, **titled)
 
     def end_block(self):
         """The open text or thinking is done: recorded whole, or dropped if it has no words."""
@@ -418,27 +455,35 @@ class AcpSession:
                     self._chunk(c.ThinkingDelta, delta, data.get("messageId"))
         elif kind in ("tool_call", "tool_call_update") and data.get("toolCallId"):
             key = data["toolCallId"]
-            known = self._calls.setdefault(key, {"toolCallId": key})
-            machine = self._dialect.tool_name(data) or data.get("name") if kind == "tool_call" else None
+            known = self._calls.setdefault(key, {"toolCallId": key, "at": time.time()})
             if kind == "tool_call":
-                known["name"] = machine or data.get("title")
-            known.update({k: data[k] for k in ("title", "kind", "rawInput") if data.get(k)})
-            if kind == "tool_call":
-                self._started(key, known, machine)
-            for block in data.get("content") or ():
-                content = block.get("content") if isinstance(block, dict) else None
-                if isinstance(content, dict) and isinstance(content.get("text"), str):
-                    self._emit(c.ToolOutputDelta, call_id=key, delta=content["text"])
+                known["name"] = self._dialect.tool_name(data) or data.get("title")
+            known.update({k: data[k] for k in ("title", "kind", "rawInput", "content") if data.get(k)})
+            named = self._kind_of(known.get("name") or "")
+            writing = data.get("status") == "pending"       # the model is still writing its input
+            if kind == "tool_call" and (writing or named == "create_file"):
+                known["pending"] = True         # the next update has its input, and what a write replaces
+                if writing and named in ("create_file", "edit_file"):
+                    self._emit(c.ToolInputDelta, call_id=key, bytes_so_far=0)
+            elif kind == "tool_call" or known.pop("pending", False):
+                self._started(key, known)
+            text = _printed(data)
+            if data.get("status") == "in_progress" and known.get("shown") == "command":
+                before, known["printed"] = known.get("printed", ""), text       # each has all of it so far
+                if new := text[len(before) if text.startswith(before) else 0:]:
+                    self._emit(c.ToolOutputDelta, call_id=key, delta=new)
             if data.get("status") in ("completed", "failed"):
                 self._open_tools.discard(key)
                 self._calls.pop(key, None)
-                status = "denied" if key in self._denied else ("ok" if data["status"] == "completed" else "error")
-                self._emit(c.ToolFinished, call_id=key, status=status)
-        elif kind == "plan":
-            states = {"completed": "done", "in_progress": "doing"}
-            items = tuple(c.PlanItem(text=e["content"], state=states.get(e.get("status"), "todo"))
-                          for e in data.get("entries", []) if isinstance(e.get("content"), str))
-            self._emit(c.PlanUpdated, items=items)
+                raw = data.get("rawOutput")
+                code, said = self._dialect.outcome(raw) if isinstance(raw, dict) else (None, None)
+                failed = bool(code) or data["status"] == "failed"
+                line = one_line((said if isinstance(said, str) else text).strip())
+                if code:
+                    line = f"exit {code}: {line}" if line else f"exit {code}"
+                self._emit(c.ToolFinished, call_id=key,
+                           status="denied" if key in self._denied else "error" if failed else "ok",
+                           summary=line or None)
         elif kind == "usage_update":
             used, size = data.get("used"), data.get("size")
             if isinstance(used, int) and isinstance(size, int):
@@ -449,25 +494,26 @@ class AcpSession:
         elif kind == "compaction_update" and data.get("status") == "failed":
             self._emit(c.Notice, code="compaction_failed",
                        message=str(data.get("error") or "The CLI couldn't compact the conversation's context"))
-        elif kind not in ("available_commands_update", "config_option_update", "current_mode_update",
+        elif kind not in ("plan",               # its own to-do list: XO's checklist is the one shown
+                          "available_commands_update", "config_option_update", "current_mode_update",
                           "session_info_update", "user_message_chunk", "compaction_update", "compaction_summary_chunk"):
             self._emit(c.Notice, code="unknown_wire", message=f"Unrecognized ACP update: {kind}")
 
-    def _started(self, key, call, machine):
-        """The tool card: the CLI's own title, or one made from the call's kind and target when its title
-        is only the tool's machine name (``machine``), as some CLIs send it before their own title."""
+    def _started(self, key, call):
+        """The step's row, named alike whatever the CLI titles it."""
         name = call.get("name") or "tool"
         args = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
-        invoked, invoked_args, kind, _mcp = self._invoked(name, args, self._tool_kind(call))
-        target = _target(kind, invoked_args)
-        title = call.get("title")
-        if (not title or title == machine) and target and kind in TITLES:
-            title = TITLES[kind].format(target)
-        elif (not title or title == machine) and invoked != name:
-            title = invoked                         # a wrapper's card names the tool it calls
+        invoked, given, kind, mcp = self._invoked(name, args, self._tool_kind(call))
+        target = "/".join(mcp) if mcp else _target(kind, given, self.spec.cwd)
+        title = f"`{mcp[1]}` on `{mcp[0]}`" if mcp else _title(kind, given, target)
+        if kind == "create_file" and target:
+            diffs = [b for b in call.get("content") or () if isinstance(b, dict) and b.get("type") == "diff"]
+            if any(b.get("oldText") for b in diffs) if diffs else _existed(target, call["at"]):
+                kind = "edit_file"
+        call["shown"] = kind
         self._open_tools.add(key)
-        self._emit(c.ToolStarted, call_id=key, tool=name, title=title or "Tool call", kind=kind, target=target,
-                   input=args)
+        self._emit(c.ToolStarted, call_id=key, tool=target if mcp else name, kind=kind, target=target, input=args,
+                   title=title or (invoked if invoked != name else call.get("title")) or "Tool call")
 
     @staticmethod
     def _tool_kind(call):
@@ -500,7 +546,8 @@ class AcpSession:
             # A message sent mid-turn joins the running turn when the CLI takes one (``steer``).
             text = "\n\n".join(part for part in (msg.context, msg.text) if part)
             # A turn it has ended takes nothing more: nothing would read the message.
-            if not self._ending and await self._dialect.steer(self, text):
+            if not self._ending and not self._finishing and await self._dialect.steer(self, text):
+                self.unread.append(text)
                 return self._turn
             # Not taken: the message waits for this turn's end (the engine admits it then), never lost.
             raise c.RuntimeFailure("protocol", "The CLI didn't take the message mid-turn; it waits for the turn's end",
@@ -521,6 +568,7 @@ class AcpSession:
         self._turn = str(uuid4())
         self._blocks, self._last_text = 0, ""
         self._finishing = None
+        self.unread.clear()
         self._context = None
         self._denied.clear()
         self._calls.clear()
@@ -530,7 +578,15 @@ class AcpSession:
 
     async def _prompt(self, prompt):
         try:
-            result = await self._rpc.call("session/prompt", dict(sessionId=self.native_id, prompt=prompt), timeout=None)
+            while True:
+                result = await self._rpc.call("session/prompt", dict(sessionId=self.native_id, prompt=prompt),
+                                              timeout=None)
+                if not (self._finishing and self.unread):
+                    break
+                self._finishing.cancel()
+                self._finishing = None
+                prompt = [dict(type="text", text=text) for text in self.unread]    # the CLI dropped them
+                self.unread.clear()
             reason = result.get("stopReason")
             if not reason:
                 raise c.RuntimeFailure("protocol", "Missing ACP stop reason")

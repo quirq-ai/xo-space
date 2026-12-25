@@ -360,7 +360,7 @@ class ModeTests(SessionCase):
             *START,
             {**agy.pre_tool(2, "ask_question", {"questions": [{"question": "Which color?", "options": ["Blue", "Green (Recommended)"],
                                                               "is_multi_select": False}]}, decision="deny")},
-            agy.result("$reason")],
+            agy.step(2, "tool", tool_name="ask_question"), agy.result("$reason")],
             spec={"permissions": c.PermissionPolicy(mode="auto")},
             host=ScriptedHost(answers={"0": "Green"}), drive=self.until_result)
         self.assertEqual(host.questions[0].questions[0]["question"], "Which color?")
@@ -368,6 +368,8 @@ class ModeTests(SessionCase):
                          [("Blue", False), ("Green", True)])
         said = next(e for e in events if isinstance(e, c.TurnFinished)).text
         self.assertEqual(said, "XO asked the person. The person answered: Which color?: Green")
+        self.assertEqual([(e.status, e.summary) for e in events if isinstance(e, c.ToolFinished)],
+                         [("ok", "Which color?: Green")])
 
     async def until_result(self, session, events) -> None:
         await session.send(c.UserInput(text="hello"))
@@ -637,7 +639,7 @@ class RelayTests(SessionCase):
         self.assertEqual(listed, [{"name": "reply", "inputSchema": {"type": "object"},
                                    "_meta": {"antigravity/alwaysLoad": True}}])
         started = next(e for e in events if isinstance(e, c.ToolStarted))
-        self.assertEqual((started.kind, started.target), ("mcp", "xo_xo_comms/reply"))
+        self.assertEqual((started.kind, started.tool, started.target), ("mcp", "xo_comms/reply", "xo_comms/reply"))
 
 
 class ReviewFixTests(SessionCase):

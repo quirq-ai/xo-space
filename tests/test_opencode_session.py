@@ -40,6 +40,9 @@ class Dialect:
     def context(self, session, result):
         return None
 
+    def outcome(self, update):
+        return None, None
+
 
 def effort_option(*values):
     return {"id": "effort", "type": "select", "currentValue": values[0], "options": [{"value": v, "name": v} for v in values]}

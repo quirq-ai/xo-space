@@ -8,7 +8,11 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import os
+import tempfile
+import time
 import unittest
+from pathlib import Path
 
 from services.cowork_agent.acp.session import AcpSession, usage_of
 from services.cowork_agent.acp.transport import AcpConnection
@@ -340,6 +344,34 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((seen[-1].status, seen[-1].text), (status, "All done."))
                 self.assertEqual([m.get("method") for m in cli.sent].count("session/cancel"), 1)
 
+    async def test_its_own_to_do_list_is_no_step_and_no_plan_card(self):
+        cli, session = await self.open("grok_build")
+        await session.send(c.UserInput(text="go"))
+        cli.update({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "todo_write", "rawInput": {"todos": []},
+                    "_meta": {"x.ai/tool": {"name": "todo_write"}}})
+        cli.update({"sessionUpdate": "plan", "entries": [{"content": "Look", "status": "pending"}]})
+        await self.settle()
+        cli.finish()
+        seen = [e for e in await self.events(session, c.TurnFinished)
+                if isinstance(e, (c.ToolStarted, c.PlanUpdated, c.Notice))]
+        self.assertEqual([getattr(e, "kind", e) for e in seen], ["plan"])       # the kind no row is shown for
+
+    async def test_a_message_the_silent_turn_never_read_is_asked_again(self):
+        cli, session = await self.open("grok_build")
+        turn = await session.send(c.UserInput(text="go"))
+        await self.settle()
+        self.assertIs(await session.send(c.UserInput(text="And the date?")), turn)
+        cli.push({"method": "_x.ai/session_notification", "params": {"sessionId": SID, "update": {
+            "sessionUpdate": "retry_state", "type": "retrying", "error_type": "empty_response"}}})
+        await self.settle()
+        cli.finish({"stopReason": "cancelled"})
+        await self.settle()
+        prompts = [m["params"]["prompt"] for m in cli.sent if m.get("method") == "session/prompt"]
+        self.assertEqual([p[-1]["text"] for p in prompts], ["go", "And the date?"])
+        self.chunk(cli, "It is Friday.")
+        cli.finish()
+        self.assertEqual((await self.events(session, c.TurnFinished))[-1].text, "It is Friday.")
+
     async def test_words_streamed_before_a_turn_was_cut_are_kept(self):
         async def dies(cli, session):
             await cli.terminate(0)
@@ -360,20 +392,63 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
                 seen = await self.events(session, c.TurnFinished)
                 self.assertEqual(self.blocks(seen), [("text", "1", "That worked, now the"), "TurnFinished"])
 
-    async def test_a_tool_titled_by_its_machine_name_gets_a_plain_title_and_target(self):
-        cli, session = await self.open("grok_build")
-        await session.send(c.UserInput(text="go"))
-        for key, name, kind, args in (("t1", "run_terminal_command", "execute", {"command": "ls"}),
-                                      ("t2", "list_dir", "list", {"target_directory": "/work/src"})):
-            cli.update({"sessionUpdate": "tool_call", "toolCallId": key, "title": name, "kind": None,
-                        "_meta": {"x.ai/tool": {"name": name, "kind": kind, "label": "Run Command"}},
-                        "rawInput": args})
-        await self.settle()
-        cli.finish()
-        started = [e for e in await self.events(session, c.TurnFinished) if isinstance(e, c.ToolStarted)]
-        self.assertEqual([(e.tool, e.kind, e.title, e.target) for e in started],
-                         [("run_terminal_command", "command", "Run `ls`", "ls"),
-                          ("list_dir", "list", "List `/work/src`", "/work/src")])
+    async def test_a_step_is_named_by_its_details_however_the_cli_sends_them(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        new, kept = Path(folder, "new.md"), Path(folder, "docs", "kept.md")
+        kept.parent.mkdir()
+        new.touch()
+        kept.touch()
+        for path in (new, new.parent, kept):        # both steps have written by the time they are read
+            os.utime(path, (time.time() + 60,) * 2)
+        calls = (("run_terminal_command", "shell", {"command": "ls"}, ("command", "ls", "ls")),
+                 ("run_terminal_command", "shell", {"command": "ls", "description": "List files"},
+                  ("command", "List files", "ls")),
+                 ("read_file", "read", {"path": "src/a.py"}, ("read", "Read `a.py`", "/work/src/a.py")),
+                 ("write_file", "write", {"path": str(new)}, ("create_file", "Write `new.md`", str(new))),
+                 ("write_file", "write", {"path": str(kept)}, ("edit_file", "Write `kept.md`", str(kept))),
+                 ("list_dir", "glob", {"path": "src", "pattern": "*.py"}, ("list", "List `*.py`", "*.py")),
+                 ("spawn_subagent", "subagent", {"description": "Look around", "agent": "general"},
+                  ("subagent", "Look around", "general")),
+                 ("ask_user_question", "question", {"questions": [{"question": "Which?"}]}, ("ask", "Which?", None)))
+        for agent, column in (("opencode", 1), ("grok_build", 0)):
+            with self.subTest(agent):
+                cli, session = await self.open(agent)
+                await session.send(c.UserInput(text="go"))
+                for n, call in enumerate(calls):
+                    name, args = call[column], call[2]
+                    if agent == "grok_build":
+                        cli.update({"sessionUpdate": "tool_call", "toolCallId": str(n), "title": name, "rawInput": args,
+                                    "_meta": {"x.ai/tool": {"name": name}}})
+                        cli.update({"sessionUpdate": "tool_call_update", "toolCallId": str(n), "content": [
+                            {"type": "diff", "oldText": "old" if "kept" in call[3][1] else "", "newText": "new"}]})
+                    else:                       # it names the tool before the model has written its input
+                        cli.update({"sessionUpdate": "tool_call", "toolCallId": str(n), "title": name, "name": name,
+                                    "status": "pending", "rawInput": {}})
+                        cli.update({"sessionUpdate": "tool_call_update", "toolCallId": str(n), "title": name,
+                                    "status": "in_progress", "rawInput": args})
+                await self.settle()
+                cli.finish()
+                started = [e for e in await self.events(session, c.TurnFinished) if isinstance(e, c.ToolStarted)]
+                self.assertEqual([(e.kind, e.title, e.target) for e in started], [call[3] for call in calls])
+
+    async def test_a_command_s_output_shows_once_and_its_exit_code_fails_it(self):
+        for agent, raw in (("grok_build", {"type": "Bash", "exit_code": 3}), ("opencode", {"metadata": {"exit": 3}})):
+            with self.subTest(agent):
+                cli, session = await self.open(agent)
+                await session.send(c.UserInput(text="go"))
+                cli.update({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "x", "kind": "execute",
+                            "rawInput": {"command": "make"}})
+                for status, text in (("in_progress", "one\n"), ("in_progress", "one\ntwo\n"),
+                                     ("completed", "one\ntwo\n")):
+                    cli.update({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": status,
+                                "content": [{"type": "content", "content": {"type": "text", "text": text}}],
+                                **({"rawOutput": raw} if status == "completed" else {})})
+                await self.settle()
+                cli.finish()
+                seen = await self.events(session, c.TurnFinished)
+                self.assertEqual([e.delta for e in seen if isinstance(e, c.ToolOutputDelta)], ["one\n", "two\n"])
+                self.assertEqual([(e.status, e.summary) for e in seen if isinstance(e, c.ToolFinished)],
+                                 [("error", "exit 3: one")])
 
     async def test_a_cli_s_own_tool_names_are_reviewed_by_kind_through_its_hook(self):
         host = FakeHost(decision=c.PermissionDecision(allow=True))
@@ -383,7 +458,8 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
                                                  "tool_input": {"file_path": "/work/a.py", "old_string": "a",
                                                                 "new_string": "b"}}))
         self.assertTrue(await session.tool_hook({"tool_name": "ask_user_question", "tool_input": {"questions": []}}))
-        self.assertEqual([(r.kind, r.paths) for r in host.requests], [("edit_file", ("/work/a.py",))])
+        self.assertEqual([(r.kind, r.summary, r.paths) for r in host.requests],
+                         [("edit_file", "edit `/work/a.py`", ("/work/a.py",))])
 
     async def test_acp_hook_defers_in_auto_and_bypass(self):
         for mode in ("auto", "bypass"):
@@ -567,27 +643,35 @@ class GrokMcpToolTests(unittest.IsolatedAsyncioTestCase):
             "sessionId": SID, "options": OPTIONS,
             "toolCall": {"toolCallId": "u1", "title": "xo_comms__post_message", "kind": "other"}}), 5)
         self.assertEqual(reply["result"], {"outcome": {"outcome": "selected", "optionId": "allow"}})
-        self.assertEqual([(r.tool, r.kind, r.mcp, dict(r.input)) for r in host.requests],
-                         [("xo_comms__post_message", "mcp", ("xo_comms", "post_message"), given)] * 2)
+        self.assertEqual([(r.tool, r.kind, r.mcp, dict(r.input), r.summary) for r in host.requests],
+                         [("xo_comms__post_message", "mcp", ("xo_comms", "post_message"), given,
+                           "call `post_message` on `xo_comms`")] * 2)
+        cli.update({"sessionUpdate": "tool_call_update", "toolCallId": "u1", "status": "completed",
+                    "rawOutput": {"type": "MCP", "output": {"OkayOutput": '{"message_id": "cmsg_2"}'}}})
+        await AcpSessionTests.settle(self)
         cli.finish()
-        started = [e for e in await self.events(session, c.TurnFinished) if isinstance(e, c.ToolStarted)]
-        self.assertEqual([(e.tool, e.kind, e.title) for e in started], [("use_tool", "mcp", "xo_comms__post_message")])
+        seen = await self.events(session, c.TurnFinished)
+        self.assertEqual([(e.tool, e.kind, e.title, e.target) for e in seen if isinstance(e, c.ToolStarted)],
+                         [("xo_comms/post_message", "mcp", "`post_message` on `xo_comms`", "xo_comms/post_message")])
+        self.assertEqual([e.summary for e in seen if isinstance(e, c.ToolFinished)], ['{"message_id": "cmsg_2"}'])
 
     async def test_its_catalog_lookup_runs_unreviewed_as_claude_s_does(self):
         host = PolicyHost()
         cli, session = await self.open(host=host)
         await session.send(c.UserInput(text="go"))
         lookup = {"query": "xo_comms post_message", "limit": 3}
-        self.assertTrue(await session.tool_hook({"tool_name": "search_tool", "tool_use_id": "s1", "tool_input": lookup}))
+        self.assertTrue(await session.tool_hook(
+            {"tool_name": "search_tool", "tool_use_id": "s1", "tool_input": lookup}))
         cli.update({"sessionUpdate": "tool_call", "toolCallId": "s1", "title": "search_tool", "rawInput": lookup,
                     "_meta": {"x.ai/tool": {"name": "search_tool", "kind": "search_tool"}}})
         reply = await asyncio.wait_for(cli.request("session/request_permission", {
             "sessionId": SID, "options": OPTIONS, "toolCall": {"toolCallId": "s1"}}), 5)
         self.assertEqual(reply["result"], {"outcome": {"outcome": "selected", "optionId": "allow"}})
+        self.assertTrue(await session.tool_hook({"tool_name": "todo_write", "tool_use_id": "t1", "tool_input": {}}))
         self.assertEqual(host.requests, [])
-        # Only the lookup: grok's other tools of kind "other" are still reviewed (and a coordinator denied them).
-        self.assertFalse(await session.tool_hook({"tool_name": "todo_write", "tool_use_id": "t1", "tool_input": {}}))
-        self.assertEqual([r.tool for r in host.requests], ["todo_write"])
+        # Only its bookkeeping: grok's other tools of kind "other" are still reviewed (a coordinator is denied them).
+        self.assertFalse(await session.tool_hook({"tool_name": "monitor", "tool_use_id": "m1", "tool_input": {}}))
+        self.assertEqual([r.tool for r in host.requests], ["monitor"])
 
     async def test_a_coordinator_still_may_not_reach_another_server_or_a_shell_through_use_tool(self):
         host = PolicyHost()

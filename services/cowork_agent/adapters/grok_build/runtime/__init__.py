@@ -45,10 +45,12 @@ class GrokRuntime(AcpRuntime):
     #: Its tools (``_meta["x.ai/tool"].name``, the PreToolUse ``tool_name``) and how XO reviews each.
     tool_kinds = {"run_terminal_command": "command", "search_replace": "edit_file", "write_file": "create_file",
                   "read_file": "read", "list_dir": "list", "grep": "search", "web_fetch": "web_fetch",
-                  "web_search": "web_search", "delete_file": "delete_file", "ask_user_question": "ask"}
+                  "web_search": "web_search", "delete_file": "delete_file", "ask_user_question": "ask",
+                  "spawn_subagent": "subagent", "todo_write": "plan"}
     #: ``search_tool`` looks a tool up in its MCP catalog (names and descriptions), its only way to learn
     #: an MCP tool's catalog key; claude's ToolSearch, which claude never asks about, is the same lookup.
-    internal_tools = frozenset({"search_tool"})
+    #: ``todo_write`` is its own to-do list, which it can't be started without.
+    internal_tools = frozenset({"search_tool", "todo_write"})
     replace_at = (REPLACE_AT,)
 
     def __init__(self):
@@ -89,6 +91,11 @@ class GrokRuntime(AcpRuntime):
             return name, args
         return tool.strip(), given
 
+    def outcome(self, raw):
+        """Its MCP tools answer in ``rawOutput`` alone."""
+        answer = raw.get("output")
+        return raw.get("exit_code"), answer.get("OkayOutput") if isinstance(answer, dict) else None
+
     def requests(self):
         return {"_x.ai/ask_user_question": _ask}
 
@@ -111,6 +118,7 @@ class GrokRuntime(AcpRuntime):
         kind = update.get("sessionUpdate") if method == "_x.ai/session_notification" else None
         if kind == "response_completed":
             session.end_block()
+            session.unread.clear()          # its next request holds them
         elif kind == "retry_state" and update.get("error_type") == "empty_response":
             session.finish()                # it would ask 15 times, for minutes
         elif kind == "retry_state" and update.get("type") == "retrying":

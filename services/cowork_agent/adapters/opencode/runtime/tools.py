@@ -8,6 +8,7 @@ import os
 from typing import Any, Iterable
 from uuid import uuid4
 
+from services.cowork_agent.acp.session import wants
 from services.cowork_agent.adapters import contract as c
 
 TOOL_KINDS = {"shell": "command", "read": "read", "glob": "list", "grep": "search", "write": "create_file",
@@ -16,7 +17,6 @@ TOOL_KINDS = {"shell": "command", "read": "read", "glob": "list", "grep": "searc
 PATH_KEYS = ("filePath", "path", "file_path")
 CONTENT_KEYS = ("content", "oldString", "newString", "replaceAll", "patch")
 FILE_KINDS = ("create_file", "edit_file", "read")
-SUMMARY_MAX = 200
 #: The tool refs a Try's agent may deny beyond the read-only set, which XO's gate refuses itself (with shell:, mcp:)
 OWN_DENIES = {"shell": "command", "subagents": "subagent", "ask_user": "ask"}
 
@@ -67,12 +67,6 @@ def _digest(args: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _summary(verb: str, target: str | None, folder: str | None = None) -> str:
-    line = " ".join(f"{verb} `{target}`".split()) if target else verb
-    line = f"{line} in `{folder}`" if folder else line
-    return line if len(line) <= SUMMARY_MAX else line[:SUMMARY_MAX - 1] + "…"
-
-
 def _absolute(path: str, cwd: str) -> str:
     path = os.path.expanduser(path)
     return os.path.normpath(path if os.path.isabs(path) else os.path.join(cwd, path))
@@ -114,6 +108,7 @@ def request(msg: dict[str, Any], *, root: str, cwd: str, servers: Iterable[str])
     child = msg.get("session")
     return c.PermissionRequest(
         request_id=str(uuid4()), run=child if child != root else None, call_id=msg.get("call"), tool=name, kind=kind,
-        summary=_summary("run" if command else name, command or path or url, where if where != cwd else None),
+        summary=wants(name, kind, args, command or path or url, mcp) + (f" in `{where}`" if where != cwd else ""),
+        description=args.get("description") if command else None,
         input=args, cwd=where, paths=paths,
         command=command, url=url, mcp=mcp, content_sha256=_digest(args) if writes else None)

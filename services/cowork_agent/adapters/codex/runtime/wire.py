@@ -915,6 +915,9 @@ def _tool_summary(item: dict[str, Any], call: Call) -> str | None:
         error = item.get("error")
         if isinstance(error, dict) and error.get("message"):
             return one_line(str(error["message"]))
+        content = (item.get("result") or {}).get("content") or ()
+        text = "\n".join(str(b.get("text") or "") for b in content if isinstance(b, dict)).strip()
+        return one_line(text) or None
     return None
 
 

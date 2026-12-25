@@ -65,6 +65,10 @@ class OpencodeRuntime(AcpRuntime):
     binaries = BINARIES
     takes_effort = True
     tool_kinds = tools.TOOL_KINDS
+
+    def outcome(self, raw):
+        return (raw.get("metadata") or {}).get("exit"), None
+
     steer = staticmethod(steer)
     #: OpenCode compacts once a prompt reaches its window less max(15%, 16k): 170k of 200k, the window it
     #: assumes for a model that names none (OpenCode 2.6, packages/core/src/session/compaction.ts). A

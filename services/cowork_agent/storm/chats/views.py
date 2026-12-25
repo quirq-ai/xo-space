@@ -24,12 +24,14 @@ from services.cowork_agent.storm.chats import Chats, ChatRefused, check_pin, mem
 from services.cowork_agent.storm.chats import catchup, chat_permissions, deletion, live_coordinator, thread_scope
 from services.cowork_agent.storm.engine import Writes
 from services.cowork_agent.storm.presets.common import DEFAULT_SETTING, SETTING_TO_MODE
-from services.cowork_agent.storm.runs.operations import counts as run_counts
+from services.cowork_agent.storm.runs.operations import KINDS, counts as run_counts
 from services.errors import ServiceError
 
 log = logging.getLogger(__name__)
 
 PERSON = "person"
+#: The runs a thread's count is of: a command it started, or a run the CLI hides, is no sub-agent.
+SUBAGENTS = tuple(k for k in KINDS if k not in ("background_command", "monitor", "internal"))
 UNSET = object()
 #: The permission modes as the person sees them.
 PERMISSION_LABELS = {"auto": "Auto", "skip": "Dangerously Skip"}
@@ -228,7 +230,7 @@ async def list_threads(chats: Chats, chat_id: str, ts: str | None = None) -> lis
     await chats.chat(chat_id)
     found = await chats.engine.store.read(lambda conn: _threads(conn, chat_id, ts))
     live = await chats.engine.get_sessions(t["session_id"] for t in found)
-    runs = await run_counts(chats.engine, [t["session_id"] for t in found])
+    runs = await run_counts(chats.engine, [t["session_id"] for t in found], kinds=SUBAGENTS)
     return [{**t, "runs": runs[t["session_id"]], "pin": _labelled(chats, t["pin"], live.get(t["session_id"])),
              "busy": bool(live[t["session_id"]]["busy"]) if t["session_id"] in live else False,
              "session": {k: live[t["session_id"]][k] for k in ("state", "agent", "model", "effort", "effort_label",

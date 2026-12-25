@@ -186,7 +186,7 @@ class TurnTests(AcpCase):
         diff = {"path": path, "oldText": "", "newText": "hi\nthere\n"}
         events, host, fake = await self.run_session([
             *acp.started(), acp.prompt("hello"),
-            *acp.think("Reading the ", "request.\nThen writing."),
+            *acp.think("Reading the ", "request.\n\nThen writing."),
             acp.update("plan", entries=[{"content": "write a.txt", "status": "in_progress", "priority": "medium"},
                                         {"content": "say so", "status": "pending", "priority": "medium"}]),
             *acp.tool("call-1", "write_file", {"Path": path, "Content": "hi\nthere\n"}, diff=diff,
@@ -201,6 +201,7 @@ class TurnTests(AcpCase):
                          ["SessionStarted", "TurnStarted", "ThinkingDone", "PlanUpdated", "ToolStarted",
                           "PermissionRequested", "PermissionResolved", "ToolFinished", "TextDone", "Usage",
                           "TurnFinished", "SessionIdle", "SessionClosed"])
+        self.assertEqual(of(events, c.ThinkingDelta)[-1].step_title, "Then writing.")
         self.assertEqual(of(events, c.ThinkingDone)[0].steps, ("Reading the request.", "Then writing."))
         self.assertEqual([(i.text, i.state) for i in of(events, c.PlanUpdated)[0].items],
                          [("write a.txt", "doing"), ("say so", "todo")])

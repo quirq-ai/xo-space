@@ -131,7 +131,7 @@ class WireTests(unittest.TestCase):
         self.assertTrue(all(o.fields["turn_id"] == turn for o in outs))
         tools_ = [o.fields for o in outs if o.cls is c.ToolStarted]
         self.assertEqual([(t["call_id"], t["kind"], t["title"]) for t in tools_],
-                         [(f"{agy.CONV}:2", "command", "Run `echo A1`"), (f"{agy.CONV}:4", "command", "Run `echo B3`")])
+                         [(f"{agy.CONV}:2", "command", "echo A1"), (f"{agy.CONV}:4", "command", "echo B3")])
         self.assertEqual([o.fields["status"] for o in outs if o.cls is c.ToolFinished], ["ok", "denied"])
         done = outs[-1].fields
         self.assertEqual((done["status"], done["text"]), ("completed", "Green."))
@@ -253,7 +253,8 @@ class ToolTests(unittest.TestCase):
         self.assertEqual((run.kind, run.title, run.command), ("command", "Push the branch", "git push"))
         mcp = tools.describe("call_mcp_tool", {"ServerName": "xo_xo_comms", "ToolName": "reply",
                                                "Arguments": {"text": "hi"}}, "/w")
-        self.assertEqual((mcp.kind, mcp.mcp, mcp.title), ("mcp", ("xo_xo_comms", "reply"), "`reply` on `xo_xo_comms`"))
+        self.assertEqual((mcp.kind, mcp.mcp, mcp.title, mcp.target),
+                         ("mcp", ("xo_xo_comms", "reply"), "`reply` on `xo_comms`", "xo_comms/reply"))
         direct = tools.describe("mcp_xo_xo_comms_update_status", {"text": "x", "toolSummary": "Status"}, "/w",
                                 servers=("xo_xo_comms", "xo_xo"))
         self.assertEqual((direct.kind, direct.mcp), ("mcp", ("xo_xo_comms", "update_status")))
@@ -261,7 +262,10 @@ class ToolTests(unittest.TestCase):
                                                                servers=("xo_xo_comms",)).content_sha256)
         self.assertEqual(tools.describe("mcp_other_tool", {}, "/w", servers=("xo_xo_comms",)).kind, "other")
         self.assertEqual(tools.describe("read_url_content", {"Url": "https://x.y"}, "/w").url, "https://x.y")
-        self.assertEqual(tools.describe("invoke_subagent", {"Role": "Reviewer"}, "/w").kind, "subagent")
+        sub = tools.describe("invoke_subagent", {"Role": "Reviewer"}, "/w")
+        self.assertEqual((sub.kind, sub.title), ("subagent", "Reviewer"))
+        self.assertEqual(tools.describe("ask_question", {"questions": [{"question": "Which?"}]}, "/w").title, "Which?")
+        self.assertEqual(tools.describe("update_steps", {}, "/w").kind, "plan")       # a step of this kind has no row
         self.assertEqual(tools.describe("brand_new_tool", {}, "/w").kind, "other")
 
     def test_protected_paths_own_edits_and_agys_own_folder(self) -> None:

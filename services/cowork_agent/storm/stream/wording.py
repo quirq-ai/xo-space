@@ -69,13 +69,13 @@ def row_line(kind: str, *, tool: str, title: str, target: str | None, status: st
         return f"{line} · {_STATUS_WORD[status]}" if wording.verb is not None else line
     form = wording.done if status == "ok" else wording.running
     line = form.format(target=_shown(kind, target) or title or tool, title=title or tool, tool=tool or title)
-    if status != "ok" and size is not None and kind in ("create_file", "edit_file"):
+    if status != "ok" and size and kind in ("create_file", "edit_file"):
         line = f"{line} · {human_size(size)}"
     return line
 
 
 def pending_line(size: int) -> str:
-    return f"{PENDING_ROW} · {human_size(size)}"
+    return f"{PENDING_ROW} · {human_size(size)}" if size else PENDING_ROW
 
 
 def group_header(rows: Iterable[tuple[str, str]], *, running_line: str | None = None,

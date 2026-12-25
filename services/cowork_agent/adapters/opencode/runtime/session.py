@@ -615,6 +615,9 @@ class OpencodeSession(AcpSession):
         return tools.request({"tool": tool, "call": key, "input": args}, root=self.native_id, cwd=self.spec.cwd,
                              servers=self._servers())
 
+    def _mcp_of(self, tool):
+        return tools.mcp_of(tool, self._servers())
+
     def _servers(self):
         return [server.name for server in self.spec.mcp_servers]
 

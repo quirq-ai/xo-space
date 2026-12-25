@@ -12,13 +12,17 @@ _BOLD = re.compile(r"\*\*(.+?)\*\*")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s")
 
 
+def one_line(text: str, limit: int = 200) -> str:
+    """The first line, cut to ``limit`` characters."""
+    line = " ".join(text.split("\n", 1)[0].split())
+    return line if len(line) <= limit else line[:limit - 1] + "…"
+
+
 def _title(paragraph: str) -> str:
     """The paragraph's bold title (``**Reading the config**``), else its first sentence, on one line."""
     paragraph = paragraph.strip()
     bold = _BOLD.match(paragraph)
-    text = bold.group(1) if bold else _SENTENCE_END.split(paragraph, maxsplit=1)[0]
-    line = " ".join(text.split("\n", 1)[0].split())
-    return line if len(line) <= STEP_MAX else line[:STEP_MAX - 1] + "…"
+    return one_line(bold.group(1) if bold else _SENTENCE_END.split(paragraph, maxsplit=1)[0], STEP_MAX)
 
 
 def step_title(text: str) -> str | None:

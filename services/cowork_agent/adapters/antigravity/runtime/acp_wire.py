@@ -47,7 +47,7 @@ from services.cowork_agent.adapters.contract import (
     ToolFinished,
     Usage,
 )
-from services.cowork_agent.adapters.wording import api_message
+from services.cowork_agent.adapters.wording import api_message, step_title, thinking_steps
 
 #: Updates that carry nothing to show.
 QUIET_UPDATES = frozenset({"available_commands_update", "current_mode_update", "config_option_update",
@@ -59,7 +59,6 @@ _FAILED = "⚠ agent executor error: "
 _API_ERROR = re.compile(r"Error (\d{3}), Message: (.*?), Status: ", re.S)
 _EXIT = re.compile(r"^Command exited with code (-?\d+)\.?", re.M)
 _COMMAND_OUTPUT = "Command output:"
-THINKING_LINES = 20
 _PLAN_STATES = {"pending": "todo", "in_progress": "doing", "completed": "done"}
 
 
@@ -204,9 +203,10 @@ class AcpWire(Wire):
             block = f"{self.current_turn}:{self._blocks}" + (":t" if kind == "thought" else "")
             self._block = (kind, block, time.monotonic())
         self._parts.append(text)
-        cls = TextDelta if kind == "text" else ThinkingDelta
-        outs.append(Out(cls, {"block_id": self._block[1], "delta": text, "turn_id": self.current_turn}))
-        return outs
+        fields = {"block_id": self._block[1], "delta": text, "turn_id": self.current_turn}
+        if kind == "text":
+            return [*outs, Out(TextDelta, fields)]
+        return [*outs, Out(ThinkingDelta, {**fields, "step_title": step_title("".join(self._parts))})]
 
     def close_block(self) -> list[Out]:
         """The open text or thinking block is done."""
@@ -220,9 +220,8 @@ class AcpWire(Wire):
         if kind == "text":
             self._last_text = whole
             return [Out(TextDone, {"block_id": block, "text": whole, "turn_id": self.current_turn})]
-        lines = tuple(line.strip() for line in whole.splitlines() if line.strip())[:THINKING_LINES]
         return [Out(ThinkingDone, {"block_id": block, "duration_ms": int((time.monotonic() - started) * 1000),
-                                   "steps": lines, "turn_id": self.current_turn})]
+                                   "steps": thinking_steps(whole), "turn_id": self.current_turn})]
 
     def _tool_update(self, u: Mapping[str, Any]) -> list[Out]:
         call_id = u.get("toolCallId")

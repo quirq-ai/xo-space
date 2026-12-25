@@ -76,6 +76,7 @@ from services.cowork_agent.adapters.antigravity.runtime.tools import (
     artifact_write,
     describe,
     inside,
+    one_line,
     own_edit,
     protected_any,
 )
@@ -1053,7 +1054,9 @@ class AgySession:
                 continue
             value = ", ".join(map(str, given)) if isinstance(given, (list, tuple)) else str(given)
             lines.append(f"{q['question']}: {value}" if q.get("question") else value)
-        return self._deny(call_id, ANSWERED.format(answer="; ".join(lines) or json.dumps(dict(answer))))
+        said = "; ".join(lines) or json.dumps(dict(answer))
+        self._wire.answered[call_id] = one_line(said)
+        return {"decision": "deny", "reason": ANSWERED.format(answer=said)}
 
     def on_mcp_hello(self, server: str) -> bool:
         """One relay per server name per agy process: a second is refused."""

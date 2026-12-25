@@ -1196,10 +1196,13 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                     "arguments": {"query": "x"}, "status": "inProgress"}
         steps = [*cx.started(T), *cx.turn_start(T, "tu"), cx.item("item/started", T, "tu", mcp_item), ask,
                  expect({"id": 3, "result": {"action": "accept"}}),
-                 cx.item("item/completed", T, "tu", {**mcp_item, "status": "completed"}), *cx.turn_end(T, "tu")]
+                 cx.item("item/completed", T, "tu", {**mcp_item, "status": "completed",
+                                                     "result": {"content": [{"type": "text", "text": "3 found"}]}}),
+                 *cx.turn_end(T, "tu")]
         self.cli = FakeCodex(steps)
         await self.cli.open()
         await self.turn()
+        self.assertEqual([e.summary for e in self.cli.of(c.ToolFinished)], ["3 found"])
         req = self.cli.host.permission_requests[0]
         self.assertEqual((req.kind, req.mcp, req.summary, req.call_id),
                          ("mcp", ("composio", "SEARCH"), "call `SEARCH` on `composio`", "mc1"))

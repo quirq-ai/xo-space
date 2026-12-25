@@ -90,6 +90,10 @@ class AcpRuntime:
         ``result``, for a CLI that sends no ``usage_update``; None when it gives neither."""
         return None
 
+    def outcome(self, raw):
+        """``(exit code, text)`` of a finished tool call, where its ``rawOutput`` says them."""
+        return None, None
+
     def notified(self, session, method, update):
         """A notification of the CLI's own, beside ``session/update``, during a turn."""
 
@@ -170,6 +174,7 @@ class AcpRuntime:
             features[key] = c.FeatureSupport(support="native")
         features["orchestration"] = c.FeatureSupport(support="emulated", note="Requires active read-only CLI hook")
         features["tools.deny"] = c.FeatureSupport(support="emulated", note="Coordinator tool restrictions")
+        features["thinking"] = c.FeatureSupport(support="native", values=("off", "summary"))
         features["permissions.auto"] = c.FeatureSupport(support="native", note="The CLI's own permission mode")
         features["permissions.mode"] = c.FeatureSupport(support="emulated", values=self.modes)
         features["system_prompt"] = c.FeatureSupport(support="emulated", note="Appended session context")
