@@ -5,6 +5,7 @@ import base64
 import dataclasses
 import logging
 import mimetypes
+import time
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,6 +13,7 @@ from uuid import uuid4
 
 from .transport import AcpConnection
 from services.cowork_agent.adapters import contract as c
+from services.cowork_agent.adapters.wording import thinking_steps
 
 #: What XO's client takes beyond ACP's base: its ID-addressed compaction updates (``compaction_update``,
 #: still marked unstable in ACP). A CLI that doesn't know the capability ignores it.
@@ -39,6 +41,8 @@ CANCELLED = {"outcome": {"outcome": "cancelled"}}
 #: ACP stop reasons that end a turn failed, as a stream-json CLI's max-turns result does; any other ends it
 #: completed ("cancelled": interrupted), as a refusal or an output limit in a successful result does there.
 FAILED_STOPS = frozenset({"max_turn_requests"})
+#: A turn's next step: the text or thinking before it is done.
+NEXT_STEPS = (c.ToolStarted, c.PlanUpdated, c.QuestionAsked, c.Notice, c.Error, c.TurnFinished)
 
 
 class ApiFailure(c.RuntimeFailure):
@@ -51,6 +55,17 @@ class ApiFailure(c.RuntimeFailure):
         self.error_code = error_code
 
 log = logging.getLogger(__name__)
+
+
+@dataclasses.dataclass
+class _Block:
+    """The text or thinking streaming now."""
+
+    cls: type                           # c.TextDelta or c.ThinkingDelta
+    id: str
+    message: str | None                 # the CLI's own message id, where it sends one
+    started: float
+    text: str = ""
 
 
 class _Plain:
@@ -71,6 +86,9 @@ class _Plain:
 
     def context(self, session, result):
         return None
+
+    def notified(self, session, method, update):
+        pass
 
 
 def _target(kind, args):
@@ -140,10 +158,12 @@ class AcpSession:
         self._task = None
         self._turn = None
         self._ending = False                # the CLI ended the turn, and the session isn't idle yet
-        self._text = []
+        self._closing_for = None            # why the session closes itself: its turn fails for it
+        self._block = None                  # ``_Block``
+        self._blocks = 0                    # how many the turn has had
+        self._last_text = ""                # the turn's last text that is done
         self._denied = set()
         self._open_tools = set()
-        self._thinking = False
         self._reviews = set()
         #: Each tool call of the turn as its ``tool_call`` updates gave it, for the permission requests
         #: that name it without its input.
@@ -173,6 +193,8 @@ class AcpSession:
                 self._emit(c.SessionClosed, reason="ACP process exited", exit_code=code)
 
     def _emit(self, cls, **payload):
+        if cls in NEXT_STEPS and payload.get("run") is None:
+            self.end_block()
         self._seq += 1
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         self._events.put_nowait(cls(session=self.id, seq=self._seq, ts=now, native_id=self.native_id or None,
@@ -355,20 +377,44 @@ class AcpSession:
         self._emit(c.QuestionAnswered, request_id=question.request_id, answer=dict(answer))
         return answer
 
+    def _chunk(self, cls, delta, message):
+        """Each of the model's messages is its own block, never with the turn's id (to clients, the whole answer)."""
+        block = self._block
+        if block is None or block.cls is not cls or block.message != message:
+            self.end_block()
+            self._blocks += 1
+            key = f"{self._turn}:{self._blocks}" + ("" if cls is c.TextDelta else ":t")
+            block = self._block = _Block(cls, key, message, time.monotonic())
+        block.text += delta
+        self._emit(cls, block_id=block.id, delta=delta)
+
+    def end_block(self):
+        """The open text or thinking is done: recorded whole, or dropped if it has no words."""
+        block, self._block = self._block, None
+        if block is None or not block.text.strip():
+            return
+        if block.cls is c.TextDelta:
+            self._last_text = block.text
+            self._emit(c.TextDone, block_id=block.id, text=block.text)
+        else:
+            self._emit(c.ThinkingDone, block_id=block.id, steps=thinking_steps(block.text),
+                       duration_ms=int((time.monotonic() - block.started) * 1000))
+
     def _update(self, method, params):
-        if method != "session/update" or not self._turn or params.get("sessionId") != self.native_id:
+        if not self._turn or params.get("sessionId") != self.native_id:
             return
         data = params.get("update", {})
+        if method != "session/update":
+            self._dialect.notified(self, method, data)
+            return
         kind = data.get("sessionUpdate")
         if kind in ("agent_message_chunk", "agent_thought_chunk"):
             delta = data.get("content", {}).get("text")
             if isinstance(delta, str) and delta:
                 if kind == "agent_message_chunk":
-                    self._text.append(delta)
-                    self._emit(c.TextDelta, block_id=self._turn, delta=delta)
+                    self._chunk(c.TextDelta, delta, data.get("messageId"))
                 elif self.spec.thinking != "off":
-                    self._thinking = True
-                    self._emit(c.ThinkingDelta, block_id=self._turn + "-thinking", delta=delta)
+                    self._chunk(c.ThinkingDelta, delta, data.get("messageId"))
         elif kind in ("tool_call", "tool_call_update") and data.get("toolCallId"):
             key = data["toolCallId"]
             known = self._calls.setdefault(key, {"toolCallId": key})
@@ -472,8 +518,7 @@ class AcpSession:
                                data=base64.b64encode(content).decode("ascii")))
         self.state = "running"
         self._turn = str(uuid4())
-        self._text = []
-        self._thinking = False
+        self._blocks, self._last_text = 0, ""
         self._context = None
         self._denied.clear()
         self._calls.clear()
@@ -487,11 +532,7 @@ class AcpSession:
             reason = result.get("stopReason")
             if not reason:
                 raise c.RuntimeFailure("protocol", "Missing ACP stop reason")
-            text = "".join(self._text)
-            if text:
-                self._emit(c.TextDone, block_id=self._turn, text=text)
-            if self._thinking:
-                self._emit(c.ThinkingDone, block_id=self._turn + "-thinking", duration_ms=None)
+            self.end_block()
             counted = usage_of(result.get("usage") or (result.get("_meta") or {}).get("usage"))
             self._context = self._context or self._dialect.context(self, result)
             if self._context and (counted is None or counted.context_tokens is None):
@@ -506,16 +547,19 @@ class AcpSession:
                 status = "interrupted"
             elif reason in FAILED_STOPS:
                 status, error = "failed", f"The CLI stopped the turn: {reason}"
-            self._emit(c.TurnFinished, status=status, text=text, usage=counted, error=error)
+            self._emit(c.TurnFinished, status=status, text=self._last_text, usage=counted, error=error)
         except Exception as exc:
+            status, error = "failed", self._closing_for or str(exc)
             if isinstance(exc, ApiFailure):
                 self._emit(c.Error, code=exc.error_code, message=str(exc), retryable=True, fatal=False)
+            elif self.state in ("closing", "closed") and not self._closing_for:
+                status, error = "interrupted", None     # XO closed it mid-turn: the engine gives the message back
             elif self._rpc.cli_ended and self.state not in ("closing", "closed"):
                 # The CLI died mid-turn (not a close XO asked for): said as a crash, first, so the engine
                 # gives the turn's message back to try again rather than counting it handled.
                 self._emit(c.Error, code="process_died", message="The CLI exited during the turn",
                            fatal=True, retryable=True)
-            self._emit(c.TurnFinished, status="failed", error=str(exc))
+            self._emit(c.TurnFinished, status=status, error=error)
         finally:
             self._ending = True
             for task in self._reviews:

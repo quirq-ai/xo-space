@@ -635,6 +635,16 @@ class SendFailureTests(Case):
         self.kit.clock.advance(engine_module.RETRY_FIRST_S * (1 + engine_module.RETRY_JITTER))   # the backoff ends
         await self.kit.recorder.seen("turn.finished", session_id=sid, count=2)
 
+    async def test_a_retry_whose_timer_fires_a_moment_early_still_starts(self) -> None:
+        """uvloop counts whole milliseconds: 2 of 200 retries were looked at before their time, and nothing
+        looked again."""
+        later = self.kit.clock.call_later
+        self.kit.clock.call_later = lambda delay, callback: later(delay - 0.0005, callback)
+        with unittest.mock.patch.object(engine_module, "RETRY_JITTER", 0):
+            sid, _ = await self.sends_while_failing(c.RuntimeFailure("timeout", "no answer", retryable=True))
+        self.kit.clock.advance(engine_module.RETRY_FIRST_S - 0.0005)
+        await self.kit.recorder.seen("turn.finished", session_id=sid, count=2)
+
     async def test_a_store_failure_while_undoing_a_failed_send_closes_the_process(self) -> None:
         """Review nit: suppressed, it left the input open (the session busy
         for good); it is a store failure like any other (``unusable``)."""

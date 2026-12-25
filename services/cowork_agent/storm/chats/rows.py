@@ -195,12 +195,23 @@ def add_message(w: Writes, *, chat_id: str, author_kind: str, text: str, thread_
             "author_id": author_id, "author_session_id": author_session_id, "text": text, "reply_to": reply_to,
             "extra": dict(extra or {}), "created_at": w.now}
     seq = w.append("message", view, chat_id=chat_id, thread_ts=thread_ts, session_id=author_session_id)
+    if author_kind == "owner":
+        _tell_running_turn(w, chat_id, thread_ts, message_id)
     if thread_ts is not None:
         touch_thread(w, chat_id, thread_ts)
     w.execute(f"INSERT INTO messages ({MESSAGE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, json(?), ?)",
               (message_id, seq, chat_id, thread_ts, author_kind, author_id, author_session_id, text, reply_to,
                client_id, json.dumps(view["extra"]), w.now))
     return {**view, "seq": seq}
+
+
+def _tell_running_turn(w: Writes, chat_id: str, thread_ts: str | None, message_id: str) -> None:
+    """In the turn's own events, because a session's history has no messages: its next steps go below this one."""
+    for turn, session, epoch in w.execute(
+            "SELECT t.id, t.session_id, t.epoch FROM sessions s JOIN turns t ON t.session_id = s.id "
+            "WHERE s.chat_id = ? AND s.thread_ts IS ? AND t.status = 'running'", (chat_id, thread_ts)).fetchall():
+        w.append("step.message", {"message_id": message_id}, chat_id=chat_id, thread_ts=thread_ts,
+                 session_id=session, turn_id=turn, epoch=epoch)
 
 
 def add_reaction(w: Writes, message: Mapping[str, Any], *, emoji: str, by: str) -> None:

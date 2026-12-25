@@ -27,8 +27,8 @@ The rules, from ch 09 §2:
   text block, a tool call, a plan update) and the **answer** when nothing
   follows before the turn ends;
 * an **activity group** gathers the consecutive tool calls between two text
-  or thinking blocks; it finishes once no more calls can join it and every
-  row has ended, or when the turn ends;
+  or thinking blocks, or messages of the owner's; it finishes once no more
+  calls can join it and every row has ended, or when the turn ends;
 * the **plan** is one block per turn, placed where it first appears and
   updated in place;
 * a call of kind ``plan`` is the plan block, never an activity row;
@@ -65,7 +65,7 @@ OUTPUT_TAIL_CHARS = 16 * 1024
 #: The stored events a turn's blocks are built from.
 TURN_EVENTS = frozenset({"turn.started", "turn.finished", "run.started", "step.text", "step.thinking", "step.tool",
                          "step.tool_done", "step.plan", "step.permission", "step.permission_done", "step.notice",
-                         "step.error", "step.question", "step.question_done", "share"})
+                         "step.error", "step.question", "step.question_done", "step.message", "share"})
 
 
 @dataclass(frozen=True)
@@ -226,6 +226,8 @@ class TurnPresenter:
             spawn = (d.get("info") or {}).get("spawn_call_id")
             if spawn and event.run_id:
                 self._run_calls[event.run_id] = spawn
+        elif kind == "step.message":        # the owner wrote: the turn's next steps go below it
+            return self._close_groups()
         elif kind == "share":
             return self._shared(d)
         elif kind == "turn.finished":
@@ -260,7 +262,10 @@ class TurnPresenter:
 
     def _boundary(self) -> list[Out]:
         """A thinking or text block: no later call joins an earlier group."""
-        outs = self._work()
+        return self._work() + self._close_groups()
+
+    def _close_groups(self) -> list[Out]:
+        outs = []
         for group in self._open("activity"):
             group.joinable = False
             outs += self._finish_if_done(group)

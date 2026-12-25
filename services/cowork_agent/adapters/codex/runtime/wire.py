@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -71,6 +70,7 @@ from services.cowork_agent.adapters.contract import (
     TurnStarted,
     Usage,
 )
+from services.cowork_agent.adapters.wording import step_title, thinking_steps
 
 log = logging.getLogger(__name__)
 
@@ -233,9 +233,7 @@ class Wire:
         if self.current_turn is None:
             return []
         turn = self.current_turn
-        outs = self._cancel_open_tools(turn)
-        if status == "interrupted":
-            outs += self._cut_off_blocks(turn)
+        outs = [*self._cancel_open_tools(turn), *self._cut_off_blocks(turn)]
         outs.append(Out(TurnFinished, {"turn_id": turn, "status": status, "error": error,
                                        "text": self._final.pop(turn, None), "usage": self._usage}))
         self.current_turn = None
@@ -676,7 +674,7 @@ class Wire:
         block.text += delta
         if not block.shown:
             return []
-        return [Out(ThinkingDelta, {"block_id": item_id, "delta": delta, "step_title": _step_title(block.text),
+        return [Out(ThinkingDelta, {"block_id": item_id, "delta": delta, "step_title": step_title(block.text),
                                     "turn_id": self.current_turn, "run": run})]
 
     def _summary_part(self, params: dict[str, Any]) -> list[Out]:
@@ -949,35 +947,6 @@ def _api_failure(error: dict | None, message: str, turn: str | None) -> list[Out
     if isinstance(status, int) and 400 <= status < 500 and status not in (408, 429):
         return []                       # the request itself was refused: trying again won't help
     return [Out(Error, {"code": code, "message": message, "retryable": True, "fatal": False, "turn_id": turn})]
-
-
-_BOLD = re.compile(r"\*\*(.+?)\*\*")
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s")
-
-
-def _first_sentence(paragraph: str) -> str:
-    return one_line(_SENTENCE_END.split(paragraph.strip(), 1)[0], RUN_TITLE_MAX)
-
-
-def _step_title(text: str) -> str | None:
-    """The live header: codex starts each summary paragraph with a bold
-    title (``**Reading the config**``); else the paragraph's first sentence."""
-    latest = text[text.rfind("\n\n") + 2:] if "\n\n" in text else text
-    if not latest.strip():
-        return None
-    bold = _BOLD.match(latest.strip())
-    return one_line(bold.group(1), RUN_TITLE_MAX) if bold else _first_sentence(latest)
-
-
-def thinking_steps(text: str) -> tuple[str, ...]:
-    """One line per paragraph of the summary, its bold title where it has one."""
-    steps = []
-    for paragraph in text.split("\n\n"):
-        if not paragraph.strip():
-            continue
-        bold = _BOLD.match(paragraph.strip())
-        steps.append(one_line(bold.group(1), RUN_TITLE_MAX) if bold else _first_sentence(paragraph))
-    return tuple(steps)
 
 
 _HANDLERS = {

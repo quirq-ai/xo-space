@@ -157,6 +157,25 @@ class FoldTests(unittest.TestCase):
         self.assertEqual(blocks[1]["items"], [{"text": "x", "state": "done"}])        # updated in place
         self.assertEqual(blocks[2]["header"], "Thought for 2s")
 
+    def test_what_the_turn_does_after_the_owner_wrote_goes_in_a_group_of_its_own(self) -> None:
+        t = Turn()
+        t.stored("turn.started", origin="person")
+        t.tool("a", "read", "Read `a`", "/w/a")
+        t.done("a")
+        t.tool("b", "command", "Build", "make")
+        t.stored("step.message", message_id="cmsg_1")           # while `b` runs
+        t.tool("c", "read", "Read `c`", "/w/c")
+        t.done("b")                                             # its row stays where it started
+        t.done("c")
+        t.stored("step.text", block_id="b1", text="Done.")
+        t.stored("step.message", message_id="cmsg_2")           # a text it had finished can still be the answer
+        t.stored("turn.finished", status="finished")
+        blocks = present(t.events)
+        self.assertEqual([(b["id"], b["type"], [r["call_id"] for r in b.get("rows", ())]) for b in blocks],
+                         [("turn_1:g0", "activity", ["a", "b"]), ("turn_1:g1", "activity", ["c"]),
+                          ("b1", "answer", [])])
+        self.assertEqual(blocks, fold(t.events))
+
     def test_a_group_waits_for_its_last_row_and_a_row_that_never_ended_is_cancelled(self) -> None:
         t = Turn()
         t.stored("turn.started", origin="person")

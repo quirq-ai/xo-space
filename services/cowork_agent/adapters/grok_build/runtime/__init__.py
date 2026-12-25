@@ -104,17 +104,24 @@ class GrokRuntime(AcpRuntime):
             return used, size
         return None
 
+    def notified(self, session, method, update):
+        """grok's chunks carry no message id: it says here that a response ended, or is asked for again."""
+        if method == "_x.ai/session_notification" and update.get("sessionUpdate") in ("response_completed", "retry_state"):
+            session.end_block()
+
     def session_env(self, spec):
         return {COMPACT_ENV: str(COORDINATOR_COMPACT_AT)} if spec.replaced_when_full else {}
 
     @staticmethod
     async def steer(session, text):
-        """``_x.ai/interject``: grok reads the message at its next step of the running turn (seen 11-27)."""
+        """``_x.ai/interject``: grok reads the message at its next step of the running turn. It answers
+        ``{"result": {"status": "queued"}}`` (1.0.116)."""
         try:
             result = await session.call("_x.ai/interject", {"sessionId": session.native_id, "text": text})
         except (RuntimeFailure, TimeoutError):
             return False
-        return isinstance(result, dict) and result.get("status") == "queued"
+        answer = result.get("result") if isinstance(result, dict) else None
+        return isinstance(answer, dict) and answer.get("status") == "queued"
 
     @staticmethod
     def plugin(ready, review):

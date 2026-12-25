@@ -22,7 +22,7 @@ class FakeCli:
     send what the CLI would and read what XO answered."""
 
     def __init__(self, *, models=None, interject=None):
-        self.interject = {"status": "queued"} if interject is None else interject
+        self.interject = {"result": {"status": "queued"}} if interject is None else interject    # grok 1.0.116
         self.inbox: asyncio.Queue = asyncio.Queue()
         self.sent: list[dict] = []
         self.exited = asyncio.Event()
@@ -251,7 +251,89 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
         await session.close(1)                         # XO closes it
         seen = await self.events(session, c.SessionClosed)
         self.assertEqual([e for e in seen if isinstance(e, c.Error)], [])
-        self.assertEqual([e.status for e in seen if isinstance(e, c.TurnFinished)], ["failed"])
+        # cut, not failed: the engine gives its message back when the session goes on
+        self.assertEqual([(e.status, e.error) for e in seen if isinstance(e, c.TurnFinished)], [("interrupted", None)])
+
+    def blocks(self, seen):
+        """The turn's blocks as they were recorded, tool calls between them: (event, block id's tail, content)."""
+        out = []
+        for e in seen:
+            if isinstance(e, c.TextDone):
+                out.append(("text", e.block_id.split(":", 1)[1], e.text))
+            elif isinstance(e, c.ThinkingDone):
+                out.append(("thinking", e.block_id.split(":", 1)[1], e.steps))
+            elif isinstance(e, (c.ToolStarted, c.TurnFinished)):
+                out.append(type(e).__name__)
+        return out
+
+    def chunk(self, cli, text, message=None, kind="agent_message_chunk"):
+        cli.update({"sessionUpdate": kind, "content": {"type": "text", "text": text},
+                    **({"messageId": message} if message else {})})
+
+    async def test_each_message_and_thought_is_a_block_of_its_own_in_the_order_they_came(self):
+        # as OpenCode 2.6.7 sends them: a message id on each chunk, the thought's its own
+        cli, session = await self.open()
+        turn = await session.send(c.UserInput(text="go"))
+        await self.settle()
+        self.chunk(cli, "Looking at it. More.", "msg_1:reasoning:0", "agent_thought_chunk")
+        self.chunk(cli, "First I'll ", "msg_1")
+        self.chunk(cli, "check.", "msg_1")
+        cli.update({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "ls", "kind": "execute"})
+        self.chunk(cli, "\n\n", "msg_2")                 # a message with no words before its tool call
+        cli.update({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"})
+        self.chunk(cli, "All ", "msg_3")
+        cli.update({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "late"})
+        self.chunk(cli, "done.", "msg_3")               # a late update of an old call never cuts a sentence
+        self.chunk(cli, "One more thing.", "msg_4")
+        cli.finish()
+        seen = await self.events(session, c.TurnFinished)
+        self.assertEqual(self.blocks(seen), [
+            ("thinking", "1:t", ("Looking at it.",)), ("text", "2", "First I'll check."), "ToolStarted",
+            ("text", "4", "All done."), ("text", "5", "One more thing."), "TurnFinished"])
+        self.assertEqual(seen[-1].text, "One more thing.")
+        self.assertIsInstance([e for e in seen if isinstance(e, c.ThinkingDone)][0].duration_ms, int)
+        self.assertNotIn(turn, [e.block_id for e in seen if isinstance(e, (c.TextDelta, c.TextDone))])
+
+    async def test_grok_s_messages_are_told_apart_by_its_own_notification(self):
+        cli, session = await self.open("grok_build")
+
+        def says(kind, sid=SID, **update):
+            cli.push({"method": "_x.ai/session_notification",
+                      "params": {"sessionId": sid, "update": {"sessionUpdate": kind, **update}}})
+        await session.send(c.UserInput(text="go"))
+        await self.settle()
+        self.chunk(cli, "Half a sen")
+        says("retry_state", type="retrying", attempt=1, error_type="api")     # it asks for the answer again
+        self.chunk(cli, "The whole ")
+        says("response_completed", sid="another-session")
+        says("tool_call_delta_chunk")
+        self.chunk(cli, "sentence.")
+        says("response_completed")
+        self.chunk(cli, "Your message, answered.")
+        cli.finish()
+        seen = await self.events(session, c.TurnFinished)
+        self.assertEqual(self.blocks(seen), [("text", "1", "Half a sen"), ("text", "2", "The whole sentence."),
+                                             ("text", "3", "Your message, answered."), "TurnFinished"])
+
+    async def test_words_streamed_before_a_turn_was_cut_are_kept(self):
+        async def dies(cli, session):
+            await cli.terminate(0)
+
+        async def closed(cli, session):
+            await session.close(1)
+
+        async def refused(cli, session):
+            cli.push({"id": cli.prompt_id, "error": {"code": -32603, "message": "boom"}})
+        for cut in (dies, closed, refused):
+            with self.subTest(cut=cut.__name__):
+                cli, session = await self.open()
+                await session.send(c.UserInput(text="go"))
+                await self.settle()
+                self.chunk(cli, "That worked, now the")
+                await self.settle()
+                await cut(cli, session)
+                seen = await self.events(session, c.TurnFinished)
+                self.assertEqual(self.blocks(seen), [("text", "1", "That worked, now the"), "TurnFinished"])
 
     async def test_a_tool_titled_by_its_machine_name_gets_a_plain_title_and_target(self):
         cli, session = await self.open("grok_build")
@@ -326,7 +408,7 @@ class AcpSessionTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_message_the_cli_doesnt_take_mid_turn_fails_as_retryable_and_leaves_the_turn_running(self):
         """Round 6: a refused steer raised a non-retryable failure the engine held for the person's next
         message; it is retryable, and the engine keeps the message for the turn's end."""
-        cli, session = await self.open("grok_build", interject={"status": "rejected"})
+        cli, session = await self.open("grok_build", interject={"result": {"status": "rejected"}})
         await session.send(c.UserInput(text="go"))
         with self.assertRaises(c.RuntimeFailure) as failed:
             await session.send(c.UserInput(text="also this"))

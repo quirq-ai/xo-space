@@ -960,13 +960,17 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_crash_mid_turn_is_events_not_an_exception(self) -> None:
         steps = [*cx.started(T), *cx.turn_start(T, "tu"), cx.command_started(T, "tu", "e1", "make"),
+                 cx.item("item/started", T, "tu", {"type": "agentMessage", "id": "m", "text": "", "phase": "x"}),
+                 cx.notify("item/agentMessage/delta", {"threadId": T, "turnId": "tu", "itemId": "m",
+                                                       "delta": "Half a sentence"}),
                  {"stderr": "panic: boom"}, {"exit": 101}]
         self.cli = FakeCodex(steps)
         await self.cli.open()
         await self.cli.session.send(c.UserInput(text="go"))
         await wait_for_event(self.cli.events, c.SessionClosed)
         names = [type(e).__name__ for e in self.cli.events]
-        self.assertEqual(names[-4:], ["Error", "ToolFinished", "TurnFinished", "SessionClosed"])
+        self.assertEqual(names[-5:], ["Error", "ToolFinished", "TextDone", "TurnFinished", "SessionClosed"])
+        self.assertEqual(self.cli.of(c.TextDone)[0].text, "Half a sentence")
         error = self.cli.of(c.Error)[0]
         self.assertEqual((error.code, error.fatal), ("process_died", True))
         self.assertIn("boom", error.message)

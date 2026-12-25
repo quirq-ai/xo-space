@@ -680,18 +680,21 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cli.of(c.TurnFinished)[0].status, "interrupted")
 
     async def test_crash_mid_turn_is_events_not_an_exception(self) -> None:
+        half = claude.streamed(SID, "m2", [("text", "Half a sentence")])[:-3]      # its end never came
         self.cli = FakeClaude(self.started(claude.task_started(SID, "task-9"),
-                                           claude.tool_call(SID, "t1", "Bash", {"command": "make"}),
+                                           claude.tool_call(SID, "t1", "Bash", {"command": "make"}), *half,
                                            {"stderr": "boom: out of memory"}, {"exit": 3}))
         await self.cli.open()
         await self.cli.session.send(c.UserInput(text="build"))
         await asyncio.wait_for(self.cli.reader, 10)
         names = [type(e).__name__ for e in self.cli.events]
         # The crash's Error comes first and names the turn it ended (a signal, not an order to infer from).
-        self.assertEqual(names[-5:], ["Error", "ToolFinished", "TurnFinished", "RunFinished", "SessionClosed"])
-        self.assertEqual(self.cli.events[-5].turn_id, self.cli.of(c.TurnFinished)[0].turn_id)
+        self.assertEqual(names[-6:], ["Error", "ToolFinished", "TextDone", "TurnFinished", "RunFinished",
+                                      "SessionClosed"])
+        self.assertEqual(self.cli.events[-4].text, "Half a sentence")
+        self.assertEqual(self.cli.events[-6].turn_id, self.cli.of(c.TurnFinished)[0].turn_id)
         self.assertEqual([(e.run, e.status) for e in self.cli.of(c.RunFinished)], [("task-9", "stopped")])
-        error, closed = self.cli.events[-5], self.cli.events[-1]
+        error, closed = self.cli.events[-6], self.cli.events[-1]
         self.assertEqual((error.code, error.fatal), ("process_died", True))
         self.assertIn("boom: out of memory", error.message)
         self.assertEqual((closed.reason, closed.exit_code), ("process_died", 3))

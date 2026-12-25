@@ -103,6 +103,14 @@ class WireTests(unittest.TestCase):
         finished = [o for o in outs if o.cls is c.ToolFinished]
         self.assertEqual([(o.fields["status"], o.fields["summary"]) for o in finished], [("error", "exit 1: boom")])
 
+    def test_a_turn_cut_with_its_process_keeps_the_words_on_screen(self) -> None:
+        wire = AcpWire(cwd="/w")
+        wire.begin_turn()
+        wire.update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Half a sentence"}})
+        text, end = wire.close_turn("failed", "agy died")
+        self.assertEqual((text.cls, text.fields["text"]), (c.TextDone, "Half a sentence"))
+        self.assertEqual((end.cls, end.fields["status"]), (c.TurnFinished, "failed"))
+
     def test_an_unknown_update_is_said_once(self) -> None:
         wire = AcpWire(cwd="/w")
         self.assertEqual(len(wire.update({"sessionUpdate": "hologram"})), 1)

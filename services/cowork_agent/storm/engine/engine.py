@@ -1812,8 +1812,12 @@ class Engine:
         delay = min(RETRY_MAX_S, last.delay * 2 if last and last.delay else RETRY_FIRST_S)
         jittered = delay * random.uniform(1 - RETRY_JITTER, 1 + RETRY_JITTER)
         starts = failed_starts if failed_starts is not None else (last.failed_starts if last else 0)
-        self._backoff[session_id] = _Backoff(self.clock.monotonic() + jittered, delay, why, starts)
-        self._timer(f"retry:{session_id}", jittered, self.kick)
+        backoff = self._backoff[session_id] = _Backoff(self.clock.monotonic() + jittered, delay, why, starts)
+
+        def over() -> None:                 # the timer ends the wait: uvloop's can fire about a millisecond early
+            backoff.not_before = self.clock.monotonic()
+            self.kick()
+        self._timer(f"retry:{session_id}", jittered, over)
 
     async def _start_failed(self, session_id: str, why: str) -> None:
         """A start failed (retryably). After ``MAX_FAILED_STARTS`` in a row the

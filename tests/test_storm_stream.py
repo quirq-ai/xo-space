@@ -18,10 +18,11 @@ from unittest import mock
 
 from services.cowork_agent.adapters import contract as c
 from services.cowork_agent.storm import stream as storm_stream
+from services.cowork_agent.storm.chats import rows
 from services.cowork_agent.storm.engine import Decision
 from services.cowork_agent.storm.stream import Filter, present
 from tests.fakes import claude
-from tests.storm_engine_kit import SID, Desk, Kit, message
+from tests.storm_engine_kit import AGENT, SID, Desk, Kit, message
 from tests.storm_stream_kit import Client, follow, replayed
 
 PUSH = {"command": "git push origin main"}
@@ -153,6 +154,50 @@ class LiveHistoryReconnectTests(StreamCase):
                          [("git push origin main · denied", "denied"), ("Sub-agent: Read the docs", "ok")])
         self.assertEqual(answer["text"], "All done: app.py is written and 3 tests pass.")
         self.assertNotIn("Read `README.md`", str(history))          # a sub-agent's own steps are its run's
+
+    async def test_an_owner_s_message_starts_a_new_group_live_and_in_the_session_s_history(self) -> None:
+        """The app reads a turn's history from its session's events, which have no messages."""
+        kit = self.kit
+        kit.scenario([
+            *claude.initialize(), claude.user_message(), claude.init(SID),
+            *claude.streamed(SID, "m1", [("tool_use", "t_1", "Bash", {"command": "make"})]),
+            claude.tool_result(SID, "t_1", "ok"),
+            *claude.streamed(SID, "m2", [("tool_use", "t_2", "Bash", PUSH)]),
+            claude.can_use_tool("p1", "Bash", PUSH, tool_use_id="t_2"), claude.permission_answer("p1", "allow"),
+            claude.tool_result(SID, "t_2", "ok"),
+            *claude.streamed(SID, "m3", [("tool_use", "t_3", "Bash", {"command": "make check"})]),
+            claude.tool_result(SID, "t_3", "ok"),
+            *claude.streamed(SID, "m4", [("text", "Pushed.")]), claude.result(SID, "Pushed."), claude.idle(SID)])
+        bus = await self.boot()
+        live = Client()
+        self.follow(bus, live)
+        await kit.engine.write(lambda w: w.execute(
+            "INSERT INTO chats (id, kind, created_at) VALUES ('chat_1', 'workspace', 't')"))
+        sid = await kit.engine.create_session(
+            c.SessionSpec(cwd=str(kit.work), permissions=c.PermissionPolicy(mode="ask")), agent=AGENT, role="plain",
+            preset="plain_chat", chat_id="chat_1")
+
+        async def owner_writes() -> None:
+            await kit.engine.write(lambda w: rows.add_message(w, chat_id="chat_1", author_kind="owner", text="also this"))
+        await owner_writes()                                    # no turn runs: nothing to tell
+        await kit.engine.deliver(sid, message(1))
+        await kit.recorder.seen("step.permission", session_id=sid)
+        await owner_writes()
+        item, ask = self.desk.opened[0]
+        await kit.engine.deliver_decision(item, Decision(allow=True), ask.call, self.desk.record(item, "allow"))
+        await kit.recorder.seen("turn.finished", session_id=sid)
+        turn = kit.recorder.of("turn.started", sid)[0].turn_id
+        await live.wait(lambda: turn in live.ended)
+
+        blocks = live.finished(turn)
+        self.assertEqual([[r["call_id"] for r in b["rows"]] for b in blocks if b["type"] == "activity"],
+                         [["t_1", "t_2"], ["t_3"]])
+        self.assertEqual(self.history(turn), blocks)
+        page = await storm_stream.events_page(bus, Filter(session=sid), after=0, before=None, limit=500)
+        shown = [e["data"]["block"] for e in page["events"] if e["type"] == "block.finished"]
+        self.assertEqual(sorted(shown, key=lambda b: b["index"]), blocks)
+        self.assertNotIn("step.message", {e["type"] for e in page["events"]})
+        self.assertEqual(len(kit.recorder.of("step.message", sid)), 1)
 
     async def test_a_stopped_turn_keeps_the_text_that_streamed(self) -> None:
         """Stopped while a file's content and a sentence still stream: the

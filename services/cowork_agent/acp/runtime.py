@@ -90,6 +90,9 @@ class AcpRuntime:
         ``result``, for a CLI that sends no ``usage_update``; None when it gives neither."""
         return None
 
+    def notified(self, session, method, update):
+        """A notification of the CLI's own, beside ``session/update``, during a turn."""
+
     def session_env(self, spec):
         """What XO sets in the CLI's environment for this session, over ``spec.env``."""
         return {}

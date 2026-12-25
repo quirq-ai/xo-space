@@ -151,6 +151,9 @@ class AcpWire(Wire):
             return outs
         return outs + self._finish("completed", self._last_text, None, None, None)
 
+    def close_turn(self, status: str, error: str | None) -> list[Out]:
+        return self.close_block() + super().close_turn(status, error)
+
     # ── updates ──────────────────────────────────────────────────────────
 
     def update(self, u: Mapping[str, Any]) -> list[Out]:

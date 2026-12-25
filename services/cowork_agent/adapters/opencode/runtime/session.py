@@ -255,7 +255,7 @@ class OpencodeSession(AcpSession):
     async def _inject(self):
         self.state = "running"
         self._turn = str(uuid4())
-        self._text, self._thinking = [], False
+        self._blocks, self._last_text = 0, ""
         self._denied.clear()
         self._calls.clear()
         loop = asyncio.get_running_loop()
@@ -519,6 +519,7 @@ class OpencodeSession(AcpSession):
         if self.state in ("closing", "closed", "failed"):
             return
         self._emit(c.Error, code="spec_refused", message=UNLOADED, fatal=True)
+        self._closing_for = UNLOADED
         await self.close()
 
     async def abandon(self):

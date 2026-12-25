@@ -326,9 +326,7 @@ class Wire:
         """End the open turn when the process is gone (closed, crashed)."""
         if self.current_turn is None:
             return []
-        outs = self._cancel_open_tools(self.current_turn)
-        if status == "interrupted":
-            outs += self._cut_off_blocks(self.current_turn)
+        outs = [*self._cancel_open_tools(self.current_turn), *self._cut_off_blocks(self.current_turn)]
         usage = self._counted(None)
         outs.append(Out(TurnFinished, {"turn_id": self.current_turn, "status": status, "error": error,
                                        "usage": usage}))
@@ -337,8 +335,8 @@ class Wire:
         return outs
 
     def _cut_off_blocks(self, turn_id: str | None) -> list[Out]:
-        """The root's text and thinking blocks an interrupt left open, as the
-        person saw them stream; an empty one was never shown and is dropped."""
+        """The root's text and thinking blocks a turn that was cut left open, as
+        the person saw them stream; an empty one was never shown and is dropped."""
         outs = []
         for key, block in list(self._blocks.items()):
             if key[0] is not None or block.kind not in ("text", "thinking"):
