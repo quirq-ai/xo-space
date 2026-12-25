@@ -636,6 +636,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         cancelled = asyncio.Event()
 
         async def hold(req: c.PermissionRequest) -> c.PermissionDecision:
+            (self.cli.work / "asked").touch()
             try:
                 await asyncio.Event().wait()
             finally:
@@ -643,7 +644,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
         self.cli = FakeClaude(self.started(
             claude.can_use_tool("p1", "Bash", {"command": "deploy"}),
-            {"sleep": 0.3}, {"emit": {"type": "control_cancel_request", "request_id": "p1"}},
+            {"wait_for_file": "asked"}, {"emit": {"type": "control_cancel_request", "request_id": "p1"}},
             *claude.text_turn(SID, "ok"), claude.idle(SID)))
         await self.cli.open(ScriptedHost(decide=hold))
         await self.cli.session.send(c.UserInput(text="deploy"))
