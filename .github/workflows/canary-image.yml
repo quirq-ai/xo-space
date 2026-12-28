@@ -1,0 +1,45 @@
+# Persistent canary deploy target for xo-space (quirq infra V1-REC-06). quirq-ai/release's executor
+# moves this repo's `channels/canary` branch to each canary it ships, and back on a rollback. This
+# job points the image tag `ghcr.io/quirq-ai/xo-space:canary` at the image publish-container.yml
+# already built for that commit (`sha-<7>`), so the canary environment always runs exactly what
+# channels/canary names. Nothing is rebuilt: the tag is moved by manifest. A rollback moves it back.
+name: Tag the canary container
+
+on:
+  push:
+    branches: ["channels/canary"]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: canary-image
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Point the canary tag at the image built for this commit
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          src="$IMAGE:sha-${GITHUB_SHA::7}"
+          # publish-container.yml builds every main commit; a canary is always a main commit (lkgr).
+          docker buildx imagetools inspect "$src" > /dev/null \
+            || { echo "::error::$src does not exist: publish-container.yml has not built ${GITHUB_SHA::12}"; exit 1; }
+          docker buildx imagetools create --tag "$IMAGE:canary" "$src"
+          docker buildx imagetools inspect "$IMAGE:canary" | head -n 3
+          echo "ghcr.io canary tag -> ${GITHUB_SHA::12}" >> "$GITHUB_STEP_SUMMARY"
