@@ -471,7 +471,13 @@ class RecycleTests(FlowTestCase):
                                                "AND session_id = ?", (old,))[0][0] == 1, 10)
         # Busy in the gap: the input is open until claude's own turn ends (ch 11 §6.3).
         self.assertEqual(self.rows("SELECT status FROM sessions WHERE id = ?", (old,)), [("running",)])
-        with mock.patch.object(recycle, "reason", lambda *a, **k: "upgrade"):          # due, in the gap
+        def due_until_answered(*_a, **_k) -> str | None:
+            # Due through the gap and the first input's end. Once the second answer is in, the second
+            # input's own end (which also checks for a recycle) may retire it, as it should; the test's
+            # 10 ms poll can see the answer after that, so the patch stops being due before it ends.
+            return None if ("agent", "Deploy is next.") in self.texts(ids["demo"]) else "upgrade"
+
+        with mock.patch.object(recycle, "reason", due_until_answered):                # due, in the gap
             said = await self.post(ids["demo"], "And the deploy?")
             self.assertEqual(self.rows("SELECT session_id FROM wakes WHERE id = ?", (f"msg:{said['id']}",)), [(old,)])
             await self.kit.until(lambda: ("agent", "Deploy is next.") in self.texts(ids["demo"]), 10)
