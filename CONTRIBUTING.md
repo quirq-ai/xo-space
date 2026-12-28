@@ -139,7 +139,7 @@ the clone itself your workspace and puts state in `./.quirq` — both are
 gitignored. To boot a specific backend:
 
 ```bash
-AGENT_NAME=claude_code venv/bin/python server.py   # or codex, openclaw, hermes, antigravity
+AGENT_NAME=claude_code venv/bin/python server.py   # or codex, opencode, openclaw, hermes, antigravity, grok_build
 ```
 
 The server runs its boot hooks (`config/agents/<name>/setup.sh`,
@@ -227,11 +227,9 @@ Run these before opening a PR. They need Linux/macOS (the watcher uses
 # 1. xo-space's own suite (prints its own count — do not quote a number in docs)
 venv/bin/python -m unittest discover -s tests -t .
 
-# 2. Import gate: the app must build under every runtime, and route counts
-#    differ by design — read them, don't assert them.
-for a in claude_code codex openclaw hermes antigravity grokbot; do
-  AGENT_NAME=$a venv/bin/python -c "import server; print('$a', len(server.app.openapi()['paths']))"
-done
+# 2. Import gate + route parity under every agent. Asserts the invariant
+#    (core + own routes.py) rather than a count; totals differ by design.
+venv/bin/python scripts/check_route_parity.py     # --list to dump the sets
 
 # 3. Modularity invariant — grep core for an agent name you may have leaked
 #    (DEVELOPING.md §6 lists the frozen exceptions).
@@ -259,6 +257,8 @@ detailed guide changes in the docs repo:
 | Change | Also update |
 |---|---|
 | the adapter contract, session model, `.xo` layout, `/xo/*.json` views | `DEVELOPING.md` and the relevant architecture or Observability guide in the docs repo |
+| a storm runtime, capability, or `AGENT_NAME` default | `DEVELOPING.md` §3 (capability table), the README supported-agents table, and `.env.example` |
+| coworker or local updates | `DEVELOPING.md` §15 |
 | any view's behaviour | its Space UI guide in the docs repo; update `wiki.js` if the overview or navigation changes |
 | `install.sh`, roots, `.env` handling | `INSTALLATION.md` and the installation / first Space guides in the docs repo |
 | what a first-time user sees | `INSTALLATION.md` "Your first run", the README quick start, the Wiki overview, and the first Space guide in the docs repo must agree |

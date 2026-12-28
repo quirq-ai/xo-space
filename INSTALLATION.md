@@ -232,7 +232,7 @@ Every value is overridable from the environment:
 | `QUIRQ_STATE_ROOT` | `./.quirq` |
 | `QUIRQ_APP_DIR` | `./xo-space` |
 | `QUIRQ_SOURCE_REF` | `main` |
-| `AGENT_NAME` | `claude_code` |
+| `AGENT_NAME` | `claude_code` (what the installer writes). The server uses `opencode` if this is unset and no Space default is saved |
 | `QUIRQ_SKIP_BOOT_INSTALL` | `1` |
 
 For example:
@@ -268,6 +268,25 @@ directory directly inside the projects root, as `./.quirq` is. Project
 enumeration skips dot-prefixed entries, so it can never be mistaken for a
 project. A visible `./quirq` state root, or one nested deeper, is still
 rejected.
+
+## Common pitfalls
+
+- **Chat wants OpenCode but you expected Claude Code.** `install.sh` writes
+  `AGENT_NAME=claude_code`. If you unset it (or run `server.py` with no
+  `.env`), the server selects OpenCode. The Setup tab's Intelligence layer
+  is the saved choice and outranks both.
+- **The selected agent has no CLI.** The installer sets
+  `QUIRQ_SKIP_BOOT_INSTALL=1`, so it will not `npm -g` or curl-pipe a CLI
+  for you. Install the agent yourself (see [The agent CLI](#the-agent-cli)),
+  or start with `QUIRQ_SKIP_BOOT_INSTALL=0`.
+- **Updates do nothing, or a hosted workspace snaps back.** A laptop's
+  Setup → Server → Updates fast-forwards this git checkout. A hosted
+  workspace's Settings → Updates copies `/opt` from GitHub, and a space
+  restart rebuilds `/opt` from the image. They are different paths
+  ([DEVELOPING.md §15](DEVELOPING.md)).
+- **The server does not come back after Ctrl-C.** Nothing supervises it.
+  Run `./xo-space/install.sh` again from the workspace; see
+  [Stopping and starting again](#stopping-and-starting-again).
 
 ## Windows
 

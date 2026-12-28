@@ -617,10 +617,10 @@ PY
 #       control that would fail.
 #
 # AGENT_NAME defaults to claude_code here. Without it the server still
-# boots — agent_registry safe-boots to openclaw — but _run_agent_setup
-# reads AGENT_NAME directly with no fallback, so nothing would install a
-# CLI and no backend would work. Setting it makes the first run
-# self-sufficient.
+# boots — agent_registry safe-boots to OpenCode — but this installer also
+# sets QUIRQ_SKIP_BOOT_INSTALL=1, so nothing would install a CLI. Setting
+# it makes the first run use Claude Code, matching what this installer
+# has always shipped.
 # It stays overridable, and runtime.env (loaded with override=True)
 # still wins, so the Setup tab remains authoritative.
 # ==============================================================
