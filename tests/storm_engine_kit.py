@@ -237,6 +237,15 @@ class Kit:
         self.fake = install("claude", self.root / "bin", scenario(steps, argv=answers))
         os.environ["CLAUDE_CLI_PATH"] = str(self.fake.path)
 
+    def once_asked(self) -> dict:
+        """A step for the fake: go on only once ``asked`` has seen its ask."""
+        return {"wait_for_file": str(self.root / "asked")}
+
+    async def asked(self, session_id: str) -> None:
+        """Wait until the session's ask is recorded, then let the fake go on."""
+        await self.recorder.seen("review.opened", session_id=session_id)
+        (self.root / "asked").touch()
+
     def runs(self) -> list[dict]:
         """The fake's session processes (not the model-free probes, which
         have no per-session settings file)."""

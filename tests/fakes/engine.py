@@ -38,6 +38,9 @@ A scenario is a JSON object:
                                  would (PATH relative to the working folder,
                                  its folders made)
     ``{"sleep": SECONDS}``
+    ``{"wait_for_file": PATH}``  go on once the test makes PATH: for a step that
+                                 must follow something XO does, which a sleep
+                                 can only guess at
     ``{"spawn": ARGV, "setsid": BOOL}``
                                  start ARGV and leave it running, as a tool's
                                  command does (``setsid``: in a session of its
@@ -106,6 +109,7 @@ import sys
 import time
 
 MISMATCH_EXIT = 97
+FILE_WAIT_S = 30.0
 
 
 class Fake:
@@ -290,6 +294,12 @@ class Fake:
                 f.write(step["write"]["text"])
         elif "sleep" in step:
             time.sleep(float(step["sleep"]))
+        elif "wait_for_file" in step:
+            deadline = time.monotonic() + FILE_WAIT_S
+            while not os.path.exists(step["wait_for_file"]):
+                if time.monotonic() > deadline:
+                    self.fail(index, f"no {step['wait_for_file']} after {FILE_WAIT_S:g} s")
+                time.sleep(0.01)
         elif "spawn" in step:
             child = subprocess.Popen(step["spawn"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, start_new_session=bool(step.get("setsid")))

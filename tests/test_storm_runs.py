@@ -241,11 +241,12 @@ class WaitingTests(Case):
     async def test_a_run_whose_call_reaches_the_host_before_its_start_starts_waiting(self) -> None:
         kit = self.kit
         desk = Desk(loop=asyncio.get_running_loop())
-        kit.scenario(started(claude.can_use_tool("p1", "Bash", PUSH, agent_id="task-7"), {"sleep": 0.3},
+        kit.scenario(started(claude.can_use_tool("p1", "Bash", PUSH, agent_id="task-7"), kit.once_asked(),
                              claude.task_started(SID, "task-7", description="Check migrations"), {"sleep": 30}))
         engine = await kit.boot(desk=desk)
         sid = await kit.session()
         await engine.deliver(sid, message(1))
+        await kit.asked(sid)
         begun = await kit.recorder.seen("run.started", session_id=sid)
         self.assertEqual(begun.data["state"], "waiting")
         (item, ask), = desk.opened

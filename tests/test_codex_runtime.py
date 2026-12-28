@@ -904,15 +904,18 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_codex_settling_a_held_request_withdraws_it(self) -> None:
         async def decide(req: c.PermissionRequest) -> c.PermissionDecision:
+            (self.cli.work / "asked").touch()
             await asyncio.sleep(60)
             return ALLOW
 
         steps = [*cx.started(T), *cx.turn_start(T, "tu"), cx.command_started(T, "tu", "e1", "sleep 1"),
-                 cx.command_approval(0, T, "tu", "e1", "sleep 1"), {"sleep": 0.3}, cx.resolved(T, 0),
+                 cx.command_approval(0, T, "tu", "e1", "sleep 1"), {"wait_for_file": "asked"}, cx.resolved(T, 0),
                  cx.status(T, "idle"), cx.turn_completed(T, "tu", status="interrupted")]
         self.cli = FakeCodex(steps)
         await self.cli.open(ScriptedHost(decide=decide))
         await self.turn()
+        # The withdrawal is recorded on its own task: the turn can end first.
+        await wait_for_event(self.cli.events, c.PermissionResolved)
         resolved = self.cli.of(c.PermissionResolved)
         self.assertEqual([(e.decision.allow, e.decision.message) for e in resolved],
                          [(False, "codex withdrew the request")])
