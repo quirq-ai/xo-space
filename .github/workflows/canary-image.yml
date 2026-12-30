@@ -1,0 +1,77 @@
+# Persistent canary deploy target for xo-space (quirq infra V1-REC-06). quirq-ai/release's executor
+# moves this repo's `channels/canary` branch to each canary it ships, and back on a rollback. This
+# job points the image tag `ghcr.io/quirq-ai/xo-space:canary` at the image publish-container.yml
+# already built for the commit channels/canary names now (`sha-<7>`). Nothing is rebuilt: the tag is
+# moved by manifest.
+#
+# It always reads the live tip of channels/canary, never the commit that triggered it, so a re-run of
+# an old run cannot move the tag back. A push runs the workflow file found at the pushed commit, and a
+# rollback can move the branch to a commit older than this file, where nothing would run: the
+# schedule (from main) catches that within the hour, and also retries an image that was not built
+# yet. A run that finds the tag already right changes nothing.
+name: Tag the canary container
+
+on:
+  push:
+    branches: ["channels/canary"]
+  schedule:
+    - cron: "41 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: canary-image
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write           # moves the :canary tag only
+    timeout-minutes: 10
+    steps:
+      - name: The commit channels/canary names now
+        id: tip
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          tip=$(git ls-remote --exit-code "$REPO_URL" refs/heads/channels/canary | cut -f1) \
+            || { echo "no channels/canary branch yet: nothing to tag"; echo "commit=" >> "$GITHUB_OUTPUT"; exit 0; }
+          [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::unexpected channels/canary tip: $tip"; exit 1; }
+          echo "commit=$tip" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        if: steps.tip.outputs.commit != ''
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        if: steps.tip.outputs.commit != ''
+        uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1  # the pin publish-container.yml uses
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Point the canary tag at the image built for that commit
+        if: steps.tip.outputs.commit != ''
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          COMMIT: ${{ steps.tip.outputs.commit }}
+        run: |
+          src="$IMAGE:sha-${COMMIT::7}"
+          # publish-container.yml builds every main commit; a canary is always a main commit (lkgr).
+          # Not built yet (or its build failed): red now, and the next scheduled run tries again.
+          want=$(docker buildx imagetools inspect "$src" --format '{{json .Manifest}}' | jq -r .digest) \
+            || { echo "::error::$src does not exist: publish-container.yml has not built ${COMMIT::12}"; exit 1; }
+          [[ "$want" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::$src has no readable digest"; exit 1; }
+          have=$(docker buildx imagetools inspect "$IMAGE:canary" --format '{{json .Manifest}}' 2>/dev/null \
+                   | jq -r .digest 2>/dev/null || true)
+          if [ "$have" = "$want" ]; then
+            echo "ghcr.io canary tag already names ${COMMIT::12} ($want)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          docker buildx imagetools create --tag "$IMAGE:canary" "$IMAGE@$want"
+          echo "ghcr.io canary tag -> ${COMMIT::12} ($want)" >> "$GITHUB_STEP_SUMMARY"
