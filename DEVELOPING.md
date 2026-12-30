@@ -69,11 +69,21 @@ services/                         Placement rule: only what is specific to runni
   swarm_api/                      THE ONE CLIENT for xo-swarm-api: _http.py (base URL, bearer,
                                     timeouts, SwarmResult) + one module per feature: auth usage
                                     project_sharing chat. Nothing else builds a swarm URL.
+  launchpad/                      Deploy to XO Launchpad (section 14): flow.json, launchpad.py, runs.py, API.md
+  coworker/                       xo-coworker add-ons only: github, finder, versions, updates (section 15);
+                                    routes under /api/coworker/
+  terminal/                       browser terminals (section 12)
+  decision_models/                router decision-model providers (levanto/, jev/)
+  project_files/                  a project's files as the person sees them (read, save, undo)
+  runtime_lifecycle/              install/update/sign-out jobs from each manifest
+  xo_structure.py                 the canonical .xo/ (CANONICAL_FILES)
   cowork_agent/                   what it takes to run an agent (see the placement rule above)
     adapters/                     ── THE AGENT EXTENSION SURFACE ──
       base.py loader.py cli_status.py usage_common.py   contract + shared helpers
       <name>/                     ALL agent code: adapter.py usage.py sessions.py chat.py
                                     routes.py paths.py models.py *_status.py store/state_db …
+    storm/                        session engine: engine, store (engine/xo.db), chats, comms,
+                                    presets, review, jobs, made (artifacts)
     engine/                       broker runtime: dispatcher messages sessions_io chat_state
     registry/                     agent framework: agent_registry adapter_registry settings agent_env
     connectors/                   one package per external service: gdrive/ onedrive/ github/
@@ -81,6 +91,7 @@ services/                         Placement rule: only what is specific to runni
     visualizer/  xo_projects_sync/  project_template/   subsystems
     project_sharing/                 project sharing: swarm poll + git fetch/report loop (core, agent-free);
                                     state in ~/.quirq/sharing/, routes in bff/project_sharing.py
+    self_update.py                Setup → Server → Updates for a git checkout (not the hosted path; §15)
     helpers.py project_layout.py scopes.py xo_cowork_state.py skill_installer.py providers_status_lib.py
 
 utils/
@@ -137,26 +148,54 @@ name. A missing capability module is normal: the router returns its empty/501
 shape. An import error inside an existing capability is an implementation error
 and is raised rather than being misreported as unsupported.
 
-Capabilities in use today:
+Capabilities in use today. Storm runtimes (`boot_rank` + `adapters/<name>/runtime/`):
+`claude_code`, `codex`, `antigravity`, `grok_build`, `opencode`. Exception agents
+(gateway, no `boot_rank`): `openclaw`, `hermes`, `grokbot`. A runtime ships no
+`routes.py` (§3.4). `/api/models` uses `models.py` when present (openclaw, hermes);
+storm runtimes fall back to the catalog (`runtime.models()`), so the route still
+answers without a `models` module.
 
-| capability | what it provides | openclaw | claude_code | codex | hermes | antigravity | grokbot |
-|---|---|:--:|:--:|:--:|:--:|:--:|:--:|
-| `adapter` | the `Adapter` class (`run`/`stream`: today's chat path, for agents without a `runtime`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `runtime` | storm's runtime: plain chat and every storm session (§3.5) | no | ✓ | no | no | no | no |
-| `usage` | `/api/usage` | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `models` | `/api/models` listing | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `models_status` | `/models/status` | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `channels_status` | `/channels/status` | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `providers_status` | `/providers/status` | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `sessions` | session read/convert | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `chat` | `resolve_agent_id` / `handle_prompt` (optional) | ✓ | no | no | ✓ | no | no |
-| `streaming` | SSE shaping | ✓ | no | no | ✓ | no | no |
-| `visualizer_source` | visualizer feed | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `routes` | agent-owned `APIRouter` (active-only) | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `agents` | `/api/agents` CRUD | ✓ | ✓ | ✓ | ✓ | ✓ | no |
-| `session_prompts` | one session's user prompts, for the Space detail view | no | ✓ | ✓ | no | no | no |
-| `skill_roots` | where the runtime loads skills (`LABEL`, `roots(project)`), for `GET /api/xo-projects/{id}/skills` and project installs; without it, `<home_dir>/skills` only (grok_build has one too) | no | ✓ | ✓ | no | ✓ | no |
-| `model_servers` | local OpenAI-compatible model servers a runtime can use (`saved`, `detect`, `check`, `try_model`, `save`, `remove`), for `/api/chat/runtimes/{name}/model-servers`; without it, 404 (opencode has one) | no | no | no | no | no | no |
+**Storm runtimes**
+
+| capability | what it provides | claude_code | codex | antigravity | grok_build | opencode |
+|---|---|:--:|:--:|:--:|:--:|:--:|
+| `adapter` | the `Adapter` class (`run`/`stream`: today's chat path, for agents without a `runtime`) | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `runtime` | storm's runtime: plain chat and every storm session (§3.5) | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `usage` | `/api/usage` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `models` | `/api/models` listing (`models.py`) | no | no | no | no | no |
+| `models_status` | `/models/status` | ✓ | ✓ | ✓ | no | ✓ |
+| `channels_status` | `/channels/status` | ✓ | ✓ | ✓ | no | ✓ |
+| `providers_status` | `/providers/status` | ✓ | ✓ | ✓ | no | ✓ |
+| `sessions` | session read/convert | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `chat` | `resolve_agent_id` / `handle_prompt` (optional) | no | no | no | no | no |
+| `streaming` | SSE shaping | no | no | no | no | no |
+| `visualizer_source` | visualizer feed | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `routes` | agent-owned `APIRouter` (active-only) | no | no | no | no | no |
+| `agents` | `/api/agents` CRUD | ✓ | ✓ | ✓ | no | ✓ |
+| `session_prompts` | one session's user prompts, for the Space detail view | ✓ | ✓ | no | ✓ | ✓ |
+| `skill_roots` | where the runtime loads skills (`LABEL`, `roots(project)`), for `GET /api/xo-projects/{id}/skills` and project installs; without it, `<home_dir>/skills` only | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `model_servers` | local OpenAI-compatible model servers a runtime can use (`saved`, `detect`, `check`, `try_model`, `save`, `remove`), for `/api/chat/runtimes/{name}/model-servers`; without it, 404 | no | no | no | no | ✓ |
+
+**Exception agents**
+
+| capability | what it provides | openclaw | hermes | grokbot |
+|---|---|:--:|:--:|:--:|
+| `adapter` | the `Adapter` class | ✓ | ✓ | ✓ |
+| `runtime` | storm's runtime | no | no | no |
+| `usage` | `/api/usage` | ✓ | ✓ | no |
+| `models` | `/api/models` listing (`models.py`) | ✓ | ✓ | no |
+| `models_status` | `/models/status` | ✓ | ✓ | no |
+| `channels_status` | `/channels/status` | ✓ | ✓ | no |
+| `providers_status` | `/providers/status` | ✓ | ✓ | no |
+| `sessions` | session read/convert | ✓ | ✓ | ✓ |
+| `chat` | `resolve_agent_id` / `handle_prompt` (optional) | ✓ | ✓ | no |
+| `streaming` | SSE shaping | ✓ | ✓ | no |
+| `visualizer_source` | visualizer feed | ✓ | ✓ | no |
+| `routes` | agent-owned `APIRouter` (active-only) | ✓ | ✓ | no |
+| `agents` | `/api/agents` CRUD | ✓ | ✓ | no |
+| `session_prompts` | one session's user prompts | no | no | no |
+| `skill_roots` | skill roots for project installs | no | no | no |
+| `model_servers` | local model servers | no | no | no |
 
 `POST /api/chat/prompt` (`routers/cowork_agent/chat.py`, routed by
 `services/cowork_agent/storm/plain.py`) runs an agent that has a `runtime` on
@@ -164,8 +203,8 @@ storm: a plain session, `{session_id, turn_id}`, its events on storm's streams.
 An agent without one keeps today's path exactly: its `chat` capability's
 `handle_prompt` when it has one, else the shared `AgentDispatcher` over its
 adapter's `stream`, read back through `GET /api/chat/stream/{stream_id}`. An
-agent with neither (codex and antigravity until their runtimes, C1 and C2)
-is refused up front with `501 unsupported`, feature `chat`. "Capability
+agent with neither a `runtime` nor a chat of its own (`adapter.chats()` is
+false) is refused up front with `501 unsupported`, feature `chat`. "Capability
 absent ⇒ graceful default" is the whole design.
 
 ### 3.3 The dispatch adapter (`adapter` capability)
@@ -247,6 +286,18 @@ feature list, never its name, with core-owned role prompts in `prompts/`. A
 thread runs in `auto` only where the runtime reports `permissions.auto` as
 `native` (its CLI's own check decides); elsewhere XO's policy answers.
 
+Two coordinator presets, both in `presets/coordinators.py`:
+
+- **Project coordinator** (`coordinator`): read-only orchestration in the
+  project's folder (`deny_unasked`, the read tools plus comms). It never
+  writes files, fetches the web, or schedules.
+- **Workspace coordinator** (`workspace_coordinator`): runs the Space for
+  the owner. It works in the projects root with a thread's tools and
+  permission mode (`auto` where the runtime is native), answers the owner,
+  and directs work across projects. Its comms server is still the only one
+  XO adds. Default effort is `medium` (a project coordinator's is `low`); a
+  chat's own setting still wins.
+
 Agents speak through `xo_comms`, an MCP server xo-space serves itself at
 `POST /mcp/space-comms` (`routers/cowork_agent/storm/comms.py`, loopback only,
 hidden from OpenAPI). Each session gets a Bearer token minted when its process
@@ -268,6 +319,14 @@ names its host; both make the one HTTP call in `transport.py`), a message in
 a thread to its agent. When a session's input ends, `storm/chats/lifecycle.py`
 runs the reply gate, a thread's card and status hop, and recycles a
 coordinator that is due.
+
+**Artifacts** (`storm/made.py`) are what a thread handed the owner on purpose:
+a file or link from `share_files` or `submit_result`, and a deployed app's
+address from `record_deploy`. Nothing is inferred from a tool write or a
+reply. Source and config files are never artifacts (`is_code`). Copies of
+shared files from removed worktrees live under `.xo/made/` (gitignored).
+The person's list shows `share`, `result` and `deploy` sources; a gone file
+leaves the list 30 days after, unless pinned.
 
 ---
 
@@ -819,8 +878,9 @@ The TOML path splices text instead of round-tripping the document (the stdlib ha
 TOML writer, and that config is hand-written with comments), so it re-parses its own
 output and aborts if anything outside the managed table moved. Across every format,
 two rules hold: a config that failed to parse is never rewritten, and an existing
-file's permissions are preserved. An agent without a block is not a bug: antigravity
-has none and is simply skipped. A block can also say `"enabled": false` to opt an agent
+file's permissions are preserved. An agent without a block is not a bug: antigravity,
+opencode and grok_build have none and are simply skipped. A block can also say
+`"enabled": false` to opt an agent
 out of the automatic install without deleting the recipe (the sweep would otherwise
 re-add an entry removed by hand); nothing already written is removed.
 
@@ -1179,3 +1239,67 @@ else origin, only when the user administers it; else a new private
 Tests: `tests/test_launchpad_check.py`, plus `tests/test_launchpad_deploy.py` and
 `tests/test_launchpad_routes.py`. The last two run the real script and git
 against a fake GitHub and a fake xo-launchpad (`tests/launchpad_kit.py`).
+
+## 15. Updates: local checkout vs hosted workspace
+
+There are two update paths. They do not share code. Mixing them up is the
+usual pitfall when a "reinstall" or "update" does nothing, or when a hosted
+workspace falls back to the image.
+
+### Local install (this repo's Setup → Server → Updates)
+
+`services/cowork_agent/self_update.py`, surfaced as `GET /space/update/status`
+and `POST /space/update/apply`. It `git fetch`es the checkout's own `origin` and fast-forwards
+the current branch. It never touches a dirty tree, never leaves the branch,
+and never rebases a diverged local branch (it reports it). Applying an update
+changes files on disk; the running server keeps the old code until restarted.
+A tree that is not a git checkout answers `supported: false` (`not_a_git_checkout`):
+re-run the installer instead. This is what a laptop `./install.sh` and the
+Space UI's Updates card drive. Installs follow the `main` tip, not the latest
+tag ([RELEASING.md](RELEASING.md)).
+
+### Hosted workspace (coworker Settings → Updates)
+
+`services/coworker/updates/` (`routers/cowork_agent/coworker/updates.py`), for
+the xo-coworker UI on an XO-provisioned workspace. It compares the image's
+copies in `/opt/xo-space` and `/opt/xo-cowork/frontend` with a GitHub branch
+head (`git_safe.files_differ_from`): whether one is up to date is measured,
+never remembered.
+
+| Route | What it does |
+|---|---|
+| `GET /api/coworker/updates/status?space_branch=&coworker_branch=` | Per repo: `latest`, `changed_files`, `update_available`, `branches`; plus `running` |
+| `POST /api/coworker/updates/apply` | `{space_branch, coworker_branch, reinstall?}` → 202 `{run_id}`. Local and same-origin only (`403 not_local`) |
+| `GET /api/coworker/updates/runs/latest` | Newest run's `{run_id, phase, message, at}`. `404 no_update_runs` |
+
+`reinstall: true` installs both again even where nothing differs (the runner
+gets a `reinstall` argv). One update at a time (`409 update_running`; the
+lock is `<state>/updates/runs/lock`). An unknown branch is `422
+unknown_branch`; GitHub down is `502 github_unreachable`.
+
+`runner.sh` (beside the Python) downloads and builds first, then copies into
+`/opt`, checks the copy the same way, and restarts both servers the way the
+workspace's startup script does. It runs in its own session, so it outlives
+the backend it restarts. Progress is `<state>/updates/runs/<run_id>/state.json`
+(`starting` → `prepare` → `backend` → `frontend` → `ok` or `failed`) and
+`log`. The last 10 run folders are kept.
+
+**No rollback by design.** `/opt` is rebuilt from the image whenever the
+space restarts, so a restart puts the shipped version back. A failure before
+the copy changes nothing; a failure after it says so and points at the
+restart. GitHub is read only when someone checks or applies; nothing here
+runs in the background.
+
+Tests: `tests/test_coworker_updates.py` (routes and the runner against fake
+repos and `/opt` stand-ins).
+
+### Pitfalls
+
+- Local Setup Updates and coworker Settings → Updates are different
+  surfaces. A laptop has no `/opt` copies; a hosted workspace's git checkout
+  path is not what the coworker card updates.
+- `QUIRQ_SKIP_BOOT_INSTALL=1` (the installer default) skips installing
+  OpenCode when `AGENT_NAME` is unset. The safe-boot still *selects* OpenCode;
+  the CLI is missing until someone installs it or sets `AGENT_NAME`.
+- `reinstall` is not "wipe state". State stays in `QUIRQ_STATE_ROOT`. It
+  re-copies the two `/opt` trees from the chosen branches.
